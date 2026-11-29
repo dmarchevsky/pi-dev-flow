@@ -277,18 +277,16 @@ test("worktree isolation: commit guards follow the command's directory", async (
 test("a forced push is confirmed with the operator; the prefix the refusal prints answers for it", async () => {
 	const pi = makePi();
 	const repo = makeRepo();
-	let answer = false;
-	const ctx = { cwd: repo, hasUI: true, ui: { notify: () => {}, confirm: async () => answer, setStatus: () => {}, setWidget: () => {}, theme: { fg: (_c: string, s: string) => s } } };
+	let guarding = false; // a typed /flow init may ask in a dialog; a guard verdict never does (gh#289)
+	const ctx = { cwd: repo, hasUI: true, ui: { notify: () => {}, confirm: async () => { if (guarding) throw new Error("a guard opened a dialog (gh#289)"); return true; }, setStatus: () => {}, setWidget: () => {}, theme: { fg: (_c: string, s: string) => s } } };
 	await pi.cmds.flow.handler("init", ctx);
 	initPlaybook(repo);
+	guarding = true;
 	const guard = pi.handlers.tool_call[0];
 	assert.equal(await guard({ toolName: "bash", input: { command: "git push origin feat/x", timeout: 60 } }, ctx), undefined, "an ordinary push asks nobody");
 	assert.ok(await guard({ toolName: "bash", input: { command: "git push --force origin feat/x", timeout: 60 } }, ctx), "a forced push needs the operator (#83)");
 	assert.equal(await guard({ toolName: "bash", input: { command: "DEV_FLOW_ALLOW_REWRITE=1 git push -f origin feat/x", timeout: 60 } }, ctx), undefined, "the sanctioned prefix is the operator's word spelled out — no dialog, so it works headless");
-	answer = true;
-	assert.equal(await guard({ toolName: "bash", input: { command: "git push -f origin feat/x", timeout: 60 } }, ctx), undefined, "the operator said yes in the dialog");
-	answer = false;
-	assert.ok(await guard({ toolName: "bash", input: { command: "git push -f origin feat/x && git status", timeout: 60 } }, ctx), "a declined dialog blocks the call");
+	assert.match((await guard({ toolName: "bash", input: { command: "git push -f origin feat/x && git status", timeout: 60 } }, ctx))?.reason ?? "", /^NEEDS-OPERATOR Force-push\?[\s\S]*prefix the push with DEV_FLOW_ALLOW_REWRITE=1/, "no dialog: the refusal asks in chat and names the prefix");
 	assert.equal(await guard({ toolName: "bash", input: { command: "git filter-branch --force --index-filter 'git rm --cached --ignore-unmatch k' main..HEAD", timeout: 60 } }, ctx), undefined, "the local rewrite tool stays free — no blunt flag deny needed");
 });
 
@@ -2132,17 +2130,29 @@ test("flow-guard wiring: deny blocks with the operator's reason, confirm needs a
 	const bash = (command: string) => guard({ toolName: "bash", input: { command, timeout: 60 } }, ctx);
 	assert.match((await bash("git push --force-with-lease origin feat/x"))?.reason ?? "", /history stays linear/);
 	assert.match((await guard({ toolName: "bash", input: { command: "git push --force-with-lease origin feat/x" } }, ctx))?.reason ?? "", /history stays linear/, "the operator's deny outranks the timeout nag");
-	assert.match((await bash("docker compose restart app"))?.reason ?? "", /needs an operator confirmation/, "without UI a confirm rule is a block, never a silent pass");
+	assert.match((await bash("docker compose restart app"))?.reason ?? "", /^NEEDS-OPERATOR Run it\? — `docker compose restart app` trips a project rule/, "a confirm rule is a refusal that asks in chat, never a silent pass");
 	assert.equal(await bash("git push origin feat/x"), undefined, "commands no rule matches pass");
 	assert.match((await bash("git worktree prune"))?.reason ?? "", /prunes other sessions/, "project deny rules apply in every stage and binding");
 	assert.match((await guard({ toolName: "write", input: { path: path.join(repo, "docker", "secrets", "new-key.pem") } }, ctx))?.reason ?? "", /gitignored secret storage/, "forbid covers a path that does not exist yet");
-	assert.match((await guard({ toolName: "edit", input: { path: path.join(repo, "docker", ".env") } }, ctx))?.reason ?? "", /gitignored live secrets/, "protect without UI is a block");
+	assert.match((await guard({ toolName: "edit", input: { path: path.join(repo, "docker", ".env") } }, ctx))?.reason ?? "", /gitignored live secrets/, "protect is a refusal that names the reason");
+	assert.match((await guard({ toolName: "edit", input: { path: path.join(repo, "docker", ".env") } }, ctx))?.reason ?? "", /gitignored live secrets/, "with no transcript to count, a repeated edit is no answer");
 
-	const declined = { cwd: repo, hasUI: true, notices: [] as string[], ui: { notify: () => {}, confirm: async () => false } };
-	assert.match((await guard({ toolName: "bash", input: { command: "docker compose restart app", timeout: 60 } }, declined))?.reason ?? "", /operator declined/);
-	const approved = { cwd: repo, hasUI: true, notices: [] as string[], ui: { notify: () => {}, confirm: async () => true } };
-	assert.equal(await guard({ toolName: "bash", input: { command: "docker compose restart app", timeout: 60 } }, approved), undefined, "an operator OK lets a confirm rule through");
-	assert.match((await guard({ toolName: "edit", input: { path: path.join(repo, "docker", ".env") } }, approved))?.reason ?? "", /in plan/, "the operator OK clears the project rule; flow discipline still confines the write");
+	// gh#289: a live operator is asked in chat, never in a dialog; their reply plus the prefix is the yes
+	const said: unknown[] = [];
+	const reply = () => said.push({ type: "message", message: { role: "user" } });
+	const live = { cwd: repo, hasUI: true, notices: [] as string[], ui: { notify: () => {}, confirm: async () => { throw new Error("a guard confirm opened a dialog (gh#289)"); } }, sessionManager: { getSessionId: () => "", getBranch: () => said } };
+	const run = (command: string) => guard({ toolName: "bash", input: { command, timeout: 60 } }, live);
+	const asked = (await run("docker compose restart app"))?.reason ?? "";
+	assert.match(asked, /^NEEDS-OPERATOR Run it\? — `docker compose restart app` trips a project rule: /);
+	assert.match(asked, /ask the operator in chat[\s\S]*On their yes, re-run the same command prefixed with DEV_FLOW_CONFIRMED=1/);
+	assert.match((await run("DEV_FLOW_CONFIRMED=1 docker compose restart app"))?.reason ?? "", /has said nothing since the guard asked — the prefix counts only after their reply/, "the agent cannot answer for the operator");
+	reply();
+	assert.equal(await run("DEV_FLOW_CONFIRMED=1 docker compose restart app"), undefined, "the operator replied: the prefixed retry runs");
+	assert.match((await run("DEV_FLOW_CONFIRMED=1 docker compose restart bff"))?.reason ?? "", /answers a refusal of this exact command; there was none/, "a yes covers the command it was asked about, not another");
+	const env = path.join(repo, "docker", ".env");
+	assert.match((await guard({ toolName: "edit", input: { path: env } }, live))?.reason ?? "", /^NEEDS-OPERATOR Edit it\?[\s\S]*repeat the same edit/);
+	reply();
+	assert.match((await guard({ toolName: "edit", input: { path: env } }, live))?.reason ?? "", /in plan/, "the operator's reply clears the project rule; flow discipline still confines the write");
 });
 
 test("approve runs commands.setup in the fresh worktree; a failing setup fails the gate", async () => {

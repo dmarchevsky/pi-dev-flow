@@ -141,12 +141,17 @@ forbid  docker/secrets               :: secret storage
 | Verb | Applies to | What happens |
 |---|---|---|
 | `deny` | a bash command (regex) | blocked |
-| `confirm` | a bash command (regex) | asks you; blocked when there's no UI to ask |
-| `protect` | an edit/write path | asks you; blocked when there's no UI |
+| `confirm` | a bash command (regex) | refused with your reason; the agent asks you in chat, and on your yes re-runs it prefixed with `DEV_FLOW_CONFIRMED=1` |
+| `protect` | an edit/write path | refused with your reason; the agent asks you in chat, and on your yes repeats the edit |
 | `forbid` | an edit/write path | blocked |
 
 Tips:
-- Text after ` :: ` is the reason, shown when the rule fires.
+- Text after ` :: ` is the reason, shown when the rule fires. Name the safe form in it (`scope it with
+  --no-deps`): the agent reads it on every refusal, so it can use that form instead of asking you.
+- A `confirm` or `protect` never opens a dialog. The yes counts only after you reply in chat, and it
+  covers that exact command or path. When a safe form always exists, prefer `deny` with the safe form
+  in the reason: the agent fixes the command itself and you are never asked.
+- `flow guard "<command>"` or `flow guard --path <file>` shows which rule fires, without running anything.
 - `flow_stage` workers get these rules in their brief. A worker has no one to ask, so `confirm` and
   `protect` are refusals for it, and the reason you write is what it reads.
 - An invalid regex makes the playbook invalid, and `flow init` refuses it.

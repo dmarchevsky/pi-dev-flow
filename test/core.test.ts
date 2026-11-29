@@ -115,6 +115,8 @@ import {
 	childSessionFiles,
 	buildReflectBrief,
 	buildWorkerBrief,
+	confirmedPrefix,
+	guardConfirmVerdict,
 	digestTranscript,
 	conflictMarkerLines,
 	reflectDone,
@@ -1187,6 +1189,25 @@ test("buildWorkerBrief: a docs flow is handed no project checks and no setup (gh
 	const normal = buildWorkerBrief(base);
 	assert.match(normal, /- test: `bun run verify`/);
 	assert.match(normal, /## Setup \(from the project's playbook\)/);
+});
+
+test("guardConfirmVerdict: a confirm is asked in chat, and only an operator reply after the ask grants it (gh#289)", () => {
+	const base = { target: "docker compose restart app", what: "`docker compose restart app`", whys: ["drops the upstream", "merge style"], prefixed: false, edit: false, users: 3, prev: undefined, worker: false };
+	const first = guardConfirmVerdict(base);
+	assert.ok(!first.allow && /^NEEDS-OPERATOR Run it\? — `docker compose restart app` trips a project rule: drops the upstream; merge style\./.test(first.reason), "every rule the call trips is one question");
+	assert.deepEqual(!first.allow && first.record, { target: base.target, users: 3 });
+	const prev = { target: base.target, users: 3 };
+	assert.equal(guardConfirmVerdict({ ...base, prefixed: true, prev, users: 3 }).allow, false, "no reply yet");
+	assert.equal(guardConfirmVerdict({ ...base, prefixed: true, prev, users: 4 }).allow, true, "replied, then the prefixed retry");
+	assert.equal(guardConfirmVerdict({ ...base, prefixed: false, prev, users: 4 }).allow, false, "a bare retry is a new ask: the prefix is the agent's claim of a yes");
+	assert.equal(guardConfirmVerdict({ ...base, prefixed: true, prev: { target: "other", users: 1 }, users: 4 }).allow, false, "a yes is for the command it was asked about");
+	assert.equal(guardConfirmVerdict({ ...base, prefixed: true, prev: { target: base.target, users: null }, users: null }).allow, true, "no transcript: the typed prefix is taken, as --confirmed is");
+	assert.equal(guardConfirmVerdict({ ...base, edit: true, prev: { target: base.target, users: null }, users: null }).allow, false, "no transcript: a repeated edit is no answer");
+	assert.equal(guardConfirmVerdict({ ...base, edit: true, prev, users: 4 }).allow, true, "an edit repeated after a reply");
+	const w = guardConfirmVerdict({ ...base, prefixed: true, prev, users: 9, worker: true });
+	assert.ok(!w.allow && w.record === null && /a worker has no operator/.test(w.reason), "a worker is never granted");
+	assert.deepEqual(confirmedPrefix("  DEV_FLOW_CONFIRMED=1 docker compose up -d"), { prefixed: true, target: "docker compose up -d" });
+	assert.deepEqual(confirmedPrefix("docker compose up -d"), { prefixed: false, target: "docker compose up -d" });
 });
 
 test("buildWorkerBrief: scratch is a literal path and the playbook's rule wins (gh#281)", () => {

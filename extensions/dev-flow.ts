@@ -24,7 +24,7 @@ import path from "node:path";
 import { Type } from "typebox";
 import { compact, defineTool, isToolCallEventType, type AgentSession, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type ExtensionAPI, type ToolCallEvent, type ToolCallEventResult, type TurnEndEvent, type TurnEndEventResult } from "@earendil-works/pi-coding-agent";
-import { ALLOW_REWRITE, applicableItems, openItemsNote, bashFlowGuard, checklistPending, checkoutInvocation, claimBlocks, featureBranchPrefix, FLOW_SHELL_HINT, flowShellInvocation, forcePushInvocation, freshenChecks, gitInvocation, guardBash, guardPath, mergeStyleInvocation, parsePushRefs, playbookTamper, playbookOnlyChange, pluginVersion, reflectionNudges, buildReflectBrief, parseReflectReport, renderReflectFindings, childSessionFiles, workerSteer, workerSteerAt, recoverReflectRows, assistantTexts, WORKER_SALVAGE, WORKER_SALVAGE_MS, WORKER_NUDGE_READONLY, stageReference, needsOperator, NEEDS_OPERATOR, nextHint, roadmapOpenCount, shouldTakeOverCompaction, stageGuidance, stateTamper, statusFor, sq, featureTmpDir, compactionStateBlock, withTmpDir, widgetLines, chipLabel, writeGuard, buildWorkerBrief, clampBudgetMin, parseWorkerReport, workerTurnError, hollowStop, hollowStopNote, workerOpError, WORKER_NUDGE, WORKER_NUDGES, releaseOrderInvocation, worktreeWorkGuard, flowArgsShapeError, type WorkerOp, type FlowState, type PushRef } from "../src/core.ts";
+import { ALLOW_REWRITE, OPERATOR_CONFIRMED, confirmedPrefix, guardConfirmVerdict, type GuardAsk, applicableItems, openItemsNote, bashFlowGuard, checklistPending, checkoutInvocation, claimBlocks, featureBranchPrefix, FLOW_SHELL_HINT, flowShellInvocation, forcePushInvocation, freshenChecks, gitInvocation, guardBash, guardPath, mergeStyleInvocation, parsePushRefs, playbookTamper, playbookOnlyChange, pluginVersion, reflectionNudges, buildReflectBrief, parseReflectReport, renderReflectFindings, childSessionFiles, workerSteer, workerSteerAt, recoverReflectRows, assistantTexts, WORKER_SALVAGE, WORKER_SALVAGE_MS, WORKER_NUDGE_READONLY, stageReference, needsOperator, NEEDS_OPERATOR, nextHint, roadmapOpenCount, shouldTakeOverCompaction, stageGuidance, stateTamper, statusFor, sq, featureTmpDir, compactionStateBlock, withTmpDir, widgetLines, chipLabel, writeGuard, buildWorkerBrief, clampBudgetMin, parseWorkerReport, workerTurnError, hollowStop, hollowStopNote, workerOpError, WORKER_NUDGE, WORKER_NUDGES, releaseOrderInvocation, worktreeWorkGuard, flowArgsShapeError, type WorkerOp, type FlowState, type PushRef } from "../src/core.ts";
 import { loadProject } from "../src/projectmd.ts";
 import { bashTimeout, requireTimeout, timeoutClass } from "../src/timeouts.ts";
 import { AGENT_MARK, operatorCommandAsks, operatorCommandCorrection, viewHeader, askLine, type GateView } from "../src/present.ts";
@@ -86,12 +86,6 @@ function refreshStatus(ctx: ExtensionContext, root: string): void {
 }
 
 
-/** A project confirm rule with no operator present is a block — a hidden confirmation is not a confirmation. */
-async function askOperator(ctx: ExtensionContext, what: string, why: string): Promise<string | null> {
-	if (!ctx.hasUI) return needsOperator(`${why}: this needs an operator confirmation and no UI is available — ask them, or run it yourself outside Pi`);
-	const ok = await ctx.ui.confirm("dev-flow project rule", `${what}\n\n${why}\n\nProceed?`);
-	return ok ? null : `operator declined — ${why}`;
-}
 
 /** What a kill by dev-flow's own timeout tells the agent (and the operator reading the transcript). */
 export function timeoutKillNote(armed: { s: number; cls: string }): string {
@@ -148,6 +142,22 @@ export default function devFlow(pi: ExtensionAPI) {
 
 	/** Which gate asked for the operator's word, and when features started — per session (gh#190). */
 	const grantLedger = newGrantLedger();
+	/** Per session: the last guard confirm refused, so the operator's answer can be matched to it (gh#289). */
+	const guardAsks = new Map<string, GuardAsk>();
+	/** A call that trips confirm rule(s): never a dialog — run on the operator's chat answer, else refuse with the reason. */
+	const askOperator = (ctx: ExtensionContext, key: string, o: { target: string; what: string; whys: string[]; prefixed: boolean; edit: boolean }): string | null => {
+		const users = (() => {
+			try {
+				return operatorMessageCount(ctx.sessionManager?.getBranch());
+			} catch {
+				return null;
+			}
+		})();
+		const v = guardConfirmVerdict({ ...o, users, prev: guardAsks.get(key), worker: isWorkerSession(ctx) });
+		if (v.allow) return null;
+		if (v.record) guardAsks.set(key, v.record);
+		return v.reason;
+	};
 	/** Gates that refused in a row, per session — what turns a failing check into friction (see isFriction). */
 	const refusalStreak: RefusalStreak = new Map();
 
@@ -739,7 +749,8 @@ export default function devFlow(pi: ExtensionAPI) {
 			const pv = guardPath(abs, ctx.cwd, cfg.guard);
 			if (pv.block) return { block: true, reason: pv.block };
 			if (pv.confirm) {
-				const why = await askOperator(ctx, `Editing ${path.relative(ctx.cwd, abs) || abs}`, pv.confirm);
+				const rel = path.relative(ctx.cwd, abs) || abs;
+				const why = askOperator(ctx, key, { target: `edit:${abs}`, what: `Editing ${rel}`, whys: [pv.confirm], prefixed: false, edit: true });
 				if (why) return { block: true, reason: why };
 			}
 			// only an unbound session's main-checkout write ever reads it — ask git just then (gh#175)
@@ -757,8 +768,17 @@ export default function devFlow(pi: ExtensionAPI) {
 			// and the operator's deny outranks dev-flow's own stage verdicts
 			const gv = guardBash(command, cfg.guard);
 			if (gv.block) return { block: true, reason: gv.block };
-			for (const r of gv.confirms) {
-				const why = await askOperator(ctx, command, r.why || `project rule ${r.pattern}`);
+			// the playbook's merge style is enforced where the decision is actually made: gh/glab merging the PR.
+			// An explicit contradiction is a hard block, a merge with no style flag (the forge default decides)
+			// is a confirmation. No policy in the playbook → no new verdicts at all.
+			const mv = mergeStyleInvocation(command, cfg.release.merge);
+			if (mv.block) return { block: true, reason: mv.block };
+			// every confirm this call trips is one question to the operator, not one per rule (gh#289)
+			const whys = [...gv.confirms.map((r) => r.why || `project rule ${r.pattern}`), ...(mv.confirm ? [mv.confirm] : [])];
+			if (whys.length) {
+				const cp = confirmedPrefix(command);
+				const short = cp.target.length > 160 ? `${cp.target.slice(0, 160)}…` : cp.target;
+				const why = askOperator(ctx, key, { target: cp.target, what: `\`${short}\``, whys, prefixed: cp.prefixed, edit: false });
 				if (why) return { block: true, reason: why };
 			}
 			// `flow` in a shell is a 127 with no pointer, so the mistake repeated — name the call that works
@@ -767,19 +787,9 @@ export default function devFlow(pi: ExtensionAPI) {
 			if (mustStateTimeout) return { block: true, reason: requireTimeout(command)! };
 			// a forced push rewrites history CI and other sessions already have. dev-flow asks the operator
 			// itself so a project never needs a blunt `--force` deny of its own (#82, #83)
-			if (forcePushInvocation(command)) {
-				const why = await askOperator(ctx, command, `a forced push rewrites a pushed branch — CI and other sessions lose these commits (with the operator's word, prefix the push with ${ALLOW_REWRITE})`);
-				if (why) return { block: true, reason: why };
-			}
-			// the playbook's merge style is enforced where the decision is actually made: gh/glab merging the PR.
-			// An explicit contradiction is a hard block, a merge with no style flag (the forge default decides)
-			// is a confirmation. No policy in the playbook → no new verdicts at all.
-			const mv = mergeStyleInvocation(command, cfg.release.merge);
-			if (mv.block) return { block: true, reason: mv.block };
-			if (mv.confirm) {
-				const why = await askOperator(ctx, command, mv.confirm);
-				if (why) return { block: true, reason: why };
-			}
+			// no dialog here either (gh#289): the refusal names the prefix that carries the operator's word
+			if (forcePushInvocation(command))
+				return { block: true, reason: needsOperator("a forced push rewrites a pushed branch — CI and other sessions lose these commits", "Force-push?", `ask the operator in chat; on their yes, prefix the push with ${ALLOW_REWRITE}`) };
 			// shipping on the forge (PR merge, release page) is release-stage work for a bound feature
 			if (/\b(?:gh|glab)\b/.test(command)) {
 				const ro = releaseOrderInvocation(command, boundFeature(guardRoot, key)?.stage ?? null);
