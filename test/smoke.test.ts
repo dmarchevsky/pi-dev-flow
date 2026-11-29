@@ -292,6 +292,27 @@ test("a forced push is confirmed with the operator; the prefix the refusal print
 	assert.equal(await guard({ toolName: "bash", input: { command: "git filter-branch --force --index-filter 'git rm --cached --ignore-unmatch k' main..HEAD", timeout: 60 } }, ctx), undefined, "the local rewrite tool stays free — no blunt flag deny needed");
 });
 
+test("flow guard names the playbook rule a command or path trips, through the hooks' own matcher (gh#287)", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	mkdirSync(path.join(repo, ".dev-flow"), { recursive: true });
+	writeFileSync(
+		path.join(repo, ".dev-flow", "project.md"),
+		"# dev-flow\n\n## global\n\n```flow-guard\ndeny    \\bdocker\\b[^\\n]*\\bcompose\\b[^\\n]*\\bup\\b(?!.*--no-deps) :: scope it with --no-deps\nconfirm \\bdocker\\b[^\\n]*\\bcompose\\b[^\\n]*\\brestart\\b :: drops the upstream\nprotect docker/.env* :: secrets\n```\n\n## release\n\n```flow\nmerge = any\n```\n",
+	);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	const up = (await flow(["guard", "docker", "compose", "up", "-d", "bff"])).content[0].text;
+	assert.match(up, /blocked — project rule: scope it with --no-deps \(the command never runs\)/);
+	assert.match((await flow(["guard", "docker compose up -d --no-deps bff"])).content[0].text, /no playbook rule matches/, "one string or split words read the same; the scoped form is free");
+	assert.match((await flow(["guard", "docker compose restart bff"])).content[0].text, /asks the operator — `[^`]*restart[^`]*` :: drops the upstream/);
+	assert.match((await flow(["guard", "git push --force origin x"])).content[0].text, /dev-flow's own force-push rule/);
+	assert.match((await flow(["guard", "--path", "docker/.env"])).content[0].text, /flow guard --path docker\/\.env: asks the operator — secrets/);
+	assert.match((await flow(["guard", "--path", "src/a.ts"])).content[0].text, /no playbook rule matches this path/);
+	const none = await flow(["guard"]);
+	assert.ok(none.isError && /usage: flow guard/.test(none.content[0].text));
+});
+
 test("init keeps an existing project.md; --force rewrites from fresh detection", async () => {
 	const pi = makePi();
 	const repo = makeRepo();
@@ -2196,6 +2217,7 @@ test("flow init without a UI prints the findings; flow status reports them even 
 	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }] }>;
 	await flow(["init", "--write", TEST_MD]);
 	mkdirSync(path.join(repo, ".dev-flow", "ghosty", "plan"), { recursive: true });
+	writeFileSync(path.join(repo, ".dev-flow", "ghosty", "plan", "plan.md"), "# old plan\n"); // a ghost holds a plan; an empty plan/ is an empty dir (gh#282)
 	await pi.cmds.flow.handler("init", ctx); // the no-UI path: no dialogs, findings printed
 	assert.match(ctx.notices.at(-1) ?? "", /doctor: 1 finding\(s\):/);
 	assert.match(ctx.notices.at(-1) ?? "", /ghosty has a plan\/ but no state\.json/);
@@ -3510,7 +3532,7 @@ test("the flow tool refuses a marshalled args array by its shape, and an unknown
 	assert.ok(blob.isError);
 	assert.match(blob.content[0].text, /^args must be an array of strings; this arrived as one string holding an array/);
 	const junk = await flow(["frobnicate"]);
-	assert.match(junk.content[0].text, /^unknown subcommand "frobnicate" — known: help, init, reflect, roadmap, doctor, status, start/);
+	assert.match(junk.content[0].text, /^unknown subcommand "frobnicate" — known: help, init, reflect, roadmap, doctor, guard, status, start/);
 	assert.ok(junk.content[0].text.length < 600, "no full usage dump");
 });
 

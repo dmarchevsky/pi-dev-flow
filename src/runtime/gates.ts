@@ -1,8 +1,8 @@
 /** dev-flow runtime — The gate runner and the gates that do not ship anything. Moved out of extensions/dev-flow.ts as is (exports added). */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { type ReflectFinding, type ReflectOpenCheck, foldCallError, skipsChecks, approveGate, versionArg, playbookVersionChoice, releaseCallQuestion, describeVersionChoice, applicableItems, appendRoadmapItem, checklistHash, claimBlocks, doneItemCount, detectForge, gateHelpJson, healthProbe, parseMergeStyle, investigationBrief, pluginVersion, reflectProtocol, reflectUnfiledCount, reflectionNudges, reflectionRoutes, listFiles, needsOperator, newState, nextHint, openChecklistItems, releaseGate, roadmapDone, roadmapDrop, roadmapOpenCount, roadmapOpenRows, roadmapBriefFor, roadmapPick, roadmapTidy, statusJson, subst, sq, featureTmpDir, foreignWorktreeLinks, validSlug, verifyGate, STAGE_EMOJI, type ReflectTarget, type Config, type FlowState, parseRowIds, DF_GITIGNORE } from "../core.ts";
-import { applyAnswers, buildDraft, doctorFindings, ghostFeatureDirs, ghostInfo, lineDiff, loadProject, mdDigest, parseAnswers, parseProjectMd } from "../projectmd.ts";
+import { type ReflectFinding, type ReflectOpenCheck, ALLOW_REWRITE, forcePushInvocation, guardBash, guardPath, foldCallError, skipsChecks, approveGate, versionArg, playbookVersionChoice, releaseCallQuestion, describeVersionChoice, applicableItems, appendRoadmapItem, checklistHash, claimBlocks, doneItemCount, detectForge, gateHelpJson, healthProbe, parseMergeStyle, investigationBrief, pluginVersion, reflectProtocol, reflectUnfiledCount, reflectionNudges, reflectionRoutes, listFiles, needsOperator, newState, nextHint, openChecklistItems, releaseGate, roadmapDone, roadmapDrop, roadmapOpenCount, roadmapOpenRows, roadmapBriefFor, roadmapPick, roadmapTidy, statusJson, subst, sq, featureTmpDir, foreignWorktreeLinks, validSlug, verifyGate, STAGE_EMOJI, type ReflectTarget, type Config, type FlowState, parseRowIds, DF_GITIGNORE } from "../core.ts";
+import { applyAnswers, buildDraft, doctorFindings, emptyFeatureDirs, ghostFeatureDirs, ghostInfo, lineDiff, loadProject, mdDigest, parseAnswers, parseProjectMd } from "../projectmd.ts";
 import { linkedTag } from "../fold.ts";
 import { detectProject } from "../detect.ts";
 import { AGENT_MARK } from "../present.ts";
@@ -74,6 +74,9 @@ export async function runFlow(args: string[], root: string, ui: Ui, sess: Sessio
 
 		case "doctor":
 			return gateDoctor(o);
+
+		case "guard":
+			return gateGuard(o, rest);
 
 		case "version":
 			return gateVersion(o);
@@ -169,6 +172,13 @@ export async function gateInit(o: GateCtx): Promise<RunResult> {
 	const draftFresh = buildDraft(det);
 	const questions = setupQuestions(det, { merge: mergeEv, tag: tagEv });
 	if (flag("draft")) return { text: existsSync(mdFile) ? readFileSync(mdFile, "utf8") : draftFresh }; // read path: prints content, writes nothing (and offers no deletions)
+	// empty feature dirs hold nothing to lose: removed with a note, no question (gh#282). Ten minutes old at
+	// least, so a dir a parallel flow start has only just created is not swept before its state.json lands.
+	const empties = emptyFeatureDirs(root, 10 * 60_000);
+	if (empties.length) {
+		for (const g of empties) rmSync(path.join(root, g), { recursive: true, force: true });
+		notes.push(`removed ${empties.length} empty feature dir(s) — no state.json, no plan/, no file: ${empties.map((g) => g.slice(".dev-flow/".length)).join(", ")}`);
+	}
 	// ghosts: feature dirs whose state.json is gone — inert, invisible to status and guards, and only findable by eye
 	const ghosts = ghostFeatureDirs(root);
 	if (ghosts.length) {
@@ -716,6 +726,31 @@ export async function gateRoadmap(o: GateCtx): Promise<RunResult> {
 		default:
 			return { text: "usage: flow roadmap [list|add <text> [--slug=<slug>] [--brief=<notes>|--brief-file=<path>]|pick <n> <slug>|done <n>[,<n>…]|drop <n>[,<n>…]|tidy] — <n> is the row number flow roadmap prints", isError: true };
 		}
+}
+
+/** `flow guard "<command>"` / `flow guard --path <file>`: which of the playbook's own flow-guard rules a command
+ *  or a path trips, through the same matcher the hooks use (gh#287). Reads only; runs nothing. */
+export async function gateGuard(o: GateCtx, rest: string[]): Promise<RunResult> {
+	const { root, cfg } = o;
+	const g = cfg.guard;
+	const nRules = g.deny.length + g.confirm.length + g.protect.length + g.forbid.length;
+	const usage = 'usage: flow guard "<command>" (which playbook rule a shell command trips) or flow guard --path <file> (which rule an edit of that path trips)';
+	if (rest[0] === "--path") {
+		const file = rest.slice(1).join(" ").trim();
+		if (!file) return { text: usage, isError: true };
+		const v = guardPath(path.resolve(root, file), root, g);
+		const verdict = v.block ? `blocked — ${v.block}` : v.confirm ? `asks the operator — ${v.confirm}` : "no playbook rule matches this path";
+		return { text: `flow guard --path ${file}: ${verdict}\n(${nRules} playbook rule(s); stage guards — worktree, main-checkout and flow-state rules — are judged separately at the call)` };
+	}
+	const command = rest.join(" ").trim();
+	if (!command) return { text: usage, isError: true };
+	const v = guardBash(command, g);
+	const lines: string[] = [];
+	if (v.block) lines.push(`blocked — ${v.block} (the command never runs)`);
+	for (const r of v.confirms) lines.push(`asks the operator — \`${r.pattern}\`${r.why ? ` :: ${r.why}` : ""}`);
+	if (forcePushInvocation(command)) lines.push(`asks the operator — dev-flow's own force-push rule (the operator's word is the ${ALLOW_REWRITE} prefix)`);
+	if (!lines.length) lines.push("no playbook rule matches — runs as far as the playbook is concerned");
+	return { text: `flow guard: \`${command.length > 200 ? `${command.slice(0, 200)}…` : command}\`\n${lines.map((l) => `- ${l}`).join("\n")}\n(${nRules} playbook rule(s); read-only segments such as cat or grep are skipped, as at the call; stage guards are judged separately)` };
 }
 
 export async function gateDoctor(o: GateCtx): Promise<RunResult> {

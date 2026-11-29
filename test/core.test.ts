@@ -1189,6 +1189,30 @@ test("buildWorkerBrief: a docs flow is handed no project checks and no setup (gh
 	assert.match(normal, /## Setup \(from the project's playbook\)/);
 });
 
+test("buildWorkerBrief: scratch is a literal path and the playbook's rule wins (gh#281)", () => {
+	const base = { op: "implement" as const, slug: "d", workDir: "/w", planFile: null, defaultBranch: "main", commits: "", status: "", checks: [], note: "x" };
+	const b = buildWorkerBrief({ ...base, scratchDir: "/r/.dev-flow/d/tmp" });
+	assert.match(b, /- Scratch: `\/r\/\.dev-flow\/d\/tmp` \(the feature's tmp dir — use this path; \$TMPDIR is not set in your shell\)/);
+	assert.match(b, /When the project's playbook names another scratch location, the playbook wins/);
+	assert.ok(!b.includes("Scratch goes in $TMPDIR"), "no bare $TMPDIR path left to expand to /x");
+	assert.match(buildWorkerBrief(base), /- Scratch: a `mktemp -d` dir/);
+});
+
+test("buildWorkerBrief: a reviewer reads the driver's green record instead of re-running it, and never gets health (gh#285)", () => {
+	const base = { op: "review" as const, slug: "d", workDir: "/w", planFile: null, defaultBranch: "main", commits: "", status: "", note: "review" };
+	const checks = [{ name: "test", command: "bun run verify", green: true }, { name: "health", command: "curl -f localhost/readyz", green: true }];
+	const green = buildWorkerBrief({ ...base, checks });
+	assert.match(green, /all green at this tree per the driver's flow check — do not re-run the suite/);
+	assert.match(green, /- test: `bun run verify` — green at this tree per the driver's flow check: do not re-run it/);
+	assert.ok(!green.includes("readyz"), "a read-only reviewer is not handed the stack probe");
+	const red = buildWorkerBrief({ ...base, checks: [{ name: "test", command: "bun run verify", green: false }] });
+	assert.match(red, /run only the ones not marked green/);
+	assert.ok(!red.includes("do not re-run it"));
+	const impl = buildWorkerBrief({ ...base, op: "implement", checks });
+	assert.match(impl, /run them before you report/);
+	assert.ok(impl.includes("readyz") && !impl.includes("do not re-run"), "an implement worker still runs every check");
+});
+
 test("buildWorkerBrief: the playbook's guard rules ride in the brief — a worker has no operator to grant a confirm (gh#214)", () => {
 	const base = { op: "review" as const, slug: "d", workDir: "/w", planFile: null, defaultBranch: "main", commits: "", status: "", checks: [], note: "review" };
 	const guard = { deny: [{ pattern: "--force", why: "history" }], confirm: [{ pattern: "docker compose[^]*down", why: "one stack per machine" }], protect: [{ pattern: "\\.env$", why: "secrets" }], forbid: [] };
@@ -1926,6 +1950,8 @@ test("worker helpers: op legality, budget clamp, REPORT parsing", () => {
 	assert.equal(workerOpError("review", "pre-release"), null);
 	assert.match(workerOpError("review", "plan") ?? "", /runs at implement or pre-release/);
 	assert.match(workerOpError("verify", "implement") ?? "", /unknown op/);
+	// gh#286: a dropped op says what to pass, not just "missing"
+	assert.match(workerOpError("", "implement") ?? "", /op is missing — pass it as its own field beside note/);
 	for (const st of ["plan", "implement", "pre-release", "release"] as const) assert.equal(workerOpError("reflect", st), null, `reflect runs at ${st}`);
 	assert.equal(clampBudgetMin(undefined, "implement"), 60);
 	assert.equal(clampBudgetMin(1000, "review"), 180);
@@ -2120,7 +2146,7 @@ test("a playbook flow-worker block rides in every stage worker's brief, and a re
 	for (const op of ["implement", "review"] as const) {
 		const brief = buildWorkerBrief({ ...base, op });
 		assert.match(brief, /## Setup \(from the project's playbook\)[\s\S]*export APP_TEST_PASSWORD=/, op);
-		assert.match(brief, /run them before you report, in a shell that ran the setup below first/, op);
+		assert.match(brief, op === "implement" ? /run them before you report, in a shell that ran the setup below first/ : /run only the ones not marked green, in a shell that ran the setup below first/, op);
 	}
 	assert.match(buildWorkerBrief({ ...base, op: "review" }), /could not run .* is not a pass: name it and why under `checks not run:`/);
 	assert.doesNotMatch(buildWorkerBrief({ ...base, op: "implement", preamble: undefined }), /## Setup/, "no block, no section");
