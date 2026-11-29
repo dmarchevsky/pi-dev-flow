@@ -93,7 +93,10 @@ export function grantCheck(args: readonly string[], key: string, users: number |
 export function grantRecord(args: readonly string[], key: string, users: number | null, res: { text: string; isError?: boolean }, ledger: GrantLedger): void {
 	if (users === null) return;
 	const sub = args[0] ?? "";
-	if (res.isError && (res.text.startsWith(NEEDS_OPERATOR) || ASKS_FOR_WORD.test(res.text))) {
+	// gh#283: a stopped or waiting publish resumes on a re-run and asks nobody — its prose may still mention the
+	// operator's word (a real failure's way forward), which must not turn the resume into a question
+	const resumable = /(?:^|\n)publish (?:stopped|waiting) —/.test(res.text);
+	if (res.isError && !resumable && (res.text.startsWith(NEEDS_OPERATOR) || ASKS_FOR_WORD.test(res.text))) {
 		ledger.asked.set(key, { sub, users });
 		return;
 	}

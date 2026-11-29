@@ -4239,6 +4239,7 @@ test("Verified? is the release word: docs/test-only commits after it ride under 
 	await flow(["finish", "--confirmed"]);
 	const code = await after("loud", { "src/app.ts": "export {};\n" });
 	assert.ok(code.isError && /NEEDS-OPERATOR Release\? — ready to publish \(asked: commits beyond release prep landed after Verified\?\)/.test(code.content[0].text), code.content[0].text);
+	assert.match(code.content[0].text, /ask ONE question, not both: if these commits change behaviour, run flow verify now and ask Verified\?[\s\S]*Release\? then answers itself/, "gh#288: a re-verify after a Release? answer spent it");
 });
 
 test("a hand rebase after Verified? replays the verified commits under new ids: same patch rides under the word, changed content asks (gh#298)", async () => {

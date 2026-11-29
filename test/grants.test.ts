@@ -101,3 +101,14 @@ test("lastOperatorText and namesReleaseCall: an Approve? answer names a kind onl
 	assert.equal(namesReleaseCall("approve, don't release", "unreleased"), true);
 	assert.equal(namesReleaseCall(null, "minor"), true, "nothing to read: nothing to contradict");
 });
+
+test("a stopped publish whose way forward mentions the operator's word does not re-arm the ledger: a resume is no question (gh#283)", () => {
+	const L = newGrantLedger();
+	grantRecord(["release"], "s", 5, { text: "NEEDS-OPERATOR Release? — ready to publish", isError: true }, L);
+	assert.equal(grantCheck(["release", "--confirmed"], "s", 6, L), null, "the operator answered");
+	const red = "release approved (confirmed by operator instruction) — entering release stage.\npublish stopped — merge commit abc checks failed — merged, but the tag was not cut: it would publish a red build\n↪ next: tell the operator. A flaky job: re-run it, then re-run flow release, which tags on green. A real failure is fixed forward in a new flow, and the tag goes on the fix by the operator's word";
+	grantRecord(["release", "--confirmed"], "s", 6, { text: red, isError: true }, L);
+	assert.equal(grantCheck(["release", "--confirmed"], "s", 6, L), null, "the resume after a green re-run carries the standing answer");
+	grantRecord(["release"], "s", 6, { text: "NEEDS-OPERATOR Release? — again", isError: true }, L);
+	assert.match(grantCheck(["release", "--confirmed"], "s", 6, L) ?? "", /no operator message since flow release asked/, "a real ask still needs a reply");
+});
