@@ -13,6 +13,9 @@ import { gatePublishes, prBodyOwed, publishRelease } from "./publish.ts";
 /** The release call, asked with Verified? only for a flow approved before Approve? carried it — null when the
  *  playbook decides, the flow has no manifest to version, or the call is on record (the usual case). */
 function versionQuestion(root: string, state: FlowState, cfg: Config): { ask: string; flags: string } | null {
+	// gh#299: a call the agent proposed at Approve? is shown here, where the operator answers anyway
+	if (state.versionChoice && state.versionProposed)
+		return { ask: `the release call is ${describeVersionChoice(state.versionChoice, state.versionFrom)} — the agent's proposal at Approve?, not your word: keep it, or say patch, minor or major (or merge unreleased)`, flags: "--version=patch|minor|major or --no-version to change it" };
 	if (!cfg.versioning.file || playbookVersionChoice(cfg) || state.versionChoice) return null;
 	return releaseCallQuestion(manifestAt(gateCwd(root, state), cfg.versioning.file), cfg.versioning.file, state.docs);
 }
@@ -194,6 +197,8 @@ export async function gateVerify(o: GateCtx): Promise<RunResult> {
 	const was = state!.versionChoice;
 	const choice = verArg.choice ?? state!.versionChoice ?? playbookVersionChoice(cfg);
 	if (choice) recordReleaseCall(root, state!, cfg, choice);
+	// the operator answered a Verified? that showed the proposed call (or changed it): it is their word now (gh#299)
+	if (askPending || flag("confirmed")) delete state!.versionProposed;
 	const choiceNote = choice ? `\nrelease call: ${describeVersionChoice(choice, state!.versionFrom)}${was && was !== choice ? ` (changed from ${describeVersionChoice(was)})` : ""}` : "";
 	const before = state!.stage;
 	state!.stage = "pre-release";
@@ -393,22 +398,38 @@ export async function gateRelease(o: GateCtx): Promise<RunResult> {
 		const upstream = (await sh(`git rev-parse --verify -q ${sq(`refs/remotes/origin/${d}`)}`, wtCwd)).ok ? `origin/${d}` : (await sh(`git rev-parse --verify -q ${sq(`refs/heads/${d}`)}`, wtCwd)).ok ? d : "";
 		const range = `${sq(state!.verifiedHead)}..HEAD${upstream ? ` --not ${sq(upstream)}` : ""}`;
 		// one record per commit: "<sha> <subject>" then the files it touched (\x1e starts a record)
-		const since = await sh(`git log --no-decorate --name-only --format=%x1e%h%x20%s ${upstream ? "--no-merges " : ""}${range}`, wtCwd);
-		const commits = since.ok
-			? since.out.split("\x1e").map((rec) => rec.split("\n").map((l) => l.trim()).filter(Boolean)).filter((r) => r.length).map(([line, ...files]) => ({ line, files }))
+		const since = await sh(`git log --no-decorate --name-only --format=%x1e%H%x20%h%x20%s ${upstream ? "--no-merges " : ""}${range}`, wtCwd);
+		const listed = since.ok
+			? since.out.split("\x1e").map((rec) => rec.split("\n").map((l) => l.trim()).filter(Boolean)).filter((r) => r.length).map(([head, ...files]) => ({ full: head.split(" ")[0], line: head.split(" ").slice(1).join(" "), files }))
 			: [];
 		const all = upstream ? await sh(`git rev-list --count ${sq(state!.verifiedHead)}..HEAD`, wtCwd) : null;
-		const mergedIn = all?.ok ? Math.max(0, Number.parseInt(all.out.trim(), 10) - commits.length) : 0;
+		const mergedIn = all?.ok ? Math.max(0, Number.parseInt(all.out.trim(), 10) - listed.length) : 0;
 		// gh#187: the release-prep commit (the bump, the changelog entry, whatever else the bump rewrites — an
 		// image tag in a compose file) lands after Verified? by design and no container verdict could cover
 		// it. It is the commit that touches the version file, or one that touches nothing but prep files.
 		const prepSet = prepFiles(cfg);
+		// gh#298: a rebase replays the verified commits under new ids — same content, so not news. When the verified
+		// head is no longer an ancestor, a commit whose patch (prep files left out, where a rebase conflict usually
+		// lands) matches one the operator verified rides under the word; changed content still asks.
+		const rewritten = upstream && !(await sh(`git merge-base --is-ancestor ${sq(state!.verifiedHead)} HEAD`, wtCwd)).ok;
+		const replayed = new Set<string>();
+		if (rewritten) {
+			const notPrep = [...prepSet].map((f) => sq(`:(exclude)${f}`)).join(" ");
+			const pids = async (r: string) => {
+				const out = await sh(`git log -p --no-merges --format='commit %H' ${r} -- . ${notPrep} | git patch-id --stable`, wtCwd);
+				return out.ok ? out.out.split("\n").map((l) => l.trim().split(/\s+/)).filter((x) => x.length === 2) : [];
+			};
+			const seen = new Set((await pids(`${sq(state!.verifiedHead)} --not ${sq(upstream)}`)).map(([pid]) => pid));
+			for (const [pid, sha] of await pids(range)) if (seen.has(pid)) replayed.add(sha);
+		}
+		const commits = listed.filter((c) => !replayed.has(c.full));
+		const replayNote = replayed.size ? `${replayed.size} commit(s) a rebase replayed with the patch the operator verified ride under it` : "";
 		const isPrep = (c: { files: string[] }) => (!!cfg.versioning.file && c.files.includes(cfg.versioning.file)) || (c.files.length > 0 && c.files.every((f) => prepSet.has(f)));
 		const prep = commits.filter(isPrep);
 		// docs and tests ship no behaviour the operator's look could have caught: they ride under the verdict, named
 		const quiet = commits.filter((c) => !isPrep(c) && c.files.length > 0 && c.files.every(nonBehaviourPath));
 		const changed = commits.filter((c) => !isPrep(c) && !quiet.includes(c));
-		if (quiet.length) quietAfterVerify = `${quiet.length} docs/test-only commit(s) after Verified? (${quiet.map((c) => c.line.split(" ")[0]).join(", ")}) ride under it`;
+		quietAfterVerify = [quiet.length ? `${quiet.length} docs/test-only commit(s) after Verified? (${quiet.map((c) => c.line.split(" ")[0]).join(", ")}) ride under it` : "", replayNote].filter(Boolean).join("; ");
 		// changed code shipping under an earlier word is friction the closing reflection should look at
 		unverifiedChange = changed.length > 0;
 		if (changed.length)
@@ -467,7 +488,11 @@ export async function gateRelease(o: GateCtx): Promise<RunResult> {
 		markPendingAsk(root, state!, "Release?");
 		if (!ui.hasUI) {
 			const callAsk = cfg.versioning.file && !choice ? " — also ask the release call: a patch, minor or major release, or merge unreleased (no bump, no tag)?" : "";
-			return { text: needsOperator(`ready to publish${yoloHeld ? ` (${yoloHeld})` : ""}${askWhy ? ` (asked: ${askWhy})` : ""}${postVerify ? ` — ${postVerify}` : ""}${callAsk}`, "Release?", `re-run with --confirmed once the operator answered 'Release?' in chat${callAsk ? " (add --version=patch|minor|major or --no-version for their release call)" : ""}`), isError: true };
+			// gh#288: changed code after Verified? is one question, not two — a re-verify after a Release? answer spent it
+			const oneQuestion = unverifiedChange && cfg.release.ask !== "always" && !callAsk
+				? "ask ONE question, not both: if these commits change behaviour, run flow verify now and ask Verified? over the new deploy — Release? then answers itself (release.ask = on-change); only if they do not, ask 'Release?' with them named and "
+				: "";
+			return { text: needsOperator(`ready to publish${yoloHeld ? ` (${yoloHeld})` : ""}${askWhy ? ` (asked: ${askWhy})` : ""}${postVerify ? ` — ${postVerify}` : ""}${callAsk}`, "Release?", `${oneQuestion}re-run with --confirmed once the operator answered 'Release?' in chat${callAsk ? " (add --version=patch|minor|major or --no-version for their release call)" : ""}`), isError: true };
 		}
 		const ok = await ui.confirm("Enter release", `Release ${state!.slug}${manifestVer ? ` v${manifestVer}` : ""}${noVersion ? " (unversioned — merge + changelog entry only: no bump, no tag for this flow)" : ""}? Publishing starts: PR, merge${noVersion ? "" : ", tag"} — release-done afterwards needs no further answer.${staleNote ? `\n\n${staleNote}` : ""}${postVerify ? `\n\n${postVerify}` : ""}${yoloHeld ? `\n\n(${yoloHeld})` : ""}`);
 		if (!ok) {
