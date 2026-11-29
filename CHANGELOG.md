@@ -4,6 +4,9 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+### Changed
+- **A `confirm` or `protect` rule never opens a dialog inside the agent's call** (fixes #289). The dialog held the call before the command ran, outside its own timeout: 2h53m, 14h43m and about 10 hours in three sessions while nobody was there, with nothing in the transcript to say why. A yes in it also never reached the agent, so one session asked the same question 12 times. Now the call is refused at once as `NEEDS-OPERATOR Run it?` with the rule's reason, and the agent asks you in chat. On your yes it re-runs the same command prefixed with `DEV_FLOW_CONFIRMED=1`, or repeats the same edit. The yes counts only once you have replied since the refusal, and only for that exact command or path. A worker is never granted one. Every rule a call trips is one question. A force push and a merge with no style flag are asked in chat the same way.
+
 ### Added
 - **`flow guard "<command>"` and `flow guard --path <file>`** name the playbook `flow-guard` rule a command or an edit would trip, through the same matcher the hooks use, and run nothing. A playbook no longer hand-imports `guardBash` from `src/core.ts` to test its own rules (gh#287).
 

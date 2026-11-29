@@ -56,8 +56,14 @@ checks. A block always shows the reason you wrote. See the [playbook](playbook.m
 before an agent meets it, `flow guard "<command>"` (or `flow guard --path <file>`) names the rule that
 fires, with the same matcher the hooks use, and runs nothing.
 
-**Force pushes ask you.** `git push --force` / `-f` / `--force-with-lease` needs your OK. The
-refusal prints the prefix that marks it as approved: `DEV_FLOW_ALLOW_REWRITE=1`.
+**Rules that ask you never wait on a dialog.** A `confirm` or `protect` rule refuses the call at
+once with your reason, and the agent asks you in chat. On your yes it re-runs the command prefixed
+with `DEV_FLOW_CONFIRMED=1` (or repeats the edit). The prefix counts only after you replied, and only
+for the command it was asked about. A dialog used to hold the call, outside its own timeout, for
+hours while nobody was there, and a yes in it never reached the agent, so it asked again.
+
+**Force pushes ask you.** `git push --force` / `-f` / `--force-with-lease` needs your OK, asked in
+chat. The refusal prints the prefix that marks it as approved: `DEV_FLOW_ALLOW_REWRITE=1`.
 
 **Shell calls can't hang.** The model often omits a timeout, so a `gh` waiting on a prompt could
 freeze a session for hours. A shell call without a timeout gets a default for its kind:

@@ -1361,6 +1361,51 @@ export function localDefaultAhead(o: { defaultBranch: string; checkoutBranch: st
  *  DEV_FLOW_ALLOW_MAIN: the guard prints it, the operator grants it, the agent types it. (#83) */
 export const ALLOW_REWRITE = "DEV_FLOW_ALLOW_REWRITE=1";
 
+/** The operator's yes to a playbook `confirm` rule, spelled on the retried command (gh#289). A guard confirm
+ *  never opens a dialog inside the agent's tool call — that held calls silently for hours, past their own
+ *  timeout — and a dialog's yes never reached the agent, so it repeated the same command. The guard refuses at
+ *  once with the reason; the agent asks in chat; the prefix counts only once an operator message followed. */
+export const OPERATOR_CONFIRMED = "DEV_FLOW_CONFIRMED=1";
+
+/** A command carrying the prefix as its leading assignment, and the command it judges (prefix removed). */
+export function confirmedPrefix(command: string): { prefixed: boolean; target: string } {
+	const t = command.trim();
+	const m = t.match(/^DEV_FLOW_CONFIRMED=1\s+/);
+	return m ? { prefixed: true, target: t.slice(m[0].length).trim() } : { prefixed: false, target: t };
+}
+
+/** The last confirm a session was refused: what it was for, and the operator-message count then. */
+export interface GuardAsk {
+	target: string;
+	users: number | null;
+}
+
+/** The verdict on a call that trips confirm rule(s): run (the operator answered this exact call), or a refusal
+ *  telling the agent to ask in chat, with the ask to record. `edit`: an edit has no command to prefix — a repeat
+ *  of the same edit after an operator message is the answer. A worker has no operator: never granted. */
+export function guardConfirmVerdict(o: { target: string; what: string; whys: string[]; prefixed: boolean; edit: boolean; users: number | null; prev: GuardAsk | undefined; worker: boolean }): { allow: true } | { allow: false; reason: string; record: GuardAsk | null } {
+	const why = o.whys.join("; ");
+	if (o.worker) return { allow: false, reason: `project rule: ${why} — it needs the operator's yes, and a worker has no operator: do not run it or work around it; name it under \`checks not run:\` in the REPORT`, record: null };
+	const claims = o.edit || o.prefixed;
+	const same = !!o.prev && o.prev.target === o.target;
+	// no transcript to count (users null): a typed prefix is the agent's explicit claim and is taken, as --confirmed is
+	// (grantCheck); a repeated edit claims nothing out loud, so it needs a counted operator reply
+	const counted = o.users !== null && o.prev?.users !== null && o.prev !== undefined && o.users > o.prev.users;
+	const answered = same && (counted || (!o.edit && (o.users === null || o.prev!.users === null)));
+	if (claims && answered) return { allow: true };
+	const retry = o.edit ? "repeat the same edit" : `re-run the same command prefixed with ${OPERATOR_CONFIRMED}`;
+	const early = claims && same ? ` The operator has said nothing since the guard asked — ${o.edit ? "the repeat" : "the prefix"} counts only after their reply.` : o.prefixed ? ` ${OPERATOR_CONFIRMED} answers a refusal of this exact command; there was none, so this is the ask.` : "";
+	return {
+		allow: false,
+		record: { target: o.target, users: o.users },
+		reason: needsOperator(
+			`${o.what} trips a project rule: ${why}.${early}`,
+			o.edit ? "Edit it?" : "Run it?",
+			`ask the operator in chat: name the ${o.edit ? "file" : "command"} and the rule's reason, and offer a form that avoids the rule if there is one. On their yes, ${retry}. A form that avoids the rule runs without asking.`,
+		),
+	};
+}
+
 /** True when a segment force-pushes: `git push` carrying a force flag (`--force`, `--force-with-lease…`,
  *  `-f`, `-uf`). Decided on the verb per segment, not on a flag anywhere after `git` — `filter-branch
  *  --force` rewrites a local copy and `git show -f` lists files, and a blunt flag-only deny blocks both,
