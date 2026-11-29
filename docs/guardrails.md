@@ -52,7 +52,9 @@ playbook, dev-flow stays silent.
 
 **Your own rules.** The `deny` / `confirm` / `protect` / `forbid` rules in your playbook's
 `flow-guard` block run on every bash command and every edit, at every stage, before dev-flow's own
-checks. A block always shows the reason you wrote. See the [playbook](playbook.md).
+checks. A block always shows the reason you wrote. See the [playbook](playbook.md). To test a rule
+before an agent meets it, `flow guard "<command>"` (or `flow guard --path <file>`) names the rule that
+fires, with the same matcher the hooks use, and runs nothing.
 
 **Force pushes ask you.** `git push --force` / `-f` / `--force-with-lease` needs your OK. The
 refusal prints the prefix that marks it as approved: `DEV_FLOW_ALLOW_REWRITE=1`.

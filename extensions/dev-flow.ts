@@ -30,7 +30,7 @@ import { bashTimeout, requireTimeout, timeoutClass } from "../src/timeouts.ts";
 import { AGENT_MARK, operatorCommandAsks, operatorCommandCorrection, viewHeader, askLine, type GateView } from "../src/present.ts";
 import { Text } from "@earendil-works/pi-tui";
 import { CONTEXT_EMITTED, COPIES, GATE_HELP, SELF_BUILD, SKILL_DIR, type Ui, WEB_CHIP_KEYS, LEGACY_CHIP_KEYS, nextChipKeys, baseSeams, bindings, boundFeature, claimBlocker, claimFile, compacting, compactionTakeover, coreInjected, coreStale, currentBranch, dfDir, featDir, featureRefs, flowCompactInstructions, flowRoot, guardsAreMine, initiated, lastContext, loadedVersion, maybeCompactNow, noteFriction, now, readClaim, readReflections, readReflectionsText, readRoadmap, readState, registerCopy, releaseSession, sessionKey, sh, skillCore, unfinishedStates, worktreeAbs, writeClaim, writeState } from "../src/runtime/base.ts";
-import { type Session, presentRun } from "../src/runtime/checks.ts";
+import { type Session, presentRun, worktreeFingerprint } from "../src/runtime/checks.ts";
 import { isSelfRepo } from "../src/runtime/setup.ts";
 import { foldView, pluginUpstream } from "../src/runtime/reflect.ts";
 import { type FlowHooks, runFlow } from "../src/runtime/gates.ts";
@@ -362,7 +362,14 @@ export default function devFlow(pi: ExtensionAPI) {
 						defaultBranch: cfg.defaultBranch,
 						commits: await git(`git log --oneline ${sq(cfg.defaultBranch)}..HEAD`),
 						status: await git("git status --short"),
-						checks: st.docs ? [] : cfg.checkList.map((c) => ({ name: c.name, command: c.cmd })),
+						checks: st.docs
+							? []
+							: await (async () => {
+									// green only when proven against this tree: a record with no fingerprint is not proof (gh#285)
+									const fp = wop === "review" ? await worktreeFingerprint(work) : null;
+									return cfg.checkList.map((c) => ({ name: c.name, command: c.cmd, green: !!fp && !!st.checks[c.name]?.ok && st.checks[c.name]?.wt === fp }));
+								})(),
+						scratchDir: ((d) => (mkdirSync(d, { recursive: true }), d))(featureTmpDir(dfDir(root), st.slug)),
 						preamble: cfg.workerPreamble,
 						docs: !!st.docs,
 						guard: cfg.guard,
@@ -555,7 +562,9 @@ export default function devFlow(pi: ExtensionAPI) {
 			'Optional: hand a slice of work to a fresh pi session so this conversation stays lean. op "implement" (stage implement) — the worker edits and commits a slice on the feature branch; op "review" (implement or pre-release) — a fresh read-only reviewer that returns findings and a PASS/FAIL verdict (the verdict is advisory; that a review ran is recorded — run it in implement once flow check is green: flow verify requires a review on record before it asks Verified?); op "reflect" (any stage; flow finish runs it itself before cleanup) — a fresh read-only reviewer of this session\'s transcript and every worker transcript that returns classified reflection findings (docs / code / plugin) with a fold-or-drop recommendation each, for the operator to decide. The plan path, branch, commits so far and the project checks are added to the brief automatically — `note` is just the slice: what to do, operator answers and decisions the worker cannot see. The worker holds no flow tool; gates and checkpoints stay with you. Delegate an implement slice when it is in the plan, provable by flow check, needs no operator input mid-slice and is big enough (≈4+ files or heavy reading) to crowd this context; small work, small fixes, mid-debug work, operator-judged work and final integration stay inline (criteria: references/implement.md). In pi-web the worker appears in the session\'s Agents menu as a subagent (running while it works, then its final status); the opened transcript holds its report.',
 		promptSnippet: 'flow_stage(op: "implement"|"review"|"reflect", note, label?) — optional fresh-session worker for a big implement slice, an independent review, or a reflection (flow finish runs the closing one itself); gates stay with you; in pi-web workers show up as subagents in the Agents menu',
 		parameters: Type.Object({
-			op: Type.String({ description: '"implement" (a worker edits + commits a slice), "review" (read-only reviewer, findings + verdict) or "reflect" (read-only reviewer of the session transcripts, reflection findings + fold/drop recommendations)' }),
+			// required in practice, optional in the schema: a missing op then reaches workerOpError, which says what to
+			// pass, instead of pi's bare "op: missing" refusal (gh#286)
+			op: Type.Optional(Type.String({ description: 'Required. "implement" (a worker edits + commits a slice), "review" (read-only reviewer, findings + verdict) or "reflect" (read-only reviewer of the session transcripts, reflection findings + fold/drop recommendations)' })),
 			note: Type.String({ description: "The slice: what to do and anything from this conversation the worker must know (operator answers, decisions). Facts (plan path, commits, checks) are added for you." }),
 			label: Type.Optional(Type.String({ description: "A few words naming this delegation, shown in the worker's session name." })),
 			budgetMin: Type.Optional(Type.Number({ description: "Wall-clock budget in minutes (5-180). Default 60 implement; 30 review, +10 per 500 changed lines past 500 (up to 90); 20 reflect, +5 per 250 KB of transcript past 250 KB (up to 60). Past it the worker is interrupted." })),

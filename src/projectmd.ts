@@ -5,7 +5,7 @@
  *  tier 3: every other line — prose injected to the agent when its stage begins
  * Parsing is pure and never fatal: unknown stages/keys and odd syntax become warnings.
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { applyAnswer, type ChecklistItem, type Config, DEFAULTS, healthProbe, parseMergeStyle, parseVersion, parseSize, toSeconds, type GuardRules, type StageCheck } from "./core.ts";
 
@@ -520,7 +520,28 @@ export function ghostFeatureDirs(root: string): string[] {
 	const df = path.join(root, ".dev-flow");
 	if (!existsSync(df)) return [];
 	return readdirSync(df, { withFileTypes: true })
-		.filter((d) => d.isDirectory() && existsSync(path.join(df, d.name, "plan")) && !existsSync(path.join(df, d.name, "state.json")))
+		// a plan/ holding no file has nothing to recover: that dir is an empty one (emptyFeatureDirs), swept without a question
+		.filter((d) => d.isDirectory() && existsSync(path.join(df, d.name, "plan")) && !existsSync(path.join(df, d.name, "state.json")) && !holdsNoFile(path.join(df, d.name)))
+		.map((d) => `.dev-flow/${d.name}`);
+}
+
+/** True when a directory holds no file anywhere beneath it — only (nested) empty directories. */
+function holdsNoFile(dir: string): boolean {
+	for (const e of readdirSync(dir, { withFileTypes: true })) {
+		if (!e.isDirectory()) return false;
+		if (!holdsNoFile(path.join(dir, e.name))) return false;
+	}
+	return true;
+}
+
+/** Feature dirs emptied by a hand cleanup that stopped at the directory (gh#282): no file anywhere inside, so
+ *  neither a feature (no state.json) nor a plan ghost (no plan/*.md). They hold nothing, so removing them loses
+ *  nothing. `minAgeMs` keeps a dir a `flow start` is creating this very moment out of the sweep. */
+export function emptyFeatureDirs(root: string, minAgeMs = 0, nowMs = Date.now()): string[] {
+	const df = path.join(root, ".dev-flow");
+	if (!existsSync(df)) return [];
+	return readdirSync(df, { withFileTypes: true })
+		.filter((d) => d.isDirectory() && holdsNoFile(path.join(df, d.name)) && nowMs - statSync(path.join(df, d.name)).mtimeMs >= minAgeMs)
 		.map((d) => `.dev-flow/${d.name}`);
 }
 
@@ -592,6 +613,7 @@ export function doctorFindings(root: string, cfg: Config, md: ParsedMd | null): 
 	if (cfg.commands.run && !cfg.checkList.some((c) => c.name === "health")) f.push('run command configured but no tier-1 health check — add commands.health or a flow-check so "running and healthy" is enforced');
 	if (cfg.commands.dev && !healthProbe(cfg)) f.push("dev deploy configured but no health check — flow verify cannot prove the deploy came back serving this build: add commands.health or a flow-check health block");
 	if (!cfg.checkList.length) f.push("implement tier-1 gates nothing — no test, no health, no flow-check block: 'flow check' would pass vacuously");
+	for (const g of emptyFeatureDirs(root)) f.push(`${g} is an empty feature dir — no state.json, no plan/, no file at all (a hand cleanup that stopped at the directory); flow init removes it`);
 	for (const g of ghostFeatureDirs(root)) f.push(`${g} has a plan/ but no state.json — ghost of a closed, aborted or hand-made feature (flow start <slug> --confirmed adopts it as a new feature; flow init offers to remove it)`);
 	return f;
 }

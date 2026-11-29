@@ -4,6 +4,15 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+### Added
+- **`flow guard "<command>"` and `flow guard --path <file>`** name the playbook `flow-guard` rule a command or an edit would trip, through the same matcher the hooks use, and run nothing. A playbook no longer hand-imports `guardBash` from `src/core.ts` to test its own rules (gh#287).
+
+### Fixed
+- **`flow_stage` with no `op` says what to pass.** It was refused with pi's bare `op: missing`. The schema now lets the call through, so the refusal names the field and the three ops (gh#286).
+- **A worker brief gives its scratch dir as a real path.** It said `$TMPDIR`, which a worker's shell does not set, so `mkdir "$TMPDIR/x"` tried `/x`. The brief now names the feature's tmp dir and says the project playbook's scratch rule wins (gh#281).
+- **A review worker no longer re-runs checks the driver already ran green.** A check that passed against the exact tree under review is marked green in the brief, with "do not re-run it". A read-only reviewer is no longer handed the health probe, since the driver owns the deploy (gh#285).
+- **Empty feature folders are found and cleaned up.** A `.dev-flow/<slug>/` with no file anywhere inside was neither a feature nor a ghost, so nothing named it. `flow doctor` now lists it, and `flow init` removes it without asking once it is ten minutes old. A `plan/` with no file in it counts as empty, not as a ghost (gh#282).
+
 ## [0.97.0] - 2026-11-23
 
 **A standard flow asks two questions, Approve? and Verified?, and runs the rest to done. Release? answers itself over docs and test commits and a stale build. Finish files the closing reflection's own fold/drop recommendations and does release-stage items as work. Dev port? is asked only while another flow's deploy is under review.**

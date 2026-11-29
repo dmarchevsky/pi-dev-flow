@@ -2864,6 +2864,7 @@ export function defaultBudgetMin(op: WorkerOp, size: WorkerSize = {}): number {
 
 /** Why an op is not legal for a feature at this stage, or null. */
 export function workerOpError(op: string, stage: Stage): string | null {
+	if (!op) return `op is missing — pass it as its own field beside note: flow_stage({ op: "implement" | "review" | "reflect", note: "…" }). implement: a worker edits and commits a slice; review: a fresh read-only reviewer; reflect: a fresh reviewer of this session's transcripts`;
 	if (op !== "implement" && op !== "review" && op !== "reflect") return `unknown op "${op}" — flow_stage ops: implement (a worker edits and commits a slice), review (a fresh read-only reviewer), reflect (a fresh reviewer of this session's transcripts)`;
 	const ok = WORKER_OP_STAGES[op];
 	return ok.includes(stage) ? null : `op "${op}" runs at ${ok.join(" or ")} — the feature is at ${stage}`;
@@ -2878,7 +2879,11 @@ export interface WorkerBriefInput {
 	defaultBranch: string;
 	commits: string; // `git log --oneline <base>..HEAD`
 	status: string; // `git status --short`
-	checks: { name: string; command: string }[];
+	/** `green`: the driver's own flow check passed against this exact tree (fingerprint match) — a reviewer reads
+	 *  that record instead of re-running the suite (gh#285) */
+	checks: { name: string; command: string; green?: boolean }[];
+	/** the feature's tmp dir as a literal path: a worker shell has no TMPDIR of its own (gh#281) */
+	scratchDir?: string;
 	/** the playbook's `flow-worker` lines (gh#201): setup a worker needs before any project check can run */
 	preamble?: string[];
 	/** a --docs flow: the gates skip every project command, and no setup ran in the worktree — the brief hands out none (gh#211) */
@@ -2910,7 +2915,18 @@ function workerGuardLines(guard: GuardRules | undefined): string[] {
 /** The facts every worker needs, so the driver's note can be just the slice. The plan path is absolute:
  *  it lives in the MAIN checkout's gitignored .dev-flow/, never inside the worktree. */
 export function buildWorkerBrief(o: WorkerBriefInput): string {
-	const checks = o.checks.length ? o.checks.map((c) => `- ${c.name}: \`${c.command}\``).join("\n") : "- (the playbook defines no tier-1 commands)";
+	// a read-only reviewer does not own the stack: the health probe answers a question it was told not to touch (gh#285)
+	const listed = o.op === "review" ? o.checks.filter((c) => c.name !== "health") : o.checks;
+	const checks = listed.length
+		? listed.map((c) => `- ${c.name}: \`${c.command}\`${o.op === "review" && c.green ? " — green at this tree per the driver's flow check: do not re-run it" : ""}`).join("\n")
+		: "- (the playbook defines no tier-1 commands)";
+	const allGreen = o.op === "review" && listed.length > 0 && listed.every((c) => c.green);
+	const checksHead =
+		o.op === "review"
+			? allGreen
+				? "- Project checks (all green at this tree per the driver's flow check — do not re-run the suite; reproduce a specific claim with a targeted test instead):"
+				: `- Project checks (run only the ones not marked green${o.preamble?.length ? ", in a shell that ran the setup below first" : ""}; a green one ran against this exact tree):`
+			: `- Project checks (run them before you report${o.preamble?.length ? ", in a shell that ran the setup below first" : ""}):`;
 	const head = [
 		`You are a ${o.op === "implement" ? "stage worker implementing a slice" : "fresh, independent reviewer"} for dev-flow feature \`${o.slug}\`.`,
 		"",
@@ -2924,9 +2940,11 @@ export function buildWorkerBrief(o: WorkerBriefInput): string {
 		`- Uncommitted now: ${o.status.trim() ? `\n${o.status.trim().split("\n").map((l) => `  ${l}`).join("\n")}` : "clean"}`,
 		o.docs
 			? "- Project checks: none — this is a docs flow. The gates skip the project's commands and no setup ran in this worktree (no installed dependencies): do not install, build or run the test suite; check the docs against the code by reading."
-			: `- Project checks (run them before you report${o.preamble?.length ? ", in a shell that ran the setup below first" : ""}):\n${checks}`,
+			: `${checksHead}\n${checks}`,
 		"- You hold no flow tool: gates, checkpoints and the operator stay with the driving session.",
-		"- Scratch goes in $TMPDIR (the feature's tmp dir); remove what you create there — `d=$(mktemp -d) && …; rm -rf \"$d\"`.",
+		// gh#281: TMPDIR is not set in a worker's shell, so "$TMPDIR/x" became "/x"; and a playbook may require
+		// scratch elsewhere (inside the worktree, so the toolchain resolves from it) — its rule wins
+		`- Scratch: ${o.scratchDir ? `\`${o.scratchDir}\` (the feature's tmp dir — use this path; $TMPDIR is not set in your shell)` : "a `mktemp -d` dir"}; remove what you create. When the project's playbook names another scratch location, the playbook wins.`,
 		"",
 		...workerGuardLines(o.guard),
 		...(o.preamble?.length && !o.docs
@@ -2951,7 +2969,7 @@ export function buildWorkerBrief(o: WorkerBriefInput): string {
 				]
 			: [
 					"## Contract",
-					`- Check, don't fix: read ${o.planFile ? "the plan" : "the task"}, the diff (\`git diff ${o.defaultBranch}...HEAD\`) and the code; run the checks and any probe that proves a claim. Change no files, make no commits.`,
+					`- Check, don't fix: read ${o.planFile ? "the plan" : "the task"}, the diff (\`git diff ${o.defaultBranch}...HEAD\`) and the code; run the checks not already green and any probe that proves a claim. Change no files, make no commits.`,
 					"- Look for correctness bugs, claims in docs/changelog the code does not back, missing tests for risky paths, and plan items not delivered.",
 					"- A project check you could not run (a missing variable, file or service) is not a pass: name it and why under `checks not run:` in the REPORT, and say in the verdict line that the review is read-only for it.",
 					"- Finish with a final message whose last section starts with a line `REPORT` followed by: `verdict: PASS` or `verdict: FAIL`, then findings (most severe first, each with file:line and how you proved it).",

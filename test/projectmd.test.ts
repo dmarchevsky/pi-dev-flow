@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { DEFAULTS } from "../src/core.ts";
 import { buildConfig } from "./util/config.ts";
-import { applyAnswers, buildDraft, doctorFindings, lineDiff, parseAnswers, setPlaybookCheck, ghostFeatureDirs, loadProject, mdDigest, mdToConfig, parseProjectMd, setPlaybookKey } from "../src/projectmd.ts";
+import { applyAnswers, buildDraft, doctorFindings, lineDiff, parseAnswers, setPlaybookCheck, emptyFeatureDirs, ghostFeatureDirs, loadProject, mdDigest, mdToConfig, parseProjectMd, setPlaybookKey } from "../src/projectmd.ts";
 
 const MD = `# dev-flow
 
@@ -302,6 +302,23 @@ test("ghostFeatureDirs: a plan/ with no flow state is a ghost, everything else i
 	assert.ok(f.some((x) => x.includes(".dev-flow/closed has a plan/ but no state.json")), f.join("; "));
 	assert.ok(!f.some((x) => x.includes("live")), "a live feature is never a ghost");
 	assert.deepEqual(ghostFeatureDirs(mkdtempSync(path.join(tmpdir(), "nodf-"))), [], "no .dev-flow at all, no ghosts");
+});
+
+test("emptyFeatureDirs: a dir with no file anywhere inside is named and swept; anything holding a file is not (gh#282)", () => {
+	const root = fixtureRoot({
+		".dev-flow/project.md": "# dev-flow\n",
+		".dev-flow/closed/plan/plan.md": "# plan\n",
+		".dev-flow/live/state.json": GHOST_STATE,
+		".dev-flow/bare/readme.txt": "x",
+	});
+	mkdirSync(path.join(root, ".dev-flow", "shell"));
+	mkdirSync(path.join(root, ".dev-flow", "nested", "tmp", "x"), { recursive: true });
+	assert.deepEqual(emptyFeatureDirs(root).sort(), [".dev-flow/nested", ".dev-flow/shell"]);
+	assert.deepEqual(emptyFeatureDirs(root, 60_000), [], "a dir created just now is too young to sweep");
+	assert.deepEqual(emptyFeatureDirs(root, 60_000, Date.now() + 120_000).sort(), [".dev-flow/nested", ".dev-flow/shell"]);
+	const f = doctorFindings(root, mdToConfig(parseProjectMd("# dev-flow\n")), null);
+	assert.ok(f.some((x) => x.includes(".dev-flow/shell is an empty feature dir")), f.join("; "));
+	assert.ok(!f.some((x) => x.includes("bare")), "a dir holding a file is neither empty nor a ghost");
 });
 
 test("bashTimeout knob: require opts into the refusal, junk keeps the silent default", () => {
