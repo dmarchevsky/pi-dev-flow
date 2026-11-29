@@ -56,6 +56,9 @@ export interface FlowState {
 	/** when flow verify at pre-release asked Verified? over review fixes; cleared by the answer — flow release refuses while it is set */
 	reverifyAsked?: string;
 	releaseOnly?: boolean; // verify found nothing on the branch but unreleased work on main: this flow only cuts the version (#161)
+	/** gh#299: the release call came from the agent's --version on a confirmed Approve? whose operator answer named
+	 *  no kind — a proposal, not the operator's word. Shown with Verified?, cleared by their answer or flow bump. */
+	versionProposed?: boolean;
 	versionChoice?: string; // the operator's release call, recorded with Approve?: patch | minor | major (a decision, never a number: counted from the newest tag at release, so a parallel flow taking the number moves it), "next" (playbook version = versioned: any bump past the last tag) or "unreleased"; any gate call before the tag can change it
 	versionFrom?: string; // the manifest version when the call was recorded — only for the hint's "as things stand" number; the gate counts from the newest tag
 	/** the session and its operator-message count when Verified? moved this flow to pre-release (gh#254): under
@@ -2742,6 +2745,8 @@ function stageHint(state: FlowState, cfg: Config): string {
 			if (vc === "unreleased")
 				return `${review}fix must/should${state.docs ? "" : " (a fix that changes behaviour: flow verify redeploys and re-asks Verified? over it)"}, update docs${cfg.release.changelog && !state.docs ? `, add this flow's line under Unreleased in ${cfg.release.changelog} (the call is merge unreleased: no bump)` : ""}; show the PR summary, then run flow release${gateAsks}`;
 			const prep = [cfg.release.changelog ? `prepare ${cfg.release.changelog} (fold Unreleased lines verbatim)` : "", cfg.versioning.file ? `bump version in ${cfg.versioning.file}${isBumpKind(vc) ? ` one ${vc} step past the newest tag (${bumpVersion(state.versionFrom, vc) ?? `the next ${vc}`} as of approval — a flow that released since moves it; flow release names the number)` : ""}` : ""].filter(Boolean).join(" and ");
+			// gh#299: a proposal the operator never saw (a yolo skipped Verified?) is confirmed before the prep is cut
+			if (vc && prep && state.versionProposed) return `${review}fix must/should, update docs; the release call ${vc} is the agent's proposal, not the operator's word — ask them the kind (patch, minor or major; flow bump <kind> --confirmed on a change) before you ${prep}; show the PR summary, version and changelog, then run flow release${gateAsks}`;
 			if (vc && prep) return `${review}fix must/should${state.docs ? "" : " (a fix that changes behaviour: flow verify redeploys and re-asks Verified? over it)"}, update docs, ${prep}; show the PR summary, version and changelog, then run flow release${gateAsks}`;
 			if (state.docs && prep) return `${review}fix must/should; a docs flow usually ships unversioned — ask the operator (flow release --no-version on their word); versioned instead: ${prep}; then run flow release${gateAsks}`;
 			return `${review}fix must/should${state.docs ? "" : " (a fix that changes behaviour: flow verify redeploys and re-asks Verified? over it)"}, update docs${prep ? `, ${prep}` : ""}; show the PR summary, version and changelog, then run flow release${gateAsks}`;

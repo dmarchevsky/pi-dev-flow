@@ -4,6 +4,7 @@ import path from "node:path";
 import { type ReflectFinding, type ReflectOpenCheck, ALLOW_REWRITE, forcePushInvocation, guardBash, guardPath, foldCallError, skipsChecks, approveGate, versionArg, playbookVersionChoice, releaseCallQuestion, describeVersionChoice, applicableItems, appendRoadmapItem, checklistHash, claimBlocks, doneItemCount, detectForge, gateHelpJson, healthProbe, parseMergeStyle, investigationBrief, pluginVersion, reflectProtocol, reflectUnfiledCount, reflectionNudges, reflectionRoutes, listFiles, needsOperator, newState, nextHint, openChecklistItems, releaseGate, roadmapDone, roadmapDrop, roadmapOpenCount, roadmapOpenRows, roadmapBriefFor, roadmapPick, roadmapTidy, statusJson, subst, sq, featureTmpDir, foreignWorktreeLinks, validSlug, verifyGate, STAGE_EMOJI, type ReflectTarget, type Config, type FlowState, parseRowIds, DF_GITIGNORE } from "../core.ts";
 import { applyAnswers, buildDraft, doctorFindings, emptyFeatureDirs, ghostFeatureDirs, ghostInfo, lineDiff, loadProject, mdDigest, parseAnswers, parseProjectMd } from "../projectmd.ts";
 import { linkedTag } from "../fold.ts";
+import { namesReleaseCall } from "./grants.ts";
 import { detectProject } from "../detect.ts";
 import { AGENT_MARK } from "../present.ts";
 import { GATE_HELP, SELF_BUILD, refreshDocsCode, type Ui, manifestAt, recordReleaseCall, buildSkew, copyWarning, currentBranch, dfDir, featDir, featureEnv, flagValue, gateCwd, gitConsistency, initiated, loadedVersion, mergeHistoryEvidence, needState, now, originUrl, publishedVersion, readClaim, readReflections, readReflectionsText, readRoadmap, readState, roadmapFile, sh, stateFile, tail, unfinishedStates, writePlaybookMergePolicy, writeState } from "./base.ts";
@@ -527,9 +528,14 @@ export async function gateApprove(o: GateCtx): Promise<RunResult> {
 	state!.stage = "implement";
 	state!.approvals.plan = now();
 	if (call) recordReleaseCall(root, state!, cfg, call);
+	// gh#299: an operator answer that names no kind accepts the plan, not the agent's proposed call — kept, marked
+	const proposed = flag("confirmed") && !!relArg.choice && !namesReleaseCall(sess.operatorText ?? null, relArg.choice);
+	if (proposed) state!.versionProposed = true;
+	else if (relArg.choice) delete state!.versionProposed;
 	delete state!.pendingAsk;
 	writeState(root, state!);
-	return { text: `plan approved${audit}${state!.yolo ? " — yolo: later gate questions pre-confirmed" : ""}; worktree ${wtRel} on branch ${branch}.${call ? `\nrelease call: ${describeVersionChoice(call, state!.versionFrom)} — the number is counted from the newest tag at release; the operator can change the call on any gate call (or flow bump <kind>) until the tag` : ""}${setupNote}\n${AGENT_MARK}next: ${nextHint(state!, cfg)}` };
+	const proposedNote = proposed ? ` — recorded as YOUR PROPOSAL: the operator's answer named no kind, so the call is not theirs yet. Verified? shows it to them; their answer, or flow bump <kind> --confirmed, settles it` : "";
+	return { text: `plan approved${audit}${state!.yolo ? " — yolo: later gate questions pre-confirmed" : ""}; worktree ${wtRel} on branch ${branch}.${call ? `\nrelease call: ${describeVersionChoice(call, state!.versionFrom)}${proposedNote} — the number is counted from the newest tag at release; the operator can change the call on any gate call (or flow bump <kind>) until the tag` : ""}${setupNote}\n${AGENT_MARK}next: ${nextHint(state!, cfg)}` };
 }
 
 /** `flow bump <patch|minor|major|none> [slug]`: the operator changes the release call at any stage before the tag.
@@ -550,9 +556,10 @@ export async function gateBump(o: GateCtx): Promise<RunResult> {
 	if (!cfg.versioning.file && choice !== "unreleased") return { text: "bump FAILED:\n- the playbook sets no version file (versionFile under ## release), so there is nothing to bump — set one first", isError: true };
 	if (state!.publish?.tag || state!.approvals.release) return { text: `bump FAILED:\n- ${state!.publish?.tag ?? "the release"} is already ${state!.publish?.tag ? "tagged" : "recorded"} — the call cannot change after the tag`, isError: true };
 	const was = state!.versionChoice;
-	if (was === choice) return { text: `release call unchanged: ${describeVersionChoice(choice, state!.versionFrom)}` };
+	if (was === choice && !(state!.versionProposed && flag("confirmed"))) return { text: `release call unchanged: ${describeVersionChoice(choice, state!.versionFrom)}${state!.versionProposed ? " — still the agent's proposal; flow bump <kind> --confirmed on the operator's word settles it" : ""}` };
 	if (!flag("confirmed")) return { text: needsOperator(`change the release call from ${was ? describeVersionChoice(was) : "none"} to ${describeVersionChoice(choice)}`, "Release call?", `this is the operator's word — on it, re-run flow bump ${kind}${slug ? ` ${slug}` : ""} --confirmed`), isError: true };
 	recordReleaseCall(root, state!, cfg, choice);
+	delete state!.versionProposed; // the operator's own word now (gh#299)
 	writeState(root, state!);
 	const prep = state!.stage === "pre-release" || state!.stage === "release" ? ` — redo the release prep to match (${choice === "unreleased" ? "revert any bump; the entry goes under Unreleased" : "the version file and its changelog heading"}); flow release names the number` : "";
 	return { text: `release call changed (confirmed by operator instruction): ${was ? describeVersionChoice(was) : "none"} → ${describeVersionChoice(choice, state!.versionFrom)}${prep}` };

@@ -482,4 +482,6 @@ export interface Session {
 	/** Operator messages in this session's branch so far, or null/undefined when it cannot be read — a gate
 	 *  compares it with the count it recorded earlier to know whether the operator spoke since (gh#254). */
 	operatorMessages?: number | null;
+	/** The operator's newest message text, or null/undefined when it cannot be read (gh#299). */
+	operatorText?: string | null;
 }

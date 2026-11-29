@@ -34,7 +34,7 @@ import { type Session, presentRun, worktreeFingerprint } from "../src/runtime/ch
 import { isSelfRepo } from "../src/runtime/setup.ts";
 import { foldView, pluginUpstream } from "../src/runtime/reflect.ts";
 import { type FlowHooks, runFlow } from "../src/runtime/gates.ts";
-import { grantCheck, grantRecord, isFriction, newGrantLedger, operatorMessageCount, type RefusalStreak } from "../src/runtime/grants.ts";
+import { grantCheck, grantRecord, isFriction, lastOperatorText, newGrantLedger, operatorMessageCount, type RefusalStreak } from "../src/runtime/grants.ts";
 import { PIWEB_SUBAGENT, WORKER_TOOLS, piwebLiveClaim, piwebStamp, piwebWorkerMeta, reflectSeams, sessionHeaders, stageWorkerSpawn, workerName, workerSessions, workerTiming, writeTranscriptDigests } from "../src/runtime/workers.ts";
 export { compactionTakeover } from "../src/runtime/base.ts";
 export { reflectSeams, stageWorkerSpawn, workerTiming } from "../src/runtime/workers.ts";
@@ -120,6 +120,7 @@ export default function devFlow(pi: ExtensionAPI) {
 			key,
 			slug: bindings.get(key) ?? null,
 			operatorMessages: operatorMessageCount((() => { try { return ctx.sessionManager?.getBranch(); } catch { return null; } })()),
+			operatorText: lastOperatorText((() => { try { return ctx.sessionManager?.getBranch(); } catch { return null; } })()),
 			bind: (slug) => {
 				const prev = bindings.get(key);
 				bindings.set(key, slug);

@@ -29,6 +29,30 @@ export function operatorMessageCount(entries: readonly unknown[] | null | undefi
 	return n;
 }
 
+/** The text of the operator's newest message in the branch, or null when it cannot be read. */
+export function lastOperatorText(entries: readonly unknown[] | null | undefined): string | null {
+	if (!Array.isArray(entries)) return null;
+	for (let i = entries.length - 1; i >= 0; i--) {
+		// SAFETY: narrow structural view of the SessionEntry union; only a user message's text is read
+		const m = entries[i] as { type?: string; message?: { role?: string; content?: unknown } };
+		if (m.type !== "message" || m.message?.role !== "user") continue;
+		const c = m.message.content;
+		if (typeof c === "string") return c;
+		if (Array.isArray(c)) return c.map((p) => (p && typeof p === "object" && (p as { type?: string }).type === "text" ? String((p as { text?: unknown }).text ?? "") : "")).join(" ");
+		return "";
+	}
+	return null;
+}
+
+/** Whether the operator's words name this release call (gh#299): `minor` for minor, `unreleased` / `no version`
+ *  / `don't release` for unreleased. Null words (unreadable) are taken as naming it — nothing to check against. */
+export function namesReleaseCall(words: string | null, choice: string): boolean {
+	if (words === null) return true;
+	const w = words.toLowerCase();
+	if (choice === "unreleased") return /\bunreleased\b|\bno[- ]?version\b|\bdon'?t (?:release|version|bump)\b|\bwithout (?:a )?(?:release|version|bump)\b|\bno (?:release|bump)\b/.test(w);
+	return new RegExp(`\\b${choice}\\b`).test(w);
+}
+
 export interface GrantLedger {
 	/** per session: the gate that last asked for the operator's word, and the operator-message count then */
 	asked: Map<string, { sub: string; users: number }>;

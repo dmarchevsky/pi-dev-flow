@@ -4241,6 +4241,37 @@ test("Verified? is the release word: docs/test-only commits after it ride under 
 	assert.ok(code.isError && /NEEDS-OPERATOR Release\? — ready to publish \(asked: commits beyond release prep landed after Verified\?\)/.test(code.content[0].text), code.content[0].text);
 });
 
+test("a hand rebase after Verified? replays the verified commits under new ids: same patch rides under the word, changed content asks (gh#298)", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	await flow(["init", "--write", TEST_MD]);
+	trackPlaybook(repo);
+	const id = ["-c", "user.email=t@t", "-c", "user.name=t"];
+	const rebased = async (slug: string, amend: boolean) => {
+		await walkToImplement(flow, repo, slug, `${slug}.ts`, "export const a = 1;\n");
+		assert.match((await flow(["verify", "--confirmed"])).content[0].text, /entering pre-release/);
+		commitMain(repo, `${slug}-base.md`, "# base\n", `base moves under ${slug}`);
+		const wt = path.join(repo, ".dev-flow", slug, "worktree");
+		execFileSync("git", ["-C", wt, ...id, "rebase", "-q", "main"]);
+		if (amend) {
+			writeFileSync(path.join(wt, `${slug}.ts`), "export const a = 2;\n");
+			execFileSync("git", ["-C", wt, ...id, "commit", "-qa", "--amend", "--no-edit"]);
+		}
+		await flow(["check"]);
+		return flow(["release"]);
+	};
+	const same = await rebased("rsame", false);
+	assert.ok(!same.isError, same.content[0].text);
+	assert.match(same.content[0].text, /release approved \(auto-answered/);
+	assert.match(same.content[0].text, /1 commit\(s\) a rebase replayed with the patch the operator verified ride under it/);
+	await flow(["release-done"]);
+	await flow(["finish", "--confirmed"]);
+	const moved = await rebased("rmoved", true);
+	assert.ok(moved.isError && /NEEDS-OPERATOR Release\? — ready to publish \(asked: commits beyond release prep landed after Verified\?\)/.test(moved.content[0].text), moved.content[0].text);
+});
+
 test("the agent's flow call never opens a dialog; the /flow command does and says who answered (#181)", async () => {
 	const pi = makePi();
 	const repo = makeRepo();
@@ -4497,6 +4528,33 @@ async function versionedFlow(slug: string, extra = "", call: string[] = ["--vers
 	};
 	return { flow, repo, wt, state, prep };
 }
+
+test("an Approve? answer that names no kind records the agent's call as a proposal, shown with Verified? (gh#299)", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	const said: { type: string; message: { role: string; content: string } }[] = [];
+	const ctx = { ...makeCtx(repo), sessionManager: { getSessionId: () => "", getBranch: () => said } };
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	commitMain(repo, "VERSION", "1.0.0\n", "1.0.0");
+	execFileSync("git", ["-C", repo, "tag", "v1.0.0"]);
+	await flow(["init", "--write", "# dev-flow\n\n## release\n\n```flow\nmerge = merge\nversionFile = VERSION\n```\n"]);
+	trackPlaybook(repo);
+	for (const [slug, word, proposed] of [["pa", "approve", true], ["pb", "approve, minor", false]] as const) {
+		await flow(["start", slug]);
+		mkdirSync(path.join(repo, ".dev-flow", slug, "plan"), { recursive: true });
+		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), "# plan\n");
+		assert.match((await flow(["approve", slug])).content[0].text, /NEEDS-OPERATOR Approve\?/);
+		said.push({ type: "message", message: { role: "user", content: word } });
+		const ok = await flow(["approve", slug, "--confirmed", "--version=minor"]);
+		assert.ok(!ok.isError, ok.content[0].text);
+		const st = JSON.parse(readFileSync(path.join(repo, ".dev-flow", slug, "state.json"), "utf8"));
+		assert.equal(!!st.versionProposed, proposed, `"${word}"`);
+		assert.equal(/YOUR PROPOSAL: the operator's answer named no kind/.test(ok.content[0].text), proposed, ok.content[0].text);
+	}
+	const kept = await flow(["bump", "minor", "pa", "--confirmed"]);
+	assert.match(kept.content[0].text, /release call changed \(confirmed by operator instruction\)/, "the operator's own minor settles the proposal");
+	assert.equal(JSON.parse(readFileSync(path.join(repo, ".dev-flow", "pa", "state.json"), "utf8")).versionProposed, undefined);
+});
 
 test("Approve? carries the release call — a kind of step, never a number — and nothing later asks it again", async () => {
 	const pi = makePi();

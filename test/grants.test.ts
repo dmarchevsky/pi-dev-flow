@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { grantCheck, grantRecord, isFriction, newGrantLedger, operatorMessageCount, type RefusalStreak } from "../src/runtime/grants.ts";
+import { grantCheck, grantRecord, isFriction, lastOperatorText, namesReleaseCall, newGrantLedger, operatorMessageCount, type RefusalStreak } from "../src/runtime/grants.ts";
 
 const user = { type: "message", message: { role: "user" } };
 const agent = { type: "message", message: { role: "assistant" } };
@@ -88,4 +88,16 @@ test("isFriction: the release gate waiting on CI is never friction; a red PR che
 	assert.equal(isFriction(["release"], "s", red, false, streak), false, "one red run is the work failing");
 	assert.equal(isFriction(["release"], "s", red, false, streak), true, "twice in a row is the agent stuck");
 	assert.equal(isFriction(["release"], "t", { text: "publish stopped — merging PR #7 failed", isError: true }, false, new Map()), true, "a process stop counts");
+});
+
+test("lastOperatorText and namesReleaseCall: an Approve? answer names a kind only when it says one (gh#299)", () => {
+	const branch = [{ type: "message", message: { role: "user", content: "start it" } }, { type: "message", message: { role: "assistant", content: "minor?" } }, { type: "message", message: { role: "user", content: [{ type: "text", text: "approve" }] } }];
+	assert.equal(lastOperatorText(branch), "approve");
+	assert.equal(lastOperatorText(null), null);
+	assert.equal(namesReleaseCall("approve", "minor"), false);
+	assert.equal(namesReleaseCall("Approve, minor", "minor"), true);
+	assert.equal(namesReleaseCall("approve as a patch", "minor"), false);
+	assert.equal(namesReleaseCall("approve, no version", "unreleased"), true);
+	assert.equal(namesReleaseCall("approve, don't release", "unreleased"), true);
+	assert.equal(namesReleaseCall(null, "minor"), true, "nothing to read: nothing to contradict");
 });

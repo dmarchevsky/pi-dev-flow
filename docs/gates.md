@@ -67,7 +67,9 @@ the question also asks: *patch, minor or major release, or merge unreleased?* Yo
 with `--version=<kind>` or `--no-version`; an Approve? answer without it is refused and nothing is
 kept. Only the kind of step is recorded, never a number: the number is counted from the newest tag
 when the release runs, so a flow that released first moves yours along instead of colliding with it.
-No later gate asks the call again. You can change it at any point until the tag is cut: say so,
+No later gate asks the call again. When your Approve? answer names no kind (a bare "approve") and the
+agent passed one anyway, the gate records it as the agent's proposal: the output says so, Verified?
+shows it to you to keep or change, and your answer there settles it. You can change it at any point until the tag is cut: say so,
 and the agent runs `flow bump <patch|minor|major|none> --confirmed`, or passes
 `--version=<kind>` / `--no-version` on a confirmed `verify` or `release` call. A fold flow — one started with `--reflections`, as `flow reflect plan` prints it — is never asked the call: on a versioned project it always merges unreleased, and `--version=<kind>` or `flow bump <kind>` is refused. A flow approved by an
 older dev-flow, with no call on record, is asked at Verified? instead.
@@ -150,7 +152,9 @@ Proves the branch is ready to ship:
 **Release? usually answers itself** (`ask = on-change`, the default): your Verified? is the release
 word. That happens when your call is on record and only release prep (bump, changelog), docs
 (`docs/`, README, CHANGELOG) or tests changed since Verified?; the output names any docs/test commit
-that rode under it. A `--confirmed` given before the gate asked doesn't count where a question carries news you haven't
+that rode under it. A hand rebase replays the verified commits under new ids: a commit whose diff
+(changelog and version file left out) matches one you verified rides under your Verified? too, while
+a commit whose content changed still asks. A `--confirmed` given before the gate asked doesn't count where a question carries news you haven't
 seen (commits after Verified? on a yolo flow, or a stale build): the gate asks first. A yolo held back
 only by `yolo = until-release` is asked like any flow, so your chat answer stands on the first call.
 
