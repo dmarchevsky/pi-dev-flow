@@ -231,6 +231,8 @@ merge-strategy setting for that.
 | `mockupGlobs` | `*.png` | what counts as a mockup render for `--ui` |
 | `bashTimeout` | `inject` | `require`: refuse shell calls with no timeout, instead of adding one |
 
+A ` ```flow-jira ` block under `## global` turns on the Jira sync. `flow jira init` writes it; see [jira.md](jira.md).
+
 ## flow init in detail
 
 - **Fresh repo:** prints the detection report and the questions. Writes nothing.

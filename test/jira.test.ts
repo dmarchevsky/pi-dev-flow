@@ -1,0 +1,603 @@
+/** Jira sync: the flow-jira block, the sync decisions, the MCP client, and the gates against a fake Atlassian MCP server. */
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { DEFAULT_WATCH, parseDuration, parseJiraBlock, renderJiraBlock, setJiraBlock, stageOfStatus, suggestMapping } from "../src/jira/config.ts";
+import { classifyActivity, formatComment, MARKER, nextCheckDelay, shouldMirror, slugFromIssue } from "../src/jira/sync.ts";
+import { McpClient, parseSse, type FetchLike } from "../src/jira/mcp.ts";
+import { adfText, toAdf } from "../src/jira/client.ts";
+import { loadCreds, saveCreds } from "../src/jira/creds.ts";
+import { parseProjectMd, loadProject } from "../src/projectmd.ts";
+import { runFlow } from "../src/runtime/gates.ts";
+import { checkReplies, jiraSeams, mirrorClosingMessage, resetJiraClients } from "../src/runtime/jira.ts";
+import { JiraWatch } from "../src/runtime/jira-watch.ts";
+import type { JiraConfig, JiraLink } from "../src/core.ts";
+
+const CFG: JiraConfig = {
+	site: "acme.atlassian.net",
+	project: "DEV",
+	issueTypes: ["Story"],
+	status: { Story: { plan: ["To Do"], implement: ["In Progress"], "pre-release": ["In Review"], release: ["Ready for Release"], done: ["Done"] } },
+	mirror: "asks",
+	watch: [...DEFAULT_WATCH],
+	watchCap: 72 * 3600,
+};
+
+// ---------------------------------------------------------------- config
+
+test("flow-jira block: parses, renders back, and no block means off", () => {
+	const md = ["# dev-flow", "", "## global", "", "```flow-jira", "site = https://acme.atlassian.net/", "project = DEV", "issueTypes = Story, Bug", "status.Story.plan = To Do, Backlog", "status.Story.implement = In Progress", "watch = 30m, 1h", "watchCap = 48h", "```", ""].join("\n");
+	const p = parseProjectMd(md);
+	assert.deepEqual(p.hard, []);
+	assert.equal(p.jira?.site, "acme.atlassian.net");
+	assert.deepEqual(p.jira?.issueTypes, ["Story", "Bug"]);
+	assert.deepEqual(p.jira?.status.Story.plan, ["To Do", "Backlog"]);
+	assert.deepEqual(p.jira?.watch, [1800, 3600]);
+	assert.equal(p.jira?.watchCap, 48 * 3600);
+	assert.ok(p.warn.some((w) => /Bug.*no status/.test(w)), "a type without a mapping is a warning");
+	assert.equal(parseProjectMd("# dev-flow\n\n## global\n").jira, undefined, "no block: sync off");
+	const back = parseJiraBlock(renderJiraBlock(p.jira!).map((line, i) => ({ line, where: `l${i}` })));
+	assert.deepEqual(back.cfg, p.jira, "render → parse round-trips");
+});
+
+test("flow-jira block: missing required keys are hard errors; outside ## global it is ignored", () => {
+	const bad = parseProjectMd("## global\n\n```flow-jira\nproject = DEV\n```\n");
+	assert.ok(bad.hard.some((h) => /site/.test(h)));
+	assert.equal(bad.jira, undefined);
+	const misplaced = parseProjectMd("## implement\n\n```flow-jira\nsite = a.atlassian.net\nproject = DEV\nissueTypes = Story\n```\n");
+	assert.equal(misplaced.jira, undefined);
+	assert.ok(misplaced.warn.some((w) => /belongs to ## global/.test(w)));
+});
+
+test("setJiraBlock inserts under ## global, replaces in place, keeps the rest", () => {
+	const md = "# dev-flow\n\n## global\n\nprose stays\n\n## release\n\n```flow\nmerge = any\n```\n";
+	const once = setJiraBlock(md, CFG);
+	assert.match(once, /## global\n\nprose stays\n\n```flow-jira\nsite = acme.atlassian.net[\s\S]*```\n\n## release/);
+	const twice = setJiraBlock(once, { ...CFG, project: "OPS" });
+	assert.equal(twice.match(/```flow-jira/g)?.length, 1);
+	assert.match(twice, /project = OPS/);
+	assert.match(twice, /merge = any/);
+	assert.equal(parseProjectMd(twice).jira?.project, "OPS");
+	assert.match(setJiraBlock("# x\n", CFG), /^## global\n\n```flow-jira/);
+});
+
+test("suggestMapping reads categories and names", () => {
+	const m = suggestMapping([
+		{ name: "Backlog", category: "new" },
+		{ name: "To Do", category: "new" },
+		{ name: "In Progress", category: "indeterminate" },
+		{ name: "Code Review", category: "indeterminate" },
+		{ name: "Ready for Release", category: "indeterminate" },
+		{ name: "Done", category: "done" },
+	]);
+	assert.deepEqual(m.plan, ["To Do", "Backlog"], "To Do is where dev-flow moves to — first");
+	assert.deepEqual(m.implement, ["In Progress"]);
+	assert.deepEqual(m["pre-release"], ["Code Review"]);
+	assert.deepEqual(m.release, ["Ready for Release"]);
+	assert.deepEqual(m.done, ["Done"]);
+	// the real LET workflow: Plan is in progress by category but plan by name
+	const let_ = suggestMapping(["Verify:indeterminate", "Done:done", "To Do:new", "Release:indeterminate", "Plan:indeterminate", "Implement:indeterminate"].map((x) => ({ name: x.split(":")[0], category: x.split(":")[1] })));
+	assert.deepEqual(let_, { plan: ["Plan", "To Do"], implement: ["Implement"], "pre-release": ["Verify"], release: ["Release"], done: ["Done"] });
+	assert.equal(stageOfStatus(CFG, "Story", "in progress"), "implement");
+	assert.equal(parseDuration("2h"), 7200);
+	assert.equal(parseDuration("soon"), undefined);
+});
+
+// ---------------------------------------------------------------- sync decisions
+
+const link = (over: Partial<JiraLink> = {}): JiraLink => ({ key: "DEV-1", type: "Story", site: CFG.site, accountId: "me", posted: ["c1"], seenUntil: "2026-12-01T10:00:00.000Z", lastStatus: "To Do", ...over });
+const cm = (id: string, authorId: string, body: string, created: string) => ({ id, authorId, authorName: authorId === "me" ? "Me" : "Bob", body, created });
+
+test("classifyActivity: the token owner's comment answers; dev-flow's own and others' do not", () => {
+	const r = classifyActivity({
+		link: link(),
+		cfg: CFG,
+		state: { slug: "s", stage: "plan", pendingAsk: "Approve?" },
+		status: "To Do",
+		comments: [
+			cm("c1", "me", "**dev-flow is waiting on: Approve?**", "2026-12-01T10:01:00.000Z"),
+			cm("c2", "me", `something\n${MARKER} s`, "2026-12-01T10:02:00.000Z"),
+			cm("c3", "bob", "looks fine to me", "2026-12-01T10:03:00.000Z"),
+			cm("c4", "me", "Approved", "2026-12-01T10:04:00.000Z"),
+			cm("c0", "me", "old", "2026-12-01T09:00:00.000Z"),
+		],
+	});
+	assert.deepEqual(
+		r.relays.map((x) => x.kind),
+		["info", "answer"],
+	);
+	assert.match(r.relays[1].text, /^\[Jira DEV-1 · your comment\] Approved$/);
+	assert.match(r.relays[0].text, /Bob — information only/);
+	assert.equal(r.seenUntil, "2026-12-01T10:04:00.000Z");
+});
+
+test("classifyActivity: a move into the answering stage's status is the answer; other moves are information", () => {
+	const ans = classifyActivity({ link: link(), cfg: CFG, state: { slug: "s", stage: "plan", pendingAsk: "Approve?" }, status: "In Progress", comments: [] });
+	assert.equal(ans.relays[0].kind, "answer");
+	assert.match(ans.relays[0].text, /Approved$/);
+	assert.equal(ans.lastStatus, "In Progress");
+	const info = classifyActivity({ link: link(), cfg: CFG, state: { slug: "s", stage: "plan", pendingAsk: "Approve?" }, status: "In Review", comments: [] });
+	assert.equal(info.relays[0].kind, "info");
+	const same = classifyActivity({ link: link(), cfg: CFG, state: { slug: "s", stage: "plan" }, status: "To Do", comments: [] });
+	assert.equal(same.relays.length, 0);
+});
+
+test("shouldMirror and formatComment", () => {
+	assert.equal(shouldMirror("asks", undefined, "Done, tests are green."), false);
+	assert.equal(shouldMirror("asks", undefined, "Should I also update the docs?"), true);
+	assert.equal(shouldMirror("asks", undefined, "ran `x?`\n```\nwhat?\n```\nok."), false, "a question mark in code is not a question");
+	assert.equal(shouldMirror("asks", "Approve?", "Here is the plan."), true);
+	assert.equal(shouldMirror("all", undefined, "Done."), true);
+	const c = formatComment({ slug: "s", ask: "Approve?", text: "Plan below.", attachments: ["plan.md"], answerStatus: "In Progress" });
+	assert.match(c, /waiting on: Approve\?/);
+	assert.match(c, /move the issue to \*\*In Progress\*\*/);
+	assert.ok(c.endsWith(`${MARKER} s`));
+});
+
+test("nextCheckDelay: 30m, 1h, 2h, 4h, then every 4h, until the cap", () => {
+	const t0 = Date.parse("2026-12-01T00:00:00Z");
+	const cfg = { watch: DEFAULT_WATCH, watchCap: 72 * 3600 };
+	const H = 3600_000;
+	assert.equal(nextCheckDelay(cfg, t0, 0, t0), 0.5 * H);
+	assert.equal(nextCheckDelay(cfg, t0, 1, t0 + 0.5 * H), 1 * H);
+	assert.equal(nextCheckDelay(cfg, t0, 2, t0 + 1.5 * H), 2 * H);
+	assert.equal(nextCheckDelay(cfg, t0, 3, t0 + 3.5 * H), 4 * H);
+	assert.equal(nextCheckDelay(cfg, t0, 4, t0 + 7.5 * H), 4 * H);
+	// the last check lands on the cap, then the watch ends
+	assert.equal(nextCheckDelay(cfg, t0, 20, t0 + 70 * H), 2 * H);
+	assert.equal(nextCheckDelay(cfg, t0, 21, t0 + 72 * H), null);
+	assert.equal(slugFromIssue("DEV-12", "Add the Login page!"), "dev-12-add-the-login-page");
+});
+
+test("adf ↔ text", () => {
+	assert.equal(adfText({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Appro" }, { type: "text", text: "ved" }] }] }).trim(), "Approved");
+	const doc = toAdf("one\ntwo\n\n```\ncode\n```\nthree") as { content: { type: string }[] };
+	assert.deepEqual(
+		doc.content.map((c) => c.type),
+		["paragraph", "codeBlock", "paragraph"],
+	);
+});
+
+// ---------------------------------------------------------------- credentials
+
+test("credentials: env overrides the file; the file is 0600", () => {
+	const dir = mkdtempSync(path.join(tmpdir(), "jira-creds-"));
+	try {
+		const file = path.join(dir, "dev-flow", "jira.json");
+		saveCreds("https://Acme.atlassian.net/", "a@b", "tok", file);
+		assert.equal(statSync(file).mode & 0o777, 0o600);
+		assert.deepEqual(loadCreds(undefined, {}, file), { site: "acme.atlassian.net", email: "a@b", token: "tok", source: "file" });
+		assert.equal(loadCreds("acme.atlassian.net", { JIRA_EMAIL: "e", JIRA_API_TOKEN: "t" }, file)?.source, "env");
+		assert.equal(loadCreds("other.atlassian.net", {}, file), null);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// ---------------------------------------------------------------- fake Atlassian MCP server
+
+interface Fake {
+	fetch: FetchLike;
+	comments: { id: string; author: { accountId: string; displayName: string }; body: string; created: string }[];
+	attachments: string[];
+	status: string;
+	calls: string[];
+	created: { key: string; type: string; summary: string; description: string }[];
+	authOk: boolean;
+}
+
+function fakeAtlassian(): Fake {
+	const T = (name: string, props: string[]) => ({ name, inputSchema: { type: "object", properties: Object.fromEntries(props.map((p) => [p, {}])) } });
+	const tools = [
+		T("getJiraCurrentUser", ["cloudId"]),
+		T("getAccessibleAtlassianResources", []),
+		T("listJiraProjects", ["cloudId", "maxResults"]),
+		T("listJiraProjectIssueTypesMetadata", ["cloudId", "projectIdOrKey"]),
+		T("listJiraStatuses", ["cloudId", "mode", "projectKey", "issueType"]),
+		T("getJiraIssue", ["cloudId", "issueIdOrKey", "fields"]),
+		T("listJiraIssueComments", ["cloudId", "issueIdOrKey", "maxResults", "orderBy"]),
+		T("addOrEditJiraIssueComment", ["cloudId", "issueIdOrKey", "commentBody", "contentFormat"]),
+		T("uploadAttachmentToJiraIssue", ["cloudId", "issueIdOrKey", "filePath", "fileId"]),
+		T("listJiraIssueTransitions", ["cloudId", "issueIdOrKey"]),
+		T("transitionJiraIssue", ["cloudId", "issueIdOrKey", "transition"]),
+		T("createJiraIssue", ["cloudId", "projectKey", "issueTypeName", "summary", "description", "contentFormat"]),
+	];
+	const WF = ["To Do", "In Progress", "In Review", "Ready for Release", "Done"];
+	const f: Fake = { comments: [], attachments: [], status: "To Do", calls: [], created: [], authOk: true, fetch: undefined as unknown as FetchLike };
+	let n = 0;
+	let tick = Date.now() - 3600_000;
+	const handle = (name: string, a: Record<string, unknown>): unknown => {
+		switch (name) {
+			case "getJiraCurrentUser":
+				return { accountId: "me", displayName: "Dima" };
+			case "getAccessibleAtlassianResources":
+				return [{ id: "cloud-1", url: "https://acme.atlassian.net", name: "acme" }];
+			case "listJiraProjects":
+				return { values: [{ key: "DEV", name: "Development" }] };
+			case "listJiraProjectIssueTypesMetadata":
+				return { issueTypes: [{ id: "1", name: "Story" }, { id: "2", name: "Bug" }, { id: "3", name: "Sub-task", subtask: true }] };
+			case "listJiraStatuses":
+				if (a.mode !== "project" || a.projectKey !== "DEV") throw new Error("mode project + projectKey required");
+				return [{ name: "Story", statuses: WF.map((s) => ({ name: s, statusCategory: { key: s === "To Do" ? "new" : s === "Done" ? "done" : "indeterminate" } })) }, { name: "Bug", statuses: [] }];
+			case "createJiraIssue": {
+				const key = `${a.projectKey}-${100 + f.created.length}`;
+				f.created.push({ key, type: String(a.issueTypeName), summary: String(a.summary), description: String(a.description ?? "") });
+				return { id: "9", key };
+			}
+			case "getJiraIssue": {
+				const made = f.created.find((c) => c.key === a.issueIdOrKey);
+				if (made) return { key: made.key, fields: { summary: made.summary, description: made.description, status: { name: f.status }, issuetype: { name: made.type } } };
+				return { key: a.issueIdOrKey, fields: { summary: "Add login page", description: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Users need to log in." }] }] }, status: { name: f.status }, issuetype: { name: "Story" } } };
+			}
+			case "listJiraIssueComments":
+				return { comments: [...f.comments].reverse() };
+			case "addOrEditJiraIssueComment": {
+				const id = String(10000 + ++n);
+				f.comments.push({ id, author: { accountId: "me", displayName: "Dima" }, body: String(a.commentBody), created: new Date((tick += 1000)).toISOString() });
+				return { data: { message: `Comment added to ${a.issueIdOrKey} successfully`, commentId: id } };
+			}
+			case "uploadAttachmentToJiraIssue":
+				f.attachments.push(String(a.filename));
+				return [{ id: "a1" }];
+			case "listJiraIssueTransitions":
+				return { transitions: WF.filter((s) => s !== f.status).map((s, i) => ({ id: String(i + 10), name: `to ${s}`, to: { name: s } })) };
+			case "transitionJiraIssue": {
+				const id = (a.transition as { id: string }).id;
+				f.status = WF.filter((s) => s !== f.status)[Number(id) - 10];
+				return {};
+			}
+		}
+		throw new Error(`no tool ${name}`);
+	};
+	f.fetch = async (url, init) => {
+		if (url.includes("/rest/api/3/issue/") && url.endsWith("/attachments")) {
+			// the v2 MCP tool uploads in two phases from a local path — dev-flow attaches through REST
+			assert.equal(init.headers["x-atlassian-token"], "no-check");
+			const name = String(init.body).match(/filename="([^"]+)"/)?.[1] ?? "?";
+			f.attachments.push(name);
+			return { ok: true, status: 200, headers: { get: () => "application/json" }, text: async () => "[]" };
+		}
+		const msg = JSON.parse(init.body ?? "{}") as { id?: number; method: string; params?: { name?: string; arguments?: Record<string, unknown> } };
+		const headers = new Map([["content-type", "text/event-stream"], ["mcp-session-id", "sess-1"]]);
+		const res = (status: number, body: string) => ({ ok: status < 300, status, headers: { get: (k: string) => headers.get(k.toLowerCase()) ?? null }, text: async () => body });
+		if (!f.authOk) return res(401, "Unauthorized");
+		if (msg.id === undefined) return res(202, "");
+		let result: unknown;
+		if (msg.method === "initialize") result = { protocolVersion: "2025-06-18", capabilities: { tools: {} } };
+		else if (msg.method === "tools/list") result = { tools };
+		else if (msg.method === "tools/call") {
+			f.calls.push(msg.params!.name!);
+			try {
+				result = { content: [{ type: "text", text: JSON.stringify(handle(msg.params!.name!, msg.params!.arguments ?? {})) }] };
+			} catch (e) {
+				result = { isError: true, content: [{ type: "text", text: (e as Error).message }] };
+			}
+		}
+		return res(200, `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result })}\n\n`);
+	};
+	return f;
+}
+
+test("McpClient: handshake, SSE answers, session id, errors", async () => {
+	const fake = fakeAtlassian();
+	const seen: Record<string, string>[] = [];
+	const c = new McpClient("https://x/mcp", { authorization: "Basic x" }, async (u, i) => {
+		seen.push(i.headers);
+		return fake.fetch(u, i);
+	});
+	const tools = await c.listTools();
+	assert.ok(tools.some((t) => t.name === "getJiraIssue"));
+	assert.equal(seen[0]["mcp-session-id"], undefined);
+	assert.equal(seen.at(-1)!["mcp-session-id"], "sess-1", "the session id is echoed after initialize");
+	assert.equal(parseSse("data: {\"id\":2}\n\ndata: {\"id\":3,\"result\":1}\n\n", 3) && 3, 3);
+	fake.authOk = false;
+	const d = new McpClient("https://x/mcp", {}, fake.fetch);
+	await assert.rejects(d.listTools(), /HTTP 401.*API-token auth/);
+});
+
+// ---------------------------------------------------------------- the gates against the fake
+
+function makeRepo(): { repo: string; creds: string; cleanup: () => void } {
+	const dir = mkdtempSync(path.join(tmpdir(), "jira-flow-"));
+	const repo = path.join(dir, "repo");
+	execFileSync("git", ["init", "-q", "-b", "main", repo]);
+	execFileSync("git", ["-C", repo, "config", "user.email", "t@t"]);
+	execFileSync("git", ["-C", repo, "config", "user.name", "t"]);
+	writeFileSync(path.join(repo, "README.md"), "# r\n");
+	writeFileSync(path.join(repo, "CHANGELOG.md"), "# Changelog\n\n## [Unreleased]\n");
+	mkdirSync(path.join(repo, ".dev-flow"));
+	writeFileSync(path.join(repo, ".dev-flow", "project.md"), "# dev-flow\n\n## global\n\n## release\n\n```flow\nmerge = any\n```\n");
+	execFileSync("git", ["-C", repo, "add", "-A"]);
+	execFileSync("git", ["-C", repo, "commit", "-qm", "init"], { env: { ...process.env, DEV_FLOW_ALLOW_MAIN: "1" } });
+	const creds = path.join(dir, "jira.json");
+	saveCreds("acme.atlassian.net", "me@acme", "secret-token", creds);
+	return { repo, creds, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+const sess = () => {
+	const s = { key: "k1", slug: null as string | null, bind: (x: string | null) => void (s.slug = x), rename: () => {}, operatorMessages: 5, operatorText: "yes" };
+	return s;
+};
+const ui = { hasUI: false, confirm: async () => false };
+
+test("flow jira init asks project, types, mapping — then writes the block; start --jira links, seeds, comments, moves", async () => {
+	const fake = fakeAtlassian();
+	const { repo, creds, cleanup } = makeRepo();
+	jiraSeams.fetch = fake.fetch;
+	jiraSeams.credsFile = creds;
+	jiraSeams.env = {};
+	resetJiraClients();
+	try {
+		const s = sess();
+		const run = (args: string[], hooks = {}) => runFlow(args, repo, ui, s, hooks);
+		const p1 = await run(["jira", "init"]);
+		assert.match(p1.text, /NEEDS-OPERATOR Jira project\?[\s\S]*authenticated as Dima[\s\S]*DEV — Development/);
+		const p2 = await run(["jira", "init", "--project=DEV"]);
+		assert.match(p2.text, /Issue types\?[\s\S]*Story {2}\(suggested\)/);
+		assert.doesNotMatch(p2.text, /Sub-task/);
+		const p3 = await run(["jira", "init", "--project=DEV", "--types=story"]);
+		assert.match(p3.text, /Mapping OK\?[\s\S]*implement ← In Progress[\s\S]*```flow-jira/);
+		const bad = await run(["jira", "init", "--project=DEV", "--types=Story", "--map=Story.implement=Doing"]);
+		assert.match(bad.text, /has no status Doing/);
+		const done = await run(["jira", "init", "--project=DEV", "--types=Story", "--map=Story.pre-release=In Review", "--confirmed"]);
+		assert.ok(!done.isError, done.text);
+		const cfg = loadProject(path.join(repo, ".dev-flow")).cfg;
+		assert.equal(cfg.jira?.project, "DEV");
+		assert.equal(cfg.jira?.cloudId, "cloud-1");
+		assert.deepEqual(cfg.jira?.status.Story.implement, ["In Progress"]);
+		assert.doesNotMatch(readFileSync(path.join(repo, ".dev-flow", "project.md"), "utf8"), /secret-token|me@acme/, "no credential in the playbook");
+
+		const st = await run(["start", "--jira=dev-7"]);
+		assert.ok(!st.isError, st.text);
+		assert.match(st.text, /feature dev-7-add-login-page started[\s\S]*linked to Jira DEV-7/);
+		const slug = "dev-7-add-login-page";
+		const state = JSON.parse(readFileSync(path.join(repo, ".dev-flow", slug, "state.json"), "utf8"));
+		assert.equal(state.jira.key, "DEV-7");
+		assert.equal(state.jira.accountId, "me");
+		assert.match(readFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), "utf8"), /Users need to log in\./);
+		assert.match(fake.comments[0].body, /Started dev-flow feature/);
+		assert.equal(fake.status, "To Do", "already at the plan status: no move");
+
+		// the agent closes on Approve?: the plan is attached and the question posted; the watch is armed
+		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), "# plan\n\nDo it.\n");
+		mkdirSync(path.join(repo, ".dev-flow", slug, "plan", "mockups"));
+		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "mockups", "login.png"), "png");
+		const ask = await run(["approve"]);
+		assert.match(ask.text, /NEEDS-OPERATOR Approve\?/);
+		const m = await mirrorClosingMessage(repo, cfg, slug, "Plan is ready — see plan.md. Approve?");
+		assert.ok(m?.posted && m.watch, JSON.stringify(m));
+		assert.deepEqual(fake.attachments.sort(), ["login.png", "plan.md"]);
+		assert.match(fake.comments.at(-1)!.body, /waiting on: Approve\?[\s\S]*move the issue to \*\*In Progress\*\*/);
+		assert.equal(await mirrorClosingMessage(repo, cfg, slug, "Plan is ready — see plan.md. Approve?"), null, "the same message is not posted twice");
+
+		// a teammate comments, then the operator approves in Jira
+		fake.comments.push({ id: "20001", author: { accountId: "bob", displayName: "Bob" }, body: "nice", created: "2020-01-01T00:00-0000" }); // the times say nothing new; the ids do
+		fake.comments.push({ id: "20002", author: { accountId: "me", displayName: "Dima" }, body: "Approved", created: "2020-01-01T00:00-0000" });
+		const r = await checkReplies(repo, cfg, slug);
+		assert.deepEqual(
+			r.relays.map((x) => x.kind),
+			["info", "answer"],
+		);
+		const after = JSON.parse(readFileSync(path.join(repo, ".dev-flow", slug, "state.json"), "utf8"));
+		assert.equal(after.jira.watch, undefined, "an answer ends the watch");
+		assert.equal((await checkReplies(repo, cfg, slug)).relays.length, 0, "nothing is relayed twice");
+
+		// approve moves the issue to In Progress
+		const ap = await run(["approve", "--confirmed"]);
+		assert.ok(!ap.isError, ap.text);
+		assert.match(ap.text, /Jira DEV-7 → In Progress/);
+		assert.equal(fake.status, "In Progress");
+		assert.equal((await checkReplies(repo, cfg, slug)).relays.length, 0, "dev-flow's own move is not read as the operator's");
+	} finally {
+		delete jiraSeams.fetch;
+		delete jiraSeams.credsFile;
+		delete jiraSeams.env;
+		resetJiraClients();
+		cleanup();
+	}
+});
+
+test("a status move answers the pending question; the watch re-arms on schedule and relays it", async () => {
+	const fake = fakeAtlassian();
+	const { repo, creds, cleanup } = makeRepo();
+	jiraSeams.fetch = fake.fetch;
+	jiraSeams.credsFile = creds;
+	jiraSeams.env = {};
+	resetJiraClients();
+	try {
+		const md = path.join(repo, ".dev-flow", "project.md");
+		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), CFG));
+		const s = sess();
+		await runFlow(["start", "feat", "--jira=DEV-9"], repo, ui, s);
+		const slug = "feat";
+		assert.ok(existsSync(path.join(repo, ".dev-flow", slug, "state.json")));
+		const cfg = loadProject(path.join(repo, ".dev-flow")).cfg;
+		await runFlow(["approve"], repo, ui, s); // sets Approve?
+		await mirrorClosingMessage(repo, cfg, slug, "Approve?");
+		let t = Date.now();
+		const timers: { fn: () => void; ms: number }[] = [];
+		const got: string[] = [];
+		const w = new JiraWatch({ relay: (_k, rs) => got.push(...rs.map((r) => `${r.kind}:${r.text}`)), note: (_k, x) => got.push(`note:${x}`), setTimer: (fn, ms) => timers.push({ fn, ms }), clearTimer: () => {}, nowMs: () => t });
+		w.arm("k1", repo, slug);
+		assert.equal(timers.length, 1);
+		assert.ok(Math.abs(timers[0].ms - 30 * 60_000) < 5000, `first check in ~30m (got ${timers[0].ms})`);
+		fake.status = "In Progress"; // the operator moves the issue in Jira
+		t += timers[0].ms;
+		timers[0].fn();
+		await new Promise((r) => setTimeout(r, 50));
+		assert.ok(got.some((g) => /^answer:.*moved to "In Progress".*Approved$/.test(g)), got.join("\n"));
+		assert.equal(w.isArmed("k1"), false, "answered: no further checks");
+	} finally {
+		delete jiraSeams.fetch;
+		delete jiraSeams.credsFile;
+		delete jiraSeams.env;
+		resetJiraClients();
+		cleanup();
+	}
+});
+
+test("without a flow-jira block nothing touches the network", async () => {
+	const { repo, cleanup } = makeRepo();
+	let calls = 0;
+	jiraSeams.fetch = async () => {
+		calls++;
+		throw new Error("no network");
+	};
+	try {
+		const s = sess();
+		await runFlow(["start", "plain"], repo, ui, s);
+		await runFlow(["approve"], repo, ui, s);
+		assert.equal(calls, 0);
+		const r = await runFlow(["start", "other", "--jira=DEV-1"], repo, ui, s);
+		assert.match(r.text, /run flow jira init first/);
+		assert.equal((await runFlow(["jira"], repo, ui, s)).text.match(/sync is off/)?.length, 1);
+	} finally {
+		delete jiraSeams.fetch;
+		cleanup();
+	}
+});
+
+// ---------------------------------------------------------------- through the extension
+
+test("extension: a settled question is mirrored with the plan, the pi-web lease is held, a Jira answer arrives as the operator's message", async () => {
+	const { default: devFlow } = await import("../extensions/dev-flow.ts");
+	const fake = fakeAtlassian();
+	const { repo, creds, cleanup } = makeRepo();
+	jiraSeams.fetch = fake.fetch;
+	jiraSeams.credsFile = creds;
+	jiraSeams.env = {};
+	resetJiraClients();
+	const LIVE = Symbol.for("@agegr/pi-web/session-liveness/v1");
+	const leases: { sessionId: string; isActive: () => boolean; released: boolean }[] = [];
+	(globalThis as Record<symbol, unknown>)[LIVE] = {
+		version: 1,
+		register: (o: { sessionId: string; isActive: () => boolean }) => {
+			const l = { ...o, released: false };
+			leases.push(l);
+			return () => void (l.released = true);
+		},
+	};
+	try {
+		const md = path.join(repo, ".dev-flow", "project.md");
+		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), CFG));
+		const handlers: Record<string, ((e: unknown, c: unknown) => Promise<unknown>)[]> = {};
+		const tools: Record<string, { execute: (...a: unknown[]) => Promise<{ content: { text: string }[]; isError?: boolean }> }> = {};
+		const shown: string[] = [];
+		const userMsgs: string[] = [];
+		const mcp: string[] = [];
+		devFlow({
+			registerCommand: () => {},
+			registerTool: (t: never) => void (tools[(t as { name: string }).name] = t),
+			registerShortcut: () => {},
+			on: (e: string, h: never) => void (handlers[e] ??= []).push(h),
+			appendEntry: () => {},
+			getSessionName: () => undefined,
+			setSessionName: () => {},
+			sendMessage: (m: { content: string }) => void shown.push(m.content),
+			sendUserMessage: (t: string) => void userMsgs.push(t),
+			registerMcpServer: (name: string) => void mcp.push(name),
+		} as never);
+		let branch: unknown[] = [];
+		const ctx = { cwd: repo, hasUI: false, mode: "rpc", ui: { notify: () => {}, confirm: async () => false }, sessionManager: { getSessionId: () => "sid-1", getSessionFile: () => "/s/sid-1.jsonl", getBranch: () => branch } };
+		const fire = async (e: string, ev: unknown = {}) => {
+			for (const h of handlers[e] ?? []) await h(ev, ctx);
+		};
+		const flow = (args: string[]) => tools.flow.execute("id", { args }, undefined, undefined, ctx);
+		await fire("session_start");
+		assert.deepEqual(mcp, ["atlassian"], "the agent gets the Atlassian MCP tools in a synced project");
+		const st = await flow(["start", "--jira=DEV-3"]);
+		assert.ok(!st.isError, st.content[0].text);
+		const slug = "dev-3-add-login-page";
+		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), "# plan\n");
+		await flow(["approve"]);
+		branch = [{ type: "message", message: { role: "user", content: "go" } }, { type: "message", message: { role: "assistant", content: [{ type: "text", text: "The plan is ready. Approve?" }] } }];
+		await fire("agent_settled");
+		assert.ok(shown.some((s) => /posted to Jira DEV-3 with plan\.md/.test(s)), shown.join("\n"));
+		assert.deepEqual(fake.attachments, ["plan.md"]);
+		assert.equal(leases.length, 1);
+		assert.equal(leases[0].isActive(), true, "the lease keeps the session alive while the question waits");
+		fake.comments.push({ id: "20003", author: { accountId: "me", displayName: "Dima" }, body: "Approved", created: new Date(Date.now() + 60_000).toISOString() });
+		const chk = await flow(["jira", "check"]);
+		assert.match(chk.content[0].text, /1 answer\(s\) relayed/);
+		assert.deepEqual(userMsgs, ["[Jira DEV-3 · your comment] Approved"]);
+		assert.equal(leases[0].isActive(), false, "answered: the lease no longer holds the session");
+		await fire("session_shutdown");
+		assert.equal(leases[0].released, true);
+	} finally {
+		delete (globalThis as Record<symbol, unknown>)[LIVE];
+		delete jiraSeams.fetch;
+		delete jiraSeams.credsFile;
+		delete jiraSeams.env;
+		resetJiraClients();
+		cleanup();
+	}
+});
+
+test("roadmap Jira stamps", async () => {
+	const { roadmapItemAt, roadmapJiraKey, roadmapItemTitle, roadmapStampJira } = await import("../src/core.ts");
+	const rm = "# Roadmap\n\n- [ ] Dark mode (dark-mode)\n  > all screens\n- [x] Old 2026-01-01\n- [ ] Export CSV\n";
+	assert.deepEqual(roadmapItemAt(rm, 1), { item: "Dark mode (dark-mode)", brief: "all screens" });
+	assert.equal(roadmapItemAt(rm, 2), null, "done items are not open");
+	const st = roadmapStampJira(roadmapStampJira(rm, 1, "DEV-5")!, 3, "DEV-6")!;
+	assert.match(st, /- \[ \] Dark mode \[DEV-5\] \(dark-mode\)\n  > all screens/);
+	assert.match(st, /- \[ \] Export CSV \[DEV-6\]/);
+	assert.equal(roadmapStampJira(st, 1, "DEV-9"), st, "an item keeps its first key");
+	assert.equal(roadmapJiraKey("Dark mode [DEV-5] (dark-mode)"), "DEV-5");
+	assert.equal(roadmapItemTitle("Dark mode [DEV-5] (dark-mode)"), "Dark mode");
+});
+
+test("flow jira create: for the bound flow (asks first, then links) and from roadmap items; a plain start suggests one, a picked item links its issue", async () => {
+	const fake = fakeAtlassian();
+	const { repo, creds, cleanup } = makeRepo();
+	jiraSeams.fetch = fake.fetch;
+	jiraSeams.credsFile = creds;
+	jiraSeams.env = {};
+	resetJiraClients();
+	try {
+		const md = path.join(repo, ".dev-flow", "project.md");
+		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), CFG));
+		const s = sess();
+		const run = (args: string[]) => runFlow(args, repo, ui, s);
+		const st = await run(["start", "plain-thing"]);
+		assert.match(st.text, /Jira sync is on, and this flow has no DEV issue[\s\S]*flow jira create --summary=/);
+		assert.equal(fake.created.length, 0, "never created unasked");
+		const q = await run(["jira", "create", "--summary=Make the thing", "--description=Because."]);
+		assert.match(q.text, /NEEDS-OPERATOR Create Jira issue\?[\s\S]*summary: Make the thing/);
+		assert.equal(fake.created.length, 0);
+		const made = await run(["jira", "create", "--summary=Make the thing", "--description=Because.", "--confirmed"]);
+		assert.ok(!made.isError, made.text);
+		assert.match(made.text, /created DEV-100[\s\S]*linked to Jira DEV-100/);
+		assert.deepEqual(fake.created[0], { key: "DEV-100", type: "Story", summary: "Make the thing", description: "Because." });
+		assert.equal(JSON.parse(readFileSync(path.join(repo, ".dev-flow", "plain-thing", "state.json"), "utf8")).jira.key, "DEV-100");
+		assert.match((await run(["jira", "create", "--summary=x", "--confirmed"])).text, /already linked to DEV-100/);
+
+		// roadmap items
+		writeFileSync(path.join(repo, ".dev-flow", "roadmap.md"), "# Roadmap\n\n- [ ] Dark mode\n  > every screen\n- [ ] Export CSV\n");
+		const rq = await run(["jira", "create", "--roadmap=1,2"]);
+		assert.match(rq.text, /Create Jira issue\?[\s\S]*1\. Story: Dark mode\n {5}every screen[\s\S]*2\. Story: Export CSV/);
+		const rc = await run(["jira", "create", "--roadmap=1,2", "--confirmed"]);
+		assert.match(rc.text, /1\. DEV-101[\s\S]*2\. DEV-102/);
+		const rm = readFileSync(path.join(repo, ".dev-flow", "roadmap.md"), "utf8");
+		assert.match(rm, /Dark mode \[DEV-101\]/);
+		assert.equal(fake.created[1].description, "every screen");
+		assert.match((await run(["jira", "create", "--roadmap=1", "--confirmed"])).text, /already DEV-101/);
+		// picking the item and starting it links the issue
+		await run(["use", "plain-thing"]);
+		s.slug = null;
+		await run(["roadmap", "pick", "1", "dark-mode"]);
+		const ds = await run(["start", "dark-mode"]);
+		assert.match(ds.text, /linked to Jira DEV-101/, ds.text);
+		assert.equal(JSON.parse(readFileSync(path.join(repo, ".dev-flow", "dark-mode", "state.json"), "utf8")).jira.key, "DEV-101");
+		const none = await run(["start", "quiet", "--no-jira"]);
+		assert.doesNotMatch(none.text, /Jira sync is on/);
+	} finally {
+		delete jiraSeams.fetch;
+		delete jiraSeams.credsFile;
+		delete jiraSeams.env;
+		resetJiraClients();
+		cleanup();
+	}
+});

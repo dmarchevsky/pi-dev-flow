@@ -70,6 +70,8 @@ export interface FlowState {
 	/** reflection rows this flow set out to fix (`flow start --reflections=r3,r7`): finish closes each as fixed by
 	 *  this flow, unless `flow reflect defer <id> "<why>"` left it open with a reason */
 	reflections?: { id: number; body: string; deferred?: string }[];
+	/** the Jira issue this flow syncs with (`flow start --jira=KEY`, project.md flow-jira) */
+	jira?: JiraLink;
 	verifiedHead?: string; // HEAD the operator's Verified? was given over — release names commits after it, so the word is not recorded as the verdict for a tree nobody looked at (#162)
 	reflectedAt?: string; // a reflect worker reported for this flow — finish runs one first while this is unset (only --no-reflect --confirmed skips it)
 	devPort?: number; // the port the operator chose for this flow's dev deploy when the default was held by another flow — finish stops it (devDown)
@@ -134,6 +136,48 @@ export interface Versioning {
 	pattern: string;
 }
 
+/** A dev-flow stage, plus `done` (the flow finished), as a Jira status mapping target. */
+export type JiraStage = Stage | "done";
+
+/** project.md ` ```flow-jira ` block (src/jira/config.ts) — the opt-in Jira sync; absent = off. */
+export interface JiraConfig {
+	site: string; // acme.atlassian.net
+	cloudId?: string;
+	project: string; // project key
+	issueTypes: string[];
+	/** issue type → stage → status names (the first is where dev-flow moves the issue) */
+	status: Record<string, Partial<Record<JiraStage, string[]>>>;
+	/** which of the agent's closing messages become comments: asks (a question is pending) | all */
+	mirror: "asks" | "all";
+	/** seconds between reply checks after a question; the last repeats */
+	watch: number[];
+	/** seconds after the question when the watch gives up */
+	watchCap: number;
+}
+
+/** A flow's link to its Jira issue, in state.json. */
+export interface JiraLink {
+	key: string;
+	type: string; // issue type name
+	site: string;
+	/** the token owner's account id — only their comments are answers */
+	accountId?: string;
+	/** ids of comments dev-flow posted (never read back as answers) */
+	posted: string[];
+	/** ISO time up to which comments have been read */
+	seenUntil?: string;
+	/** the newest comment id read (Jira ids grow; its comment times are minute-precision) */
+	seenCommentId?: string;
+	/** the issue's status as last seen (or last set by dev-flow) */
+	lastStatus?: string;
+	/** sha1 of files already attached, so a re-ask does not attach them again */
+	attached?: string[];
+	/** sha1 of the last closing message mirrored — the same message is never posted twice */
+	mirrored?: string;
+	/** the open question a watch is waiting on: armed when it was posted, `checks` made since */
+	watch?: { ask: string; since: string; checks: number };
+}
+
 export interface Config {
 	defaultBranch: string;
 	branchPattern: string; // {slug} substituted
@@ -169,6 +213,8 @@ export interface Config {
 	/** Lines from the ## global `flow-worker` block: every flow_stage brief carries them, so a worker can run the
 	 *  project's checks (e.g. an export of a test password read from a gitignored file) — gh#201. */
 	workerPreamble?: string[];
+	/** project.md flow-jira block — the opt-in Jira sync; unset = off */
+	jira?: JiraConfig;
 }
 
 export const DEFAULTS: Config = {
@@ -2603,6 +2649,35 @@ function editOpenRow(text: string, n: number, edit: (line: string) => string): s
  *  Re-picking the same slug is a no-op stamp. */
 export function roadmapPick(text: string, n: number, slug: string): string | null {
 	return editOpenRow(text, n, (l) => (l.trim().includes(`(${slug})`) ? l.trim() : `${l.trim()} (${slug})`));
+}
+
+/** The open item at row n with its brief, or null. */
+export function roadmapItemAt(text: string, n: number): { item: string; brief: string } | null {
+	const lines = text.split("\n");
+	let row = 0;
+	for (let i = 0; i < lines.length; i++) {
+		if (!isRoadmapRow(lines[i]) || ++row !== n) continue;
+		if (!isOpenItem(lines[i])) return null;
+		const brief: string[] = [];
+		for (let j = i + 1; j < lines.length && isBriefLine(lines[j]); j++) brief.push(lines[j].replace(/^\s+> ?/, ""));
+		return { item: lines[i].trim().slice(6), brief: brief.join("\n").trim() };
+	}
+	return null;
+}
+
+/** The Jira key an item was stamped with (`[DEV-12]`), or null. */
+export const roadmapJiraKey = (item: string): string | null => item.match(/\[([A-Z][A-Z0-9_]*-\d+)\]/)?.[1] ?? null;
+
+/** An item's text without its stamps — `(slug)` and `[KEY]` — e.g. for an issue summary. */
+export const roadmapItemTitle = (item: string): string =>
+	item
+		.replace(/\s*\[[A-Z][A-Z0-9_]*-\d+\]/g, "")
+		.replace(/\s*\([a-z0-9-]+\)\s*$/, "")
+		.trim();
+
+/** Stamp the open item at row n with a Jira key `[KEY]`. Null when row n is no open item. */
+export function roadmapStampJira(text: string, n: number, key: string): string | null {
+	return editOpenRow(text, n, (l) => (roadmapJiraKey(l) ? l.trim() : l.trim().replace(/^(- \[ \] )(.*?)(\s*\([a-z0-9-]+\))?$/, (_m, h, body, slug) => `${h}${body} [${key}]${slug ?? ""}`)));
 }
 
 /** Check the open item at row n with a done stamp. Null when row n is no open item. */

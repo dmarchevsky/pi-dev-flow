@@ -34,10 +34,16 @@ import { type Session, presentRun, worktreeFingerprint } from "../src/runtime/ch
 import { isSelfRepo } from "../src/runtime/setup.ts";
 import { foldView, pluginUpstream } from "../src/runtime/reflect.ts";
 import { type FlowHooks, runFlow } from "../src/runtime/gates.ts";
+import { JiraWatch } from "../src/runtime/jira-watch.ts";
+import { mirrorClosingMessage, disarmWatch, jiraSeams, resetJiraClients } from "../src/runtime/jira.ts";
+import { basicAuth, loadCreds, normSite, saveCreds } from "../src/jira/creds.ts";
+import { JiraClient, MCP_URL } from "../src/jira/client.ts";
+import type { Relay } from "../src/jira/sync.ts";
 import { grantCheck, grantRecord, isFriction, lastOperatorText, newGrantLedger, operatorMessageCount, type RefusalStreak } from "../src/runtime/grants.ts";
 import { PIWEB_SUBAGENT, WORKER_TOOLS, piwebLiveClaim, piwebStamp, piwebWorkerMeta, reflectSeams, sessionHeaders, stageWorkerSpawn, workerName, workerSessions, workerTiming, writeTranscriptDigests } from "../src/runtime/workers.ts";
 export { compactionTakeover } from "../src/runtime/base.ts";
 export { reflectSeams, stageWorkerSpawn, workerTiming } from "../src/runtime/workers.ts";
+export { jiraSeams } from "../src/runtime/jira.ts";
 
 /** Test seam: the smoke suite cannot load a second copy of this module, so it plants registry
  * entries and asserts the warnings the real duplicate would print. */
@@ -221,12 +227,108 @@ export default function devFlow(pi: ExtensionAPI) {
 		return `${core}\n\n`;
 	};
 
+	// ---- Jira sync (project.md flow-jira; off without it) ----
+	/** The session this extension instance serves right now — a watch firing for another (an ended or replaced
+	 *  session) leaves its question in state for that session's next start instead of talking into this one. */
+	let liveKey: string | null = null;
+	const deliverRelays = (key: string, relays: Relay[]) => {
+		if (key !== liveKey || !relays.length) return;
+		const info = relays.filter((r) => r.kind === "info").map((r) => r.text);
+		const answers = relays.filter((r) => r.kind === "answer").map((r) => r.text);
+		try {
+			if (info.length) pi.sendMessage({ customType: "dev-flow-jira", content: info.join("\n\n"), display: true });
+			// an answer is the operator's own word, typed in Jira: delivered as their message, so the grant rules
+			// (an operator message after the question) hold as for a chat answer
+			if (answers.length) pi.sendUserMessage(answers.join("\n\n"), { deliverAs: "followUp" });
+		} catch {
+			/* a stale session: its state keeps the watch for the next start */
+		}
+	};
+	const jiraWatch = new JiraWatch({
+		relay: deliverRelays,
+		note: (key, text) => {
+			if (key !== liveKey) return;
+			try {
+				pi.sendMessage({ customType: "dev-flow-jira", content: text, display: true });
+			} catch {
+				/* stale session */
+			}
+		},
+	});
+	/** Arm (or drop) this session's watch from its bound flow's state, holding pi-web's liveness lease. */
+	const rearmJira = (ctx: ExtensionContext, root: string) => {
+		const key = sessionKey(ctx);
+		const st = boundFeature(root, key);
+		if (!st?.jira?.watch) return jiraWatch.cancel(key);
+		try {
+			jiraWatch.lease(key, ctx.sessionManager?.getSessionId(), ctx.sessionManager?.getSessionFile?.());
+		} catch {
+			/* no session manager */
+		}
+		jiraWatch.arm(key, root, st.slug);
+	};
+	const jiraHooks = (ctx: ExtensionContext, root: string): FlowHooks["jira"] => ({ relay: (relays) => deliverRelays(sessionKey(ctx), relays), rearm: () => rearmJira(ctx, root) });
+	/** The text of the newest assistant message on the branch. */
+	const closingText = (ctx: ExtensionContext): string => {
+		try {
+			const branch = ctx.sessionManager?.getBranch() ?? [];
+			for (let i = branch.length - 1; i >= 0; i--) {
+				// SAFETY: narrow structural view of the SessionEntry union; only a message entry's message is read
+				const e = branch[i] as unknown as { type?: string; message?: { role?: string } };
+				if (e.type !== "message") continue;
+				if (e.message?.role === "user") return "";
+				if (e.message?.role === "assistant") {
+					const t = assistantTexts([e.message]).join("\n").trim();
+					if (t) return t;
+				}
+			}
+		} catch {
+			/* unreadable branch */
+		}
+		return "";
+	};
+	/** Give the agent the Atlassian MCP server's tools (deferred: found through tool search) for a Jira-synced
+	 *  project — the issue, its links, its history. A server of the same name in mcp.json wins. */
+	const registerAtlassianMcp = (cfg: ReturnType<typeof loadProject>["cfg"]) => {
+		if (!cfg.jira) return;
+		const creds = loadCreds(cfg.jira.site, jiraSeams.env ?? process.env, jiraSeams.credsFile);
+		if (!creds) return;
+		try {
+			pi.registerMcpServer?.("atlassian", { url: MCP_URL, headers: { Authorization: basicAuth(creds) }, exposure: "deferred", description: `Atlassian Jira/Confluence on ${creds.site} (dev-flow Jira sync: project ${cfg.jira.project})` });
+		} catch {
+			/* another extension owns the name, or no MCP support: the sync itself does not need it */
+		}
+	};
+	/** /flow jira login [site] — the operator's own dialog: the token never passes through the chat or the agent. */
+	const jiraLogin = async (ctx: ExtensionContext, root: string, siteArg?: string): Promise<string> => {
+		if (!ctx.hasUI) return "flow jira login needs a dialog — set JIRA_SITE, JIRA_EMAIL and JIRA_API_TOKEN instead";
+		const cfg = initiated(root) ? loadProject(dfDir(root)).cfg : undefined;
+		const site = siteArg ?? cfg?.jira?.site ?? (await ctx.ui.input("Jira site", "acme.atlassian.net"));
+		if (!site?.trim()) return "login cancelled";
+		const prev = loadCreds(site, {}, jiraSeams.credsFile);
+		const email = await ctx.ui.input(`Atlassian account email for ${normSite(site)}`, prev?.email ?? "you@example.com");
+		if (!email?.trim()) return "login cancelled";
+		const token = await ctx.ui.input("Atlassian API token (id.atlassian.com → Security → API tokens)", "paste the token");
+		if (!token?.trim()) return "login cancelled";
+		const probe = new JiraClient({ site: normSite(site), email: email.trim(), token: token.trim(), source: "file" }, { fetch: jiraSeams.fetch });
+		const me = await probe.me();
+		if (!me.ok) return `not saved — the Atlassian MCP server refused the token: ${me.error}`;
+		saveCreds(site, email, token, jiraSeams.credsFile);
+		resetJiraClients();
+		if (cfg) registerAtlassianMcp(cfg);
+		return `Jira login saved for ${normSite(site)} — authenticated as ${me.value.displayName}. ${cfg?.jira ? "Jira sync is ready." : "Next: flow jira init picks the project, issue types and status mapping."}`;
+	};
+
 	pi.registerCommand("flow", {
 		description: `dev-flow gates: ${GATE_HELP}`,
 		handler: async (args, ctx) => {
 			const cmd = parse(args);
 			const root = await flowRoot(ctx.cwd);
-			const res = await runFlow(cmd, root, uiFrom(ctx), sessFor(ctx, root), finishReflectHook("flow-finish", ctx, root));
+			if (cmd[0] === "jira" && cmd[1] === "login") {
+				pi.sendMessage({ customType: "flow", content: await jiraLogin(ctx, root, cmd[2]), display: true });
+				return;
+			}
+			const res = await runFlow(cmd, root, uiFrom(ctx), sessFor(ctx, root), { ...finishReflectHook("flow-finish", ctx, root), jira: jiraHooks(ctx, root) });
 			// gate output belongs to the conversation, not a toast: display:true renders a [flow] box (TUI + web), no triggerTurn so no model turn fires.
 			// bare reflect is the exception: its whole output is instructions for the agent — displayed without a turn, they would never execute.
 			const wake = cmd.length === 1 && cmd[0] === "reflect";
@@ -258,7 +360,7 @@ export default function devFlow(pi: ExtensionAPI) {
 			// gh#190: --confirmed stands for the operator's chat answer — refuse it when no operator message came after the question
 			const users = operatorMessageCount((() => { try { return ctx.sessionManager?.getBranch(); } catch { return null; } })());
 			const selfGrant = grantCheck(params.args, sessionKey(ctx), users, grantLedger);
-			const res = selfGrant ? { text: selfGrant, isError: true } : await runFlow(params.args, root, NO_DIALOGS, sessFor(ctx, root), finishReflectHook(id, ctx, root, signal, onUpdate));
+			const res = selfGrant ? { text: selfGrant, isError: true } : await runFlow(params.args, root, NO_DIALOGS, sessFor(ctx, root), { ...finishReflectHook(id, ctx, root, signal, onUpdate), jira: jiraHooks(ctx, root) });
 			grantRecord(params.args, sessionKey(ctx), users, res, grantLedger);
 			if (!res.isError) maybeCompactNow(ctx, root);
 			// two readers: the model gets every instruction, the operator's row renders the view (renderResult) —
@@ -601,6 +703,21 @@ export default function devFlow(pi: ExtensionAPI) {
 		const root = await flowRoot(ctx.cwd);
 		rebuildSession(ctx, root);
 		refreshStatus(ctx, root);
+		liveKey = sessionKey(ctx);
+		if (!initiated(root)) return;
+		const cfg = loadProject(dfDir(root)).cfg;
+		if (!cfg.jira) return;
+		registerAtlassianMcp(cfg);
+		// a question asked before this session (or before a restart) is caught up now, then watched again
+		const st = boundFeature(root, sessionKey(ctx));
+		if (st?.jira?.watch && !isWorkerSession(ctx)) {
+			try {
+				jiraWatch.lease(sessionKey(ctx), ctx.sessionManager?.getSessionId(), ctx.sessionManager?.getSessionFile?.());
+			} catch {
+				/* no session manager */
+			}
+			void jiraWatch.checkNow(sessionKey(ctx), root, st.slug);
+		}
 	});
 	pi.on("session_tree", async (_event, ctx) => {
 		if (!guardsAreMine()) return;
@@ -612,6 +729,8 @@ export default function devFlow(pi: ExtensionAPI) {
 		WEB_CHIP_KEYS.delete(sessionKey(ctx)); // the session's UI is gone; a long-lived server must not keep its slot
 		hollowStreak.delete(sessionKey(ctx));
 		refusalStreak.delete(sessionKey(ctx));
+		jiraWatch.release(sessionKey(ctx)); // the question stays in state: the next session_start catches up
+		if (liveKey === sessionKey(ctx)) liveKey = null;
 		if (!guardsAreMine()) return;
 		const root = await flowRoot(ctx.cwd);
 		if (!existsSync(dfDir(root))) return;
@@ -628,7 +747,20 @@ export default function devFlow(pi: ExtensionAPI) {
 	// Idle backstop: long between-gate runs compact here instead of letting pi hit the threshold mid-work.
 	pi.on("agent_settled", async (_event, ctx) => {
 		if (!guardsAreMine()) return;
-		maybeCompactNow(ctx, await flowRoot(ctx.cwd));
+		const root = await flowRoot(ctx.cwd);
+		maybeCompactNow(ctx, root);
+		// the agent stopped: whatever it closed on is waiting for the operator — mirror it to the linked issue
+		if (!initiated(root) || isWorkerSession(ctx)) return;
+		const cfg = loadProject(dfDir(root)).cfg;
+		const st = cfg.jira ? boundFeature(root, sessionKey(ctx)) : null;
+		if (!st?.jira) return;
+		try {
+			const r = await mirrorClosingMessage(root, cfg, st.slug, closingText(ctx));
+			if (r) pi.sendMessage({ customType: "dev-flow-jira", content: r.note, display: true });
+		} catch (e) {
+			pi.sendMessage({ customType: "dev-flow-jira", content: `Jira ${st.jira.key}: mirror failed — ${(e as Error).message}`, display: true });
+		}
+		rearmJira(ctx, root);
 	});
 	// pi forcing a threshold compaction while a flow is bound means our safe-point pacing missed — rebuild the
 	// summary here with flow-aware instructions and hand it back through the event's custom-compaction channel.
@@ -912,8 +1044,17 @@ export default function devFlow(pi: ExtensionAPI) {
 		return full;
 	};
 
-	pi.on("before_agent_start", async (_event, ctx) => {
+	pi.on("before_agent_start", async (event, ctx) => {
 		if (!guardsAreMine()) return undefined;
+		// the operator answered in chat (not a relayed Jira answer): stop watching Jira — the conversation is here
+		// now; the next question the agent closes on is mirrored and watched again
+		const ev = event as { messageType?: string; prompt?: string };
+		if (ev.messageType === "user" && !String(ev.prompt ?? "").startsWith("[Jira ") && jiraWatch.isArmed(sessionKey(ctx))) {
+			const root = await flowRoot(ctx.cwd);
+			const st = boundFeature(root, sessionKey(ctx));
+			jiraWatch.cancel(sessionKey(ctx));
+			if (st?.jira?.watch) disarmWatch(root, st.slug);
+		}
 		hollowStreak.delete(sessionKey(ctx)); // a new prompt earns a fresh resume
 		// One [dev-flow] line per run, whatever number of copies of this package are installed. The same
 		// package can reach one runtime twice (a project pin beside the npm install) and pi dedupes
@@ -964,6 +1105,8 @@ export default function devFlow(pi: ExtensionAPI) {
 		if (ref) guidance.push(`Stage playbook: read ${path.join(SKILL_DIR, ref)} before gate work in this stage.`);
 		const prose = stageGuidance(cfg, state.stage);
 		if (prose) guidance.push(`Stage guidance (${prose.source}): ${prose.text}`);
+		if (state.jira && cfg.jira)
+			guidance.push(`Jira ${state.jira.key} is linked: your closing message is posted there when it asks something (${state.pendingAsk === "Approve?" ? "plan.md and the mockups are attached; " : ""}name screenshot paths to attach them). \`[Jira ${state.jira.key} · your comment]\` and \`[Jira ${state.jira.key} moved to …]\` messages are the operator's own answers; "information only" ones are not. Stage moves sync the issue's status.`);
 		guidance.push("Stage reports: open with the stage line the last gate returned, pasted as is; a checkpoint closes with `Done:` / `Next steps:` (see the ground rules).");
 		const pend = checklistPending(cfg, state, state.stage);
 		if (pend) guidance.push(`Tier-2 checklist NOT yet confirmed — ${openItemsNote(cfg, state, state.stage)}${state.stage === "release" ? " — release-stage items close with the operator's Finish? answer; no earlier gate records them" : ""}`);

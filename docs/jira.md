@@ -1,0 +1,68 @@
+# Jira sync
+
+Optional. It is off until you run `flow jira init` in a project. Once on, a flow can start from a Jira issue. Every question dev-flow asks you is also posted on the issue, with the plan and screenshots attached. You can answer there, with a comment or by moving the issue, and the flow carries on.
+
+It talks to Atlassian's official **Rovo MCP server** (`https://mcp.atlassian.com/v2/mcp`). It uses that server's tools for everything, except two calls the server has no tool for, which go to Jira's REST API with the same token (see [Limits](#limits)). Jira Cloud only.
+
+## Setup
+
+1. **Create an API token** at id.atlassian.com → Security → API tokens. Choose **Create API token**, the plain kind. A scoped token ("with scopes") works with the MCP server, but Jira's REST API refuses it unless it carries `read:jira-work`, `write:jira-work` and `read:jira-user`, and attachments go through REST. An org admin must have turned on API-token authentication for the Rovo MCP server (Atlassian Administration → Rovo MCP server). Without that, the server only accepts OAuth sign-in.
+2. **Run `/flow jira login [site]`** and type the site, your email and the token into its dialogs. dev-flow checks them against the MCP server, then saves them to `~/.pi/agent/dev-flow/jira.json` (mode 0600). The token never passes through the chat or the agent, and is never written to `project.md`. You can use environment variables instead: `JIRA_SITE`, `JIRA_EMAIL` and `JIRA_API_TOKEN` override the file.
+3. **Ask the agent to set up Jira sync.** It runs `flow jira init`, which asks you one question at a time:
+   - **Jira project?** Which project this repo syncs with.
+   - **Issue types?** The types a flow may start from, such as Story or Bug.
+   - **Mapping OK?** For each type, dev-flow reads its workflow and suggests a status for each flow stage. You can change any of them.
+
+The answers are written to `project.md`:
+
+```flow-jira
+site = acme.atlassian.net
+cloudId = …
+project = DEV
+issueTypes = Story, Bug
+status.Story.plan = To Do, Backlog
+status.Story.implement = In Progress
+status.Story.pre-release = In Review
+status.Story.release = Ready for Release
+status.Story.done = Done
+```
+
+| Key | Meaning |
+|---|---|
+| `status.<Type>.<stage>` | Statuses that mean that stage: `plan`, `implement`, `pre-release`, `release` or `done`. dev-flow moves the issue to the first one listed. |
+| `mirror` | `asks` (the default) posts the agent's closing message when it asks you something. `all` posts every closing message. |
+| `watch` | How long to wait between checks for your reply after a question: `30m, 1h, 2h, 4h` by default. The last interval repeats. |
+| `watchCap` | Stop checking this long after the question. Default `72h`. |
+
+## Working from an issue
+
+- **"Start a flow for DEV-12"** runs `flow start --jira=DEV-12`. The issue must be in the project and of a synced type. The flow's slug comes from the issue key and summary, and the description seeds `plan/plan.md`. dev-flow posts a "started" comment and moves the issue to its `plan` status. To link a flow that is already running, use `flow jira link DEV-12`.
+- **No issue yet?** When you start a flow without naming an issue, the agent offers three choices: create a new issue in the synced project, link an existing one, or go without. The agent shows you the summary, type and description before anything is created (`flow jira create`), and links the new issue to the flow. Starting with `--no-jira` skips the offer.
+- **Issues for roadmap items.** Ask the agent to create issues for roadmap items (`flow jira create --roadmap=2,5`). You see the list first. Each item's text becomes the summary and its brief the description, and the item is stamped with its key (`- [ ] Dark mode [DEV-14]`). When that item is picked and started, the flow links to its issue automatically.
+- **Questions go to the issue.** When the agent stops to ask you something, its message is also posted as a comment. At **Approve?** it attaches `plan.md` and the mockups. Any screenshot the message names by path is attached as well. The same message is never posted twice, and the same file never uploaded twice.
+- **Answering in Jira:**
+  - **Comment**, for example "Approved", "Verified", or a change request. Only comments from your own account (the token's owner) count as your answer. Other people's comments are shown in the session as information and never approve anything.
+  - **Move the issue** to the status mapped to the next stage. A move to `implement` answers Approve?, `pre-release` answers Verified?, `release` answers Release?, and `done` answers Finish?. Any other move is shown as information.
+
+  Your answer arrives in the session as your own message, so the gates treat it exactly like a chat reply.
+- **dev-flow moves the issue too.** When a stage changes (approve, verify, release, finish), it moves the issue to the mapped status if the workflow allows that transition. If it can't, it says so and the flow carries on.
+
+## Watching for your reply
+
+After a question is posted, dev-flow checks the issue on the `watch` schedule: after 30 minutes, then 1 hour later, 2 hours later, and every 4 hours after that, for up to 72 hours. Each check is two HTTP calls and costs no model tokens.
+
+- **In pi-web**, an idle session is normally shut down after 10 minutes. While a watch is waiting, dev-flow holds pi-web's session-liveness lease, so the session stays alive to receive your answer. The lease is released when you answer, when the cap passes, or when you reply in chat instead.
+- **If the session ends anyway** (pi-web restarted, or you closed it), the question stays recorded. When you open the session again, dev-flow checks Jira right away and resumes watching.
+- **Answering in chat** stops the watch. The next question is posted and watched again.
+- `flow jira check` checks now. `flow jira status` shows the links and any watch in progress.
+
+## The agent's own Jira tools
+
+In a synced project, dev-flow also registers the Atlassian MCP server for the agent as `atlassian`, so it can read the issue, linked issues and comments when it needs to. The tools are found through tool search. If your `mcp.json` already has a server with that name, yours is used.
+
+## Limits
+
+- Jira Cloud only. The Rovo MCP server does not serve Jira Data Center.
+- The MCP server's upload tool takes a local file path and hands back a command to run, so attachments always go through Jira's REST API.
+- Two calls fall back to Jira's REST API with the same token when the MCP server can't do the job: listing workflow statuses per issue type (`/rest/api/3/project/{key}/statuses`), and attaching a file (`/rest/api/3/issue/{key}/attachments`).
+- dev-flow polls Jira; it does not use webhooks, which would need a public URL for Jira to call.

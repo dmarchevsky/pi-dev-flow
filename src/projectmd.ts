@@ -7,7 +7,8 @@
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { applyAnswer, type ChecklistItem, type Config, DEFAULTS, healthProbe, parseMergeStyle, parseVersion, parseSize, toSeconds, type GuardRules, type StageCheck } from "./core.ts";
+import { parseJiraBlock } from "./jira/config.ts";
+import { applyAnswer, type JiraConfig, type ChecklistItem, type Config, DEFAULTS, healthProbe, parseMergeStyle, parseVersion, parseSize, toSeconds, type GuardRules, type StageCheck } from "./core.ts";
 
 export const MD_STAGES = ["global", "plan", "implement", "pre-release", "release"] as const;
 export type MdStage = (typeof MD_STAGES)[number];
@@ -25,6 +26,8 @@ export interface ParsedMd {
 	prose: Record<string, string>;
 	/** ## global `flow-worker` block lines — the setup every stage worker's brief carries (gh#201) */
 	workerPreamble: string[];
+	/** ## global `flow-jira` block — the opt-in Jira sync (src/jira/config.ts) */
+	jira?: JiraConfig;
 }
 
 // stage → flow-key → config dot-path (aliases); unknown keys warn
@@ -138,6 +141,8 @@ export function parseProjectMd(text: string): ParsedMd {
 	let checkName = "";
 	let checkBody: string[] = [];
 	let guardBody: { line: string; where: string }[] = [];
+	let jiraBody: { line: string; where: string }[] = [];
+	let jiraSeen = false;
 	let lastLine = ""; // for fence-start line numbers (1-based = index+1)
 	text.split("\n").forEach((line, i) => {
 		const where = `line ${i + 1}`;
@@ -154,6 +159,18 @@ export function parseProjectMd(text: string): ParsedMd {
 				if (inFence === "flow-guard") {
 					if (guardBody.length) parseGuardRules(guardBody, stage, p);
 					guardBody = [];
+				}
+				if (inFence === "flow-jira") {
+					if (stage !== "global") p.warn.push(`${where}: flow-jira belongs to ## global — the block under ## ${stage ?? "(no stage)"} is ignored`);
+					else if (jiraSeen) p.warn.push(`${where}: a second flow-jira block — ignored (one per project)`);
+					else {
+						jiraSeen = true;
+						const r = parseJiraBlock(jiraBody);
+						p.hard.push(...r.hard);
+						p.warn.push(...r.warn);
+						if (r.cfg && !r.hard.length) p.jira = r.cfg;
+					}
+					jiraBody = [];
 				}
 				inFence = null;
 				checkName = "";
@@ -226,6 +243,7 @@ export function parseProjectMd(text: string): ParsedMd {
 				} else if (line.trim()) p.warn.push(`${where}: flow-worker lines belong to ## global — ignored under ## ${stage ?? "(no stage)"}`);
 			}
 			else if (inFence === "flow-guard") guardBody.push({ line, where });
+			else if (inFence === "flow-jira") jiraBody.push({ line, where });
 			return;
 		}
 		lastLine = where;
@@ -238,6 +256,7 @@ export function parseProjectMd(text: string): ParsedMd {
 				checkName = lang.slice("flow-check".length).trim();
 			} else if (lang === "flow-guard") inFence = "flow-guard";
 			else if (lang === "flow-worker") inFence = "flow-worker";
+			else if (lang === "flow-jira") inFence = "flow-jira";
 			else inFence = lang || "code";
 			return;
 		}
@@ -312,6 +331,7 @@ export function mdToConfig(p: ParsedMd): Config {
 	c.checklist = p.checklist;
 	c.prose = p.prose;
 	if (p.workerPreamble.length) c.workerPreamble = [...p.workerPreamble];
+	if (p.jira) c.jira = structuredClone(p.jira);
 	return c;
 }
 

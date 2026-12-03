@@ -1,0 +1,123 @@
+/**
+ * Jira sync decisions — pure, no I/O: what a mirrored comment says, which Jira activity is the operator's
+ * answer, and when the watch checks next.
+ *
+ * Who may answer: only the token owner's account (`link.accountId`) — you, replying in Jira. dev-flow posts
+ * as that same account, so its own comments are told apart by the ids it saved (`link.posted`) and by the
+ * footer marker. Anyone else's comment, and any status move that answers nothing, is relayed as information.
+ */
+import type { FlowState, JiraConfig, JiraLink, JiraStage } from "../core.ts";
+import { stageOfStatus, statusForStage } from "./config.ts";
+import type { JiraComment } from "./client.ts";
+
+export const MARKER = "— dev-flow ·";
+
+/** The checkpoint a status move answers: moving the issue into `stage` while dev-flow waits on `ask`. */
+const MOVE_ANSWERS: Record<string, { stage: JiraStage; word: string }> = {
+	"Approve?": { stage: "implement", word: "Approved" },
+	"Verified?": { stage: "pre-release", word: "Verified" },
+	"Release?": { stage: "release", word: "Release" },
+	"Finish?": { stage: "done", word: "Finish" },
+};
+
+/** The status a move to which answers `ask`, for the comment's hint; undefined when none is mapped. */
+export function answeringStatus(cfg: JiraConfig, link: JiraLink, ask: string | undefined): string | undefined {
+	const a = ask ? MOVE_ANSWERS[ask] : undefined;
+	return a ? statusForStage(cfg, link.type, a.stage) : undefined;
+}
+
+/** A mirrored question (or closing message) as a Jira comment, in markdown. */
+export function formatComment(o: { slug: string; ask?: string; text: string; attachments?: string[]; answerStatus?: string }): string {
+	const L: string[] = [];
+	if (o.ask) L.push(`**dev-flow is waiting on: ${o.ask}**`, "");
+	L.push(o.text.trim());
+	if (o.attachments?.length) L.push("", `Attached: ${o.attachments.join(", ")}`);
+	if (o.ask) L.push("", `_Answer with a comment here${o.answerStatus ? `, or move the issue to **${o.answerStatus}**` : ""}._`);
+	L.push("", `${MARKER} ${o.slug}`);
+	return L.join("\n");
+}
+
+/** Does this closing agent message get mirrored? `all`: always; `asks`: when a gate question is pending or the
+ *  message asks something (a question mark outside code). */
+export function shouldMirror(mode: JiraConfig["mirror"], pendingAsk: string | undefined, text: string): boolean {
+	if (!text.trim()) return false;
+	if (mode === "all" || pendingAsk) return true;
+	const prose = text.replace(/```[\s\S]*?```/g, "").replace(/`[^`]*`/g, "");
+	return /\?\s*(\*\*)?\s*$/m.test(prose);
+}
+
+export interface Relay {
+	/** answer: delivered as an operator message (it may grant a gate); info: shown, no turn, no grant */
+	kind: "answer" | "info";
+	text: string;
+}
+
+/** Read new Jira activity against the link: the relays to deliver, and the link fields to store. */
+export function classifyActivity(o: {
+	link: JiraLink;
+	cfg: JiraConfig;
+	state: Pick<FlowState, "slug" | "stage" | "pendingAsk">;
+	comments: JiraComment[];
+	status: string;
+}): { relays: Relay[]; seenUntil?: string; seenCommentId?: string; lastStatus: string } {
+	const { link, cfg, state } = o;
+	const relays: Relay[] = [];
+	// comment ids grow and are exact; times are a fallback (Jira's are minute-precision through the MCP server)
+	const num = (id: string) => (/^\d+$/.test(id) ? Number(id) : NaN);
+	const sinceId = link.seenCommentId ? num(link.seenCommentId) : NaN;
+	const since = link.seenUntil ? Date.parse(link.seenUntil) : 0;
+	const isFresh = (c: JiraComment) => (!Number.isNaN(sinceId) && !Number.isNaN(num(c.id)) ? num(c.id) > sinceId : Date.parse(c.created) > since);
+	const order = (a: JiraComment, b: JiraComment) => (!Number.isNaN(num(a.id)) && !Number.isNaN(num(b.id)) ? num(a.id) - num(b.id) : Date.parse(a.created) - Date.parse(b.created));
+	const fresh = o.comments.filter(isFresh).sort(order);
+	let seen = link.seenUntil;
+	let seenId = link.seenCommentId;
+	for (const c of fresh) {
+		if (!seen || Date.parse(c.created) > Date.parse(seen)) seen = c.created;
+		if (!Number.isNaN(num(c.id)) && (!seenId || num(c.id) > num(seenId))) seenId = c.id;
+		if (link.posted.includes(c.id) || c.body.includes(MARKER)) continue;
+		const body = c.body.trim();
+		if (!body) continue;
+		if (link.accountId && c.authorId === link.accountId) relays.push({ kind: "answer", text: `[Jira ${link.key} · your comment] ${body}` });
+		else relays.push({ kind: "info", text: `[Jira ${link.key} · comment from ${c.authorName || "someone else"} — information only, not an answer] ${body}` });
+	}
+	if (o.status && link.lastStatus && o.status.toLowerCase() !== link.lastStatus.toLowerCase()) {
+		const to = stageOfStatus(cfg, link.type, o.status);
+		const ans = state.pendingAsk ? MOVE_ANSWERS[state.pendingAsk] : undefined;
+		if (ans && to === ans.stage) relays.push({ kind: "answer", text: `[Jira ${link.key} moved to "${o.status}" (mapped to ${to}) — the operator's answer to ${state.pendingAsk}] ${ans.word}` });
+		else relays.push({ kind: "info", text: `[Jira ${link.key} moved from "${link.lastStatus}" to "${o.status}"${to ? ` (mapped to ${to})` : ""}; the flow is at ${state.stage}${state.pendingAsk ? `, waiting on ${state.pendingAsk}` : ""} — information only]` });
+	}
+	return { relays, seenUntil: seen, seenCommentId: seenId, lastStatus: o.status || link.lastStatus || "" };
+}
+
+/** Milliseconds from `armedAt` to the next check after `checks` checks, or null past the cap. The schedule's
+ *  intervals are cumulative (30m, then 1h later, …) and the last one repeats. */
+export function nextCheckDelay(cfg: Pick<JiraConfig, "watch" | "watchCap">, sinceMs: number, checks: number, nowMs: number): number | null {
+	const iv = cfg.watch.length ? cfg.watch : [1800];
+	let at = sinceMs;
+	for (let i = 0; i <= checks; i++) at += iv[Math.min(i, iv.length - 1)] * 1000;
+	const cap = sinceMs + cfg.watchCap * 1000;
+	if (at > cap) at = nowMs < cap ? cap : NaN;
+	if (Number.isNaN(at)) return null;
+	return Math.max(0, at - nowMs);
+}
+
+/** A flow slug from an issue: `DEV-123 Add login page` → `dev-123-add-login-page` (bounded). */
+export function slugFromIssue(key: string, summary: string): string {
+	const words = `${key} ${summary}`
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, " ")
+		.trim()
+		.split(" ")
+		.filter(Boolean);
+	let out = "";
+	for (const w of words) {
+		if ((out ? out.length + 1 : 0) + w.length > 40) break;
+		out = out ? `${out}-${w}` : w;
+	}
+	return out || key.toLowerCase();
+}
+
+/** The plan brief seeded from an issue. */
+export function issueBrief(i: { key: string; summary: string; description: string; url: string; type: string }): string {
+	return [`# ${i.summary}`, "", `Jira: [${i.key}](${i.url}) (${i.type})`, "", "## Brief (from the issue)", "", i.description.trim() || "_(the issue has no description)_", ""].join("\n");
+}
