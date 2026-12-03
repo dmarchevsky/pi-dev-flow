@@ -76,9 +76,10 @@ const ARGS: Record<string, string[]> = {
 	mode: ["mode"],
 	view: ["view"],
 	order: ["orderBy"],
-	// the v2 tool takes a local filePath and hands back a command to run (a two-phase upload) — not content, so
-	// attachments go through REST
+	// v1-style uploads take content; v2 takes a local filePath and hands back an Atlassian Media request (uploadTwoPhase)
 	file: ["fileContent", "base64Content"],
+	filePath: ["filePath"],
+	fileId: ["fileId"],
 	filename: ["filename", "fileName", "name"],
 	mime: ["mimeType", "contentType"],
 };
@@ -97,6 +98,28 @@ function arr(v: unknown, ...keys: string[]): unknown[] {
 	for (const k of [...keys, "values", "results", "items", "issues", "comments", "transitions", "statuses", "issueTypes", "projects", "data"])
 		if (Array.isArray(r[k])) return r[k] as unknown[];
 	return [];
+}
+
+/** The request in a phase-1 `uploadCommand` (a curl line) — read, never run: only an https POST to Atlassian
+ *  Media with the headers it names. Null for anything else. */
+export function parseUploadCommand(cmd: string): { url: string; headers: Record<string, string> } | null {
+	const q = (re: RegExp) => [...cmd.matchAll(re)].map((m) => m[1] ?? m[2]);
+	const url = q(/--location\s+(?:'([^']+)'|"([^"]+)")/g)[0] ?? q(/curl\s+(?:-\S+\s+)*(?:'(https:[^']+)'|"(https:[^"]+)")/g)[0];
+	if (!url) return null;
+	let u: URL;
+	try {
+		u = new URL(url);
+	} catch {
+		return null;
+	}
+	if (u.protocol !== "https:" || !/(^|\.)media\.atlassian\.com$/.test(u.hostname)) return null;
+	const headers: Record<string, string> = {};
+	for (const h of q(/(?:--header|-H)\s+(?:'([^']+)'|"([^"]+)")/g)) {
+		const i = h.indexOf(":");
+		if (i > 0) headers[h.slice(0, i).trim().toLowerCase()] = h.slice(i + 1).trim();
+	}
+	if (!headers.authorization) return null;
+	return { url: u.toString(), headers };
 }
 
 /** Plain text of an Atlassian Document Format node (or a string body as-is). */
@@ -345,12 +368,40 @@ export class JiraClient {
 		return m;
 	}
 
-	/** Attach a local file. MCP `uploadAttachmentToJiraIssue` when it takes file content, else REST multipart. */
+	/** v2's two-phase upload: phase 1 (filePath) mints a short-lived Atlassian Media upload — a curl command we
+	 *  read but never run; we send the bytes ourselves; phase 2 (fileId) attaches the file to the issue. */
+	private async uploadTwoPhase(key: string, file: string, data: Buffer): Promise<JiraResult<string>> {
+		const p1 = await this.call("upload", { issue: key, filePath: path.resolve(file) });
+		if (!p1.ok) return p1;
+		const v = rec(p1.value);
+		const req = parseUploadCommand(str(v.uploadCommand));
+		if (!req) return { ok: false, error: "the upload step returned no Atlassian Media request dev-flow can send" };
+		try {
+			const res = await this.fetchFn(req.url, { method: "POST", headers: { ...req.headers, "content-type": mimeOf(file) }, body: data as unknown as string });
+			const text = await res.text();
+			if (!res.ok) return { ok: false, error: `Atlassian Media upload: HTTP ${res.status} ${text.slice(0, 200)}` };
+			const j = rec(JSON.parse(text)); // rec() already unwraps { data: … }
+			const fileId = str(j.id ?? rec(j.data).id);
+			if (!fileId) return { ok: false, error: `Atlassian Media upload: no file id in ${text.slice(0, 200)}` };
+			const p2 = await this.call("upload", { issue: key, fileId });
+			return p2.ok ? { ok: true, value: path.basename(file), via: "mcp" } : p2;
+		} catch (e) {
+			return { ok: false, error: `Atlassian Media upload: ${(e as Error).message}` };
+		}
+	}
+
+	/** Attach a local file: MCP (content, or the two-phase media upload), else REST multipart. */
 	async upload(key: string, file: string): Promise<JiraResult<string>> {
 		const data = readFileSync(file);
 		const name = path.basename(file);
 		const t = await this.tool("upload").catch(() => undefined);
 		const props = Object.keys(t?.inputSchema?.properties ?? {});
+		let mcpError: string | undefined;
+		if (t && props.includes("filePath") && props.includes("fileId")) {
+			const r = await this.uploadTwoPhase(key, file, data);
+			if (r.ok) return r;
+			mcpError = r.error;
+		}
 		if (t && props.some((p) => ARGS.file.includes(p))) {
 			const m = await this.call("upload", { issue: key, file: data.toString("base64"), filename: name, mime: mimeOf(file) });
 			if (m.ok) return { ok: true, value: name, via: "mcp" };
@@ -375,8 +426,8 @@ export class JiraClient {
 				}
 			}
 			if (!res.ok) {
-				const why = res.status === 401 || res.status === 403 || res.status === 404 ? "Jira's REST API did not accept the token (a scoped token needs write:jira-work; a plain API token works) — the MCP server cannot take file content, so attachments go through REST" : (await res.text()).slice(0, 200);
-				return { ok: false, error: `attach ${name}: HTTP ${res.status} — ${why}` };
+				const why = res.status === 401 || res.status === 403 || res.status === 404 ? "Jira's REST API did not accept the token either" : (await res.text()).slice(0, 200);
+				return { ok: false, error: `attach ${name}: ${mcpError ? `${mcpError}; REST fallback: ` : ""}HTTP ${res.status} — ${why}` };
 			}
 			return { ok: true, value: name, via: "rest" };
 		} catch (e) {
