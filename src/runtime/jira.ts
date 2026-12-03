@@ -205,6 +205,11 @@ export async function linkFlow(root: string, cfg: Config, slug: string, key: str
 	writeState(root, { ...state, jira: link });
 	const moved = await moveToStage(root, cfg, slug, state.stage);
 	if (moved) lines.push(moved);
+	// linked after the plan was approved: the issue gets the plan it would have seen at Approve?
+	if (state.stage !== "plan") {
+		const posted = await postApprovedPlan(root, cfg, slug);
+		if (posted) lines.push(posted);
+	}
 	return { lines };
 }
 
@@ -250,12 +255,58 @@ export async function syncStageMoves(root: string, cfg: Config, before: Map<stri
 		if (!stage) continue;
 		const line = await moveToStage(root, cfg, slug, stage, st?.jira ?? b.link);
 		if (line) out.push(line);
+		if (st && b.stage === "plan" && stage === "implement") {
+			const posted = await postApprovedPlan(root, cfg, slug);
+			if (posted) out.push(posted);
+		}
 		if (!st) {
 			const c = jiraClient(cfg.jira);
 			if (!("error" in c)) await c.client.comment(b.link.key, formatComment({ slug, text: `dev-flow feature \`${slug}\` finished.` }));
 		}
 	}
 	return out;
+}
+
+/** The approved plan on the issue, however the approval came: the Approve? question is mirrored only when the
+ *  agent closes its turn on it in a linked flow, and an approval given in chat — or a link made at approval
+ *  time — never reaches that point. Attaches plan.md and the mockups not already attached; the comment carries
+ *  the plan itself unless an unchanged copy is already on the issue. Returns a gate-output line. */
+export async function postApprovedPlan(root: string, cfg: Config, slug: string): Promise<string | null> {
+	const st = readState(root, slug);
+	if (!cfg.jira || !st?.jira) return null;
+	const planMd = path.join(featDir(root, slug), "plan", "plan.md");
+	if (!existsSync(planMd)) return null; // patch/docs: no plan document
+	const c = jiraClient(cfg.jira);
+	if ("error" in c) return `${AGENT_MARK}jira: the approved plan was not posted to ${st.jira.key} — ${c.error}`;
+	const link = st.jira;
+	const plan = readFileSync(planMd, "utf8");
+	const hashes = new Set(link.attached ?? []);
+	const already = hashes.has(sha1(plan)); // the Approve? mirror attached this very plan
+	const mock = path.join(featDir(root, slug), "plan", "mockups");
+	const files = [planMd, ...(existsSync(mock) ? readdirSync(mock).filter((f) => /\.(png|jpe?g|gif|webp)$/i.test(f)).map((f) => path.join(mock, f)) : [])];
+	const attached: string[] = [];
+	const failed: string[] = [];
+	for (const f of files) {
+		const h = sha1(readFileSync(f));
+		if (hashes.has(h)) continue;
+		const r = await c.client.upload(link.key, f);
+		if (r.ok) {
+			attached.push(path.basename(f));
+			hashes.add(h);
+		} else failed.push(`${path.basename(f)} (${r.error})`);
+	}
+	const call = st.versionChoice ? ` Release call: ${st.versionChoice}.` : "";
+	const mode = st.patch ? " (patch)" : st.docs ? " (docs)" : "";
+	const body = already
+		? `Plan approved${mode} — the copy posted with the question is the one approved.${call}`
+		: `**Plan approved${mode}** — implementation starts.${call}\n\n${plan.length > 24_000 ? `_(the plan is long — see the attached plan.md)_` : plan.trim()}`;
+	const r = await c.client.comment(link.key, formatComment({ slug, text: body, attachments: attached }));
+	const fresh = readState(root, slug) ?? st;
+	const next: JiraLink = { ...(fresh.jira ?? link), attached: [...hashes] };
+	if (r.ok && r.value) next.posted = [...next.posted, r.value];
+	writeState(root, { ...fresh, jira: next });
+	if (!r.ok) return `${AGENT_MARK}jira: the approved plan was not posted to ${link.key}: ${r.error}`;
+	return `Jira ${link.key}: approved plan posted${attached.length ? ` with ${attached.join(", ")}` : ""}${failed.length ? ` (not attached: ${failed.join("; ")})` : ""}`;
 }
 
 // ---------------------------------------------------------------- outbound: the closing-message mirror
