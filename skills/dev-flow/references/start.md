@@ -55,6 +55,39 @@ knobs · merge-policy state.
 - Start warns when this session runs an older dev-flow build than the
   checkout (`/reload` before trusting gate output) and lists playbook gaps.
 
+### Jira (opt-in: a `flow-jira` block in project.md)
+
+- **Turning it on: `flow jira init`.** It asks one thing at a time, and each
+  answer is a flag on the next call:
+  1. `Jira login?` — the operator runs `/flow jira login` themselves. Never
+     ask for the token in chat.
+  2. `Jira project?` → `--project=KEY`.
+  3. `Issue types?` → `--types=A,B`.
+  4. `Mapping OK?` — show the proposed status mapping. The operator can
+     change it with `--map=<Type>.<stage>=<Status>`. On their word,
+     re-run with `--confirmed`.
+- **Starting from an issue.** When the operator names an issue key, run
+  `flow start --jira=KEY`. The slug comes from the issue unless you give
+  one. The issue's description seeds `plan/plan.md`. To link a flow that
+  is already running: `flow jira link KEY`.
+- **No issue named at start?** The start output asks you to offer three
+  choices: create a new issue, link an existing one, or go without. To
+  create one: `flow jira create --summary="…" [--description="…"]
+  [--type=…]`. It previews and asks `Create Jira issue?`. On a yes, re-run
+  it with `--confirmed`, and the new issue is linked. Never create an issue
+  unasked; `--no-jira` on start skips the offer.
+- **Roadmap items:** `flow jira create --roadmap=<n>[,<n>…]` makes one issue
+  per item and stamps the item with `[KEY]`. Picking that item and starting
+  it links its issue automatically.
+- **Your closing message is posted to the issue** when it asks something,
+  with the plan and mockups attached at Approve?. Images you name by path
+  are attached too, so name screenshot files explicitly.
+- **Answers that come back from Jira:**
+  - `[Jira KEY · your comment] …` and `[Jira KEY moved to … ] Approved` are
+    the operator's own answers. Treat them exactly like a chat reply.
+  - `… information only` lines are not answers.
+- `flow jira check` reads the issue now. `flow jira status` shows the links.
+
 ### Modes
 
 - `normal` — a written plan (`plan/plan.md`) is required before Approve?.

@@ -4,6 +4,24 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+### Added
+- **Jira sync, off by default.** `flow jira init` sets it up for a project, writing a `flow-jira` block to `project.md`:
+  - it checks your login (`/flow jira login` stores an Atlassian API token outside the repo)
+  - asks for the Jira project and issue types
+  - suggests a Jira status for each flow stage from each type's workflow
+
+  Once it is on:
+  - `flow start --jira=KEY` starts a flow from an issue, and its description seeds the plan.
+  - The agent's questions are posted on the issue as comments, with the plan, mockups and named screenshots attached.
+  - You can answer by commenting ("Approved") or by moving the issue to the status mapped to the next stage.
+  - Stage changes move the issue in turn.
+
+  dev-flow can also create issues:
+  - **A flow started without an issue:** the agent offers to create one in the synced project (`flow jira create`, after you see the summary), or to link an existing one.
+  - **Roadmap items:** `flow jira create --roadmap=<n>,…` makes one issue per item and stamps the item with its key. Starting a picked item links its issue.
+
+  While a question waits, dev-flow checks for your reply after 30m, 1h, 2h, then every 4h for up to 72h, and keeps the pi-web session alive in the meantime. A session that ended anyway catches up when it is next opened. It uses Atlassian's official Rovo MCP server. See [docs/jira.md](docs/jira.md).
+
 ## [0.98.0] - 2026-11-29
 
 **A `confirm` or `protect` rule asks in chat instead of a dialog that held the call for hours. Also: `flow guard` tests a playbook rule, a release call the operator never named is shown before it counts, a hand rebase keeps the Verified? word, and five smaller fixes to workers, briefs and cleanup.**

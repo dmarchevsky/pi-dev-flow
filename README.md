@@ -106,6 +106,10 @@ More detail, and what this deliberately is *not*, is in
   **`/flow-simplify`** removes dead and duplicated code, one verified commit at a time.
 - **`flow_stage` workers.** The agent can hand big chunks of work, or a second-opinion review, to a
   fresh Pi session.
+- **Jira sync (opt-in).** `flow jira init` links the project to a Jira project. A flow can then start
+  from an issue, each question goes to the issue as a comment (plan and screenshots attached), and you
+  can answer there by commenting or by moving the issue.
+  [More](https://github.com/dmarchevsky/pi-dev-flow/blob/main/docs/jira.md)
 - **A roadmap.** `.dev-flow/roadmap.md` is a backlog of future features. `flow start <slug>` can
   pick one up.
 
@@ -132,6 +136,7 @@ More detail, and what this deliberately is *not*, is in
 | [Guardrails](https://github.com/dmarchevsky/pi-dev-flow/blob/main/docs/guardrails.md) | everything enforced, and the deliberate limits |
 | [Reflections](https://github.com/dmarchevsky/pi-dev-flow/blob/main/docs/reflections.md) | the agent's notes, the closing review, nudges |
 | [Concurrency](https://github.com/dmarchevsky/pi-dev-flow/blob/main/docs/concurrency.md) | several sessions in one repo |
+| [Jira sync](https://github.com/dmarchevsky/pi-dev-flow/blob/main/docs/jira.md) | starting flows from issues, answering in Jira |
 | [Headless](https://github.com/dmarchevsky/pi-dev-flow/blob/main/docs/headless.md) | driving dev-flow from a bot, web UI or queue |
 | [Development](https://github.com/dmarchevsky/pi-dev-flow/blob/main/docs/development.md) | working on dev-flow itself |
 

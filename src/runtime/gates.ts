@@ -12,10 +12,13 @@ import { type RunResult, type Session, ago, behindNote, releaseDevSlot, pendingC
 import { GIT_TRACK_NOTE, isSelfRepo, renderQuestions, setupQuestions, tagPatternEvidence } from "./setup.ts";
 import { foldRows, foldView, legacyPluginRows, pluginUpstream, reflectDeferNote, reflectDoneNote, reflectList, reflectMoveNote, reflectNote, reflectPlanNote, reflectReopenNote, reflectSameNote, reflectTidy } from "./reflect.ts";
 import { gateFinish, gateRelease, gateReleaseDone, gateVerify } from "./ship.ts";
+import { type JiraGateHooks, gateJira, linkFlow, linkedStages, slugForIssue, startWithoutKey, syncStageMoves } from "./jira.ts";
 
 /** What a gate may need from the extension closure: finish runs the closing reflection worker itself. */
 export interface FlowHooks {
 	reflect?: (state: FlowState, note: string) => Promise<{ text: string; recorded: boolean; findings: number; failed: boolean; report?: { findings: ReflectFinding[]; open: ReflectOpenCheck[] } }>;
+	/** the Jira sync's delivery of relayed answers and its watch (extensions/dev-flow.ts) */
+	jira?: JiraGateHooks;
 }
 
 /** Write `.dev-flow/.gitignore` when it is missing; true when it did. Best effort — never fails a gate. */
@@ -54,10 +57,38 @@ export async function runFlow(args: string[], root: string, ui: Ui, sess: Sessio
 		state.yolo = true;
 		return null;
 	};
-	const slugArg = rest.find((a) => !a.startsWith("--"));
+	let slugArg = rest.find((a) => !a.startsWith("--"));
+	// flow start --jira=KEY: the issue must exist, be in the project and of a synced type — and it names the
+	// slug when none was given
+	const jiraKey = sub === "start" ? flagValue(rest, "jira")?.toUpperCase() ?? null : null;
+	if (jiraKey && !slugArg) {
+		const s = await slugForIssue(cfg, jiraKey);
+		if ("error" in s) return { text: `start --jira=${jiraKey}: ${s.error}`, isError: true };
+		slugArg = s.slug;
+		rest.unshift(s.slug);
+	} else if (jiraKey && !cfg.jira) return { text: "--jira needs Jira sync configured — run flow jira init first", isError: true };
 	const o: GateCtx = { root, ui, sess, cfg, rest, flag, slugArg, takeYoloWord, hooks };
+	// the Jira sync follows stage changes: every linked flow's stage before the gate, compared after it
+	const before = cfg.jira && sub !== "jira" ? linkedStages(root) : new Map();
+	const res = await dispatch(sub, o);
+	if (jiraKey && !res.isError && slugArg && readState(root, slugArg)) {
+		const r = await linkFlow(root, cfg, slugArg, jiraKey, { seedPlan: true });
+		return { ...res, text: `${res.text}\n${"error" in r ? `${AGENT_MARK}jira: the flow started but was not linked to ${jiraKey}: ${r.error} — flow jira link ${jiraKey} retries` : r.lines.join("\n")}` };
+	}
+	if (sub === "start" && !jiraKey && cfg.jira && !res.isError && slugArg && readState(root, slugArg) && !flag("no-jira")) {
+		const lines = await startWithoutKey(root, cfg, slugArg).catch((e) => [`${AGENT_MARK}jira: ${(e as Error).message}`]);
+		if (lines.length) return { ...res, text: `${res.text}\n${lines.join("\n")}` };
+	}
+	const moves = before.size ? await syncStageMoves(root, cfg, before).catch((e) => [`${AGENT_MARK}jira: status sync failed: ${(e as Error).message}`]) : [];
+	return moves.length ? { ...res, text: `${res.text}\n${moves.join("\n")}` } : res;
+}
 
+async function dispatch(sub: string, o: GateCtx): Promise<RunResult> {
+	const { root, cfg, rest, flag, sess, hooks } = o;
 	switch (sub) {
+		case "jira":
+			return gateJira(root, cfg, rest, flag, sess.slug, hooks.jira);
+
 		case "init":
 			return gateInit(o);
 
