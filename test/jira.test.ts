@@ -407,6 +407,9 @@ test("flow jira init asks project, types, mapping — then writes the block; sta
 		assert.ok(!ap.isError, ap.text);
 		assert.match(ap.text, /Jira DEV-7 → In Progress/);
 		assert.equal(fake.status, "In Progress");
+		assert.match(ap.text, /approved plan posted/);
+		assert.match(fake.comments.at(-1)!.body, /Plan approved — the copy posted with the question is the one approved/, "an unchanged plan is not pasted twice");
+		assert.deepEqual(fake.attachments.sort(), ["login.png", "plan.md"], "nor attached twice");
 		assert.equal((await checkReplies(repo, cfg, slug)).relays.length, 0, "dev-flow's own move is not read as the operator's");
 	} finally {
 		delete jiraSeams.fetch;
@@ -645,5 +648,46 @@ test("attachments: MCP two-phase first; REST when the MCP upload fails", async (
 		assert.deepEqual(fake.attachments, ["shot.png", "shot.png"]);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("the approved plan reaches the issue when the approval came in chat with the link (the setup-wizard session), or when linked later", async () => {
+	const fake = fakeAtlassian();
+	const { repo, creds, cleanup } = makeRepo();
+	jiraSeams.fetch = fake.fetch;
+	jiraSeams.credsFile = creds;
+	jiraSeams.env = {};
+	resetJiraClients();
+	try {
+		const md = path.join(repo, ".dev-flow", "project.md");
+		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), CFG));
+		const s = sess();
+		const run = (args: string[]) => runFlow(args, repo, ui, s);
+		// start, write the plan, ask Approve? and "create an issue?" in one message (no link yet, so nothing mirrored)
+		await run(["start", "wizard"]);
+		writeFileSync(path.join(repo, ".dev-flow", "wizard", "plan", "plan.md"), "# Setup wizard\n\nAsk five questions, write docker/.env.\n");
+		// the operator: "approve minor, yes to Jira" — create + link, then approve, back to back
+		await run(["jira", "create", "--summary=Setup wizard", "--confirmed"]);
+		const ap = await run(["approve", "--confirmed"]);
+		assert.ok(!ap.isError, ap.text);
+		assert.match(ap.text, /Jira DEV-100 → In Progress[\s\S]*approved plan posted with plan\.md/);
+		const last = fake.comments.at(-1)!.body;
+		assert.match(last, /\*\*Plan approved\*\* — implementation starts\.[^\n]*\n\n# Setup wizard\n\nAsk five questions/);
+		assert.deepEqual(fake.attachments, ["plan.md"]);
+
+		// a flow linked only after approval gets the plan too
+		const s2 = sess();
+		await runFlow(["start", "later"], repo, ui, s2);
+		writeFileSync(path.join(repo, ".dev-flow", "later", "plan", "plan.md"), "# Later\n\nDo it later.\n");
+		await runFlow(["approve", "--confirmed"], repo, ui, s2);
+		const linked = await runFlow(["jira", "link", "DEV-9"], repo, ui, s2);
+		assert.match(linked.text, /linked to Jira DEV-9[\s\S]*approved plan posted with plan\.md/, linked.text);
+		assert.match(fake.comments.at(-1)!.body, /# Later/);
+	} finally {
+		delete jiraSeams.fetch;
+		delete jiraSeams.credsFile;
+		delete jiraSeams.env;
+		resetJiraClients();
+		cleanup();
 	}
 });
