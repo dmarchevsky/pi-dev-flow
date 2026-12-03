@@ -186,6 +186,9 @@ interface Fake {
 	status: string;
 	calls: string[];
 	created: { key: string; type: string; summary: string; description: string }[];
+	/** Atlassian Media: uploaded file id → name; mediaDown makes phase 1 fail (the REST fallback runs) */
+	media: Map<string, string>;
+	mediaDown?: boolean;
 	authOk: boolean;
 }
 
@@ -206,7 +209,7 @@ function fakeAtlassian(): Fake {
 		T("createJiraIssue", ["cloudId", "projectKey", "issueTypeName", "summary", "description", "contentFormat"]),
 	];
 	const WF = ["To Do", "In Progress", "In Review", "Ready for Release", "Done"];
-	const f: Fake = { comments: [], attachments: [], status: "To Do", calls: [], created: [], authOk: true, fetch: undefined as unknown as FetchLike };
+	const f: Fake = { comments: [], attachments: [], status: "To Do", calls: [], created: [], media: new Map(), authOk: true, fetch: undefined as unknown as FetchLike };
 	let n = 0;
 	let tick = Date.now() - 3600_000;
 	const handle = (name: string, a: Record<string, unknown>): unknown => {
@@ -239,9 +242,17 @@ function fakeAtlassian(): Fake {
 				f.comments.push({ id, author: { accountId: "me", displayName: "Dima" }, body: String(a.commentBody), created: new Date((tick += 1000)).toISOString() });
 				return { data: { message: `Comment added to ${a.issueIdOrKey} successfully`, commentId: id } };
 			}
-			case "uploadAttachmentToJiraIssue":
-				f.attachments.push(String(a.filename));
-				return [{ id: "a1" }];
+			case "uploadAttachmentToJiraIssue": {
+				if (f.mediaDown) throw new Error("Failed to prepare attachment upload");
+				if (a.fileId) {
+					const name = f.media.get(String(a.fileId));
+					if (!name) throw new Error("unknown fileId");
+					f.attachments.push(name);
+					return { data: { message: "attached" } };
+				}
+				const name = path.basename(String(a.filePath));
+				return { data: { message: "Run uploadCommand", uploadCommand: `curl --location 'https://api.media.atlassian.com/file/binary?collection=c1&name=${name}' --header 'Accept: application/json' --header 'Authorization: Bearer media-tok' --header 'X-Client-Id: cid' --data-binary '@${a.filePath}'` } };
+			}
 			case "listJiraIssueTransitions":
 				return { transitions: WF.filter((s) => s !== f.status).map((s, i) => ({ id: String(i + 10), name: `to ${s}`, to: { name: s } })) };
 			case "transitionJiraIssue": {
@@ -253,6 +264,12 @@ function fakeAtlassian(): Fake {
 		throw new Error(`no tool ${name}`);
 	};
 	f.fetch = async (url, init) => {
+		if (url.startsWith("https://api.media.atlassian.com/file/binary")) {
+			assert.equal(init.headers.authorization, "Bearer media-tok", "the media request carries the minted token");
+			const id = `m${f.media.size + 1}`;
+			f.media.set(id, new URL(url).searchParams.get("name") ?? "?");
+			return { ok: true, status: 201, headers: { get: () => "application/json" }, text: async () => JSON.stringify({ data: { id, processingStatus: "pending" } }) };
+		}
 		if (url.includes("/rest/api/3/issue/") && url.endsWith("/attachments")) {
 			// the v2 MCP tool uploads in two phases from a local path — dev-flow attaches through REST
 			assert.equal(init.headers["x-atlassian-token"], "no-check");
@@ -599,5 +616,34 @@ test("flow jira create: for the bound flow (asks first, then links) and from roa
 		delete jiraSeams.env;
 		resetJiraClients();
 		cleanup();
+	}
+});
+
+test("parseUploadCommand reads only an Atlassian Media POST with its token — nothing is ever run", async () => {
+	const { parseUploadCommand } = await import("../src/jira/client.ts");
+	const ok = parseUploadCommand("curl --location 'https://api.media.atlassian.com/file/binary?collection=c&name=a.png' --header 'Accept: application/json' --header 'Authorization: Bearer t' --header 'X-Client-Id: x' --data-binary '@/tmp/a.png'");
+	assert.deepEqual(ok, { url: "https://api.media.atlassian.com/file/binary?collection=c&name=a.png", headers: { accept: "application/json", authorization: "Bearer t", "x-client-id": "x" } });
+	assert.equal(parseUploadCommand("curl --location 'https://evil.example.com/x' --header 'Authorization: Bearer t'"), null, "another host");
+	assert.equal(parseUploadCommand("curl --location 'http://api.media.atlassian.com/x' --header 'Authorization: Bearer t'"), null, "not https");
+	assert.equal(parseUploadCommand("curl --location 'https://api.media.atlassian.com.evil.io/x' --header 'Authorization: Bearer t'"), null, "lookalike host");
+	assert.equal(parseUploadCommand("curl --location 'https://api.media.atlassian.com/x'"), null, "no token");
+	assert.equal(parseUploadCommand("rm -rf ~"), null);
+});
+
+test("attachments: MCP two-phase first; REST when the MCP upload fails", async () => {
+	const { JiraClient } = await import("../src/jira/client.ts");
+	const fake = fakeAtlassian();
+	const dir = mkdtempSync(path.join(tmpdir(), "jira-att-"));
+	try {
+		const file = path.join(dir, "shot.png");
+		writeFileSync(file, "png");
+		const c = new JiraClient({ site: "acme.atlassian.net", email: "e", token: "t", source: "file" }, { fetch: fake.fetch, cloudId: "cloud-1" });
+		assert.deepEqual(await c.upload("DEV-1", file), { ok: true, value: "shot.png", via: "mcp" });
+		assert.deepEqual(fake.attachments, ["shot.png"]);
+		fake.mediaDown = true;
+		assert.deepEqual(await c.upload("DEV-1", file), { ok: true, value: "shot.png", via: "rest" });
+		assert.deepEqual(fake.attachments, ["shot.png", "shot.png"]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
 	}
 });

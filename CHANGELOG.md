@@ -4,6 +4,9 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+### Fixed
+- **Jira attachments now work with a token scoped to the Atlassian MCP app.** That token is the one the MCP server needs, and Jira's REST API refuses it, so the plan, mockups and screenshots were never attached. They now go through the MCP server's two-step upload. dev-flow reads the short-lived Atlassian Media request it returns (an https request to `api.media.atlassian.com`, never run as a command), sends the file itself, then attaches it. REST remains the fallback.
+
 ## [0.99.0] - 2026-12-03
 
 **Opt-in Jira sync: start a flow from an issue, or have one created; get questions on the issue with the plan attached; answer by commenting or by moving the issue.**
