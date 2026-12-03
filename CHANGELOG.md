@@ -4,6 +4,10 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.99.0] - 2026-12-03
+
+**Opt-in Jira sync: start a flow from an issue, or have one created; get questions on the issue with the plan attached; answer by commenting or by moving the issue.**
+
 ### Added
 - **Jira sync, off by default.** `flow jira init` sets it up for a project, writing a `flow-jira` block to `project.md`:
   - it checks your login (`/flow jira login` stores an Atlassian API token outside the repo)
