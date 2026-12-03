@@ -4,6 +4,10 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.99.2] - 2026-12-03
+
+**The approved plan reaches the linked Jira issue in every case.**
+
 ### Fixed
 - **The approved plan now reaches the linked Jira issue in every case.** It used to go only with a mirrored Approve? question. That question is mirrored only when the agent closes its turn on it in a flow that is already linked. When an answer like "approve minor, yes to Jira" created the issue and approved in one go, the plan never got to the issue. Now every approval of a linked flow posts the plan, with `plan.md` and the mockups attached, unless the identical copy is already there. A flow linked after approval gets its plan posted when the link is made.
 
