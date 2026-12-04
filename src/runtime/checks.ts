@@ -1,9 +1,9 @@
 /** dev-flow runtime — Dev deploy, health probes, tier-1 checks and branch facts. Moved out of extensions/dev-flow.ts as is (exports added). */
-import { existsSync, readFileSync, statfsSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, rmSync, statfsSync, statSync, writeSync } from "node:fs";
 import { createServer } from "node:net";
 import { freemem } from "node:os";
 import path from "node:path";
-import { skipsChecks, AGENT_MARK, checkFingerprint, DEFAULTS, failTail, freshenChecks, healthProbe, prepOnlyChange, listFiles, needsOperator, newestTaggedVersion, parseVersion, sq, validSlug, formatSize, sideBySide, type BranchState, type Config, type DevSlot, type FlowState, type StageCheck } from "../core.ts";
+import { skipsChecks, AGENT_MARK, checkFingerprint, DEFAULTS, failTail, freshenChecks, healthProbe, prepOnlyChange, listFiles, needsOperator, newestTaggedVersion, parseVersion, sq, validSlug, formatSize, sideBySide, pidAlive, type BranchState, type Config, type DevSlot, type FlowState, type StageCheck } from "../core.ts";
 import { loadProject } from "../projectmd.ts";
 import { agentText, presentGate, type GateView, type StageFacts } from "../present.ts";
 import { atomicWrite, boundFeature, buildSkew, dfDir, featDir, featureEnv, sweepScratch, flagValue, gateCwd, initiated, mergeBase, now, originUrl, readState, runHealthProbe, sh, tail, worktreeAbs, writeState } from "./base.ts";
@@ -39,12 +39,10 @@ export async function releaseDevSlot(root: string, state: FlowState, cfg: Config
 			note = down.ok ? ` dev instance on port ${state.devPort} stopped (${cfg.commands.devDown}).` : ` dev instance on port ${state.devPort} did NOT stop (${cfg.commands.devDown}) — stop it by hand:\n${tail(down.out)}\n`;
 		} else note = ` dev instance on port ${state.devPort} is still running — the playbook has no devDown to stop it; stop it by hand.`;
 	}
-	const reg = readDevPorts(root);
-	const mine = Object.keys(reg).filter((k) => reg[k].slug === state.slug);
-	if (mine.length) {
-		for (const k of mine) delete reg[k];
-		writeDevPorts(root, reg);
-	}
+	await updateDevPorts(root, (reg) => {
+		for (const k of Object.keys(reg)) if (reg[k].slug === state.slug) delete reg[k];
+	});
+	releaseDevLock(root, slotKey(devPortOf(state, cfg)), state.slug);
 	return note;
 }
 
@@ -65,6 +63,163 @@ export function readDevPorts(root: string): Record<string, DevSlot> {
 
 export function writeDevPorts(root: string, reg: Record<string, DevSlot>): void {
 	atomicWrite(devPortsFile(root), `${JSON.stringify(reg, null, "\t")}\n`);
+}
+
+// ---------------------------------------------------------------- dev stack lock
+// The registry says who deployed last; it cannot stop two verifies from deploying at once. A verify holds its
+// port's lock from the holder check until the deploy is proven and recorded — minutes in which nobody else may
+// build, recreate or probe that stack. The lock is a file created only if absent (O_EXCL), so taking it is one
+// atomic step across sessions and processes.
+export interface DevLock {
+	slug: string;
+	pid: number;
+	at: string;
+}
+/** A lock older than this is a leftover whose pid was reused, never a deploy still running. */
+export const DEV_LOCK_MAX_MS = 3 * 60 * 60_000;
+export const DEV_LOCK_POLL_MS = 2_000;
+export const devLockFile = (root: string, key: string) => path.join(dfDir(root), `dev-lock-${key}.json`);
+
+function readLockFile(file: string): DevLock | null {
+	try {
+		return JSON.parse(readFileSync(file, "utf8")) as DevLock;
+	} catch {
+		return null;
+	}
+}
+
+/** Whether a lock still guards a running verify: its process is alive and it is not impossibly old. */
+export function lockLive(lock: DevLock | null, alive: (pid: number) => boolean = pidAlive): boolean {
+	if (!lock) return false;
+	const age = Date.now() - Date.parse(lock.at);
+	return alive(lock.pid) && Number.isFinite(age) && age < DEV_LOCK_MAX_MS;
+}
+
+/** Who holds the port's deploy lock right now — null when nobody (or only a dead leftover) does. */
+export function devLockHolder(root: string, key: string): DevLock | null {
+	const lock = readLockFile(devLockFile(root, key));
+	return lockLive(lock) ? lock : null;
+}
+
+function createExclusive(file: string, text: string): boolean {
+	let fd: number;
+	try {
+		fd = openSync(file, "wx");
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
+		throw e;
+	}
+	try {
+		writeSync(fd, text);
+	} finally {
+		closeSync(fd);
+	}
+	return true;
+}
+
+/** Take the port's deploy lock for a flow. A dead holder's lock, or one left by this same flow (a crashed
+ *  earlier run — a live claim keeps two sessions off one flow), is broken and taken. */
+export function tryDevLock(root: string, key: string, slug: string): { ok: true } | { ok: false; heldBy: DevLock } {
+	const file = devLockFile(root, key);
+	for (let attempt = 0; attempt < 2; attempt++) {
+		if (createExclusive(file, `${JSON.stringify({ slug, pid: process.pid, at: now() })}\n`)) return { ok: true };
+		const held = readLockFile(file);
+		// unreadable and fresh: another verify is between creating the file and writing it
+		if (!held && fileAgeMs(file) < 5_000) return { ok: false, heldBy: { slug: "another flow", pid: 0, at: now() } };
+		if (held && held.slug !== slug && lockLive(held)) return { ok: false, heldBy: held };
+		rmSync(file, { force: true });
+	}
+	return { ok: false, heldBy: readLockFile(file) ?? { slug: "another flow", pid: 0, at: now() } };
+}
+
+function fileAgeMs(file: string): number {
+	try {
+		return Date.now() - statSync(file).mtimeMs;
+	} catch {
+		return Number.POSITIVE_INFINITY;
+	}
+}
+
+/** Give the port's deploy lock back — only when this flow still holds it. */
+export function releaseDevLock(root: string, key: string, slug: string): void {
+	const file = devLockFile(root, key);
+	if (readLockFile(file)?.slug === slug) rmSync(file, { force: true });
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Change the registry under its own short lock: two flows recording themselves at once must not drop each
+ *  other's entry (a bare read-modify-write did). */
+export async function updateDevPorts(root: string, change: (reg: Record<string, DevSlot>) => void): Promise<void> {
+	const lock = `${devPortsFile(root)}.lock`;
+	const deadline = Date.now() + 5_000;
+	for (;;) {
+		if (createExclusive(lock, `${JSON.stringify({ slug: "registry", pid: process.pid, at: now() })}\n`)) break;
+		// the registry lock lives for milliseconds: a dead holder, an old file or a wait this long is a leftover
+		const held = readLockFile(lock);
+		const stale = held ? !pidAlive(held.pid) || Date.now() - Date.parse(held.at) > 10_000 : fileAgeMs(lock) > 1_000;
+		if (stale || Date.now() > deadline) rmSync(lock, { force: true });
+		else await sleep(20);
+	}
+	try {
+		const reg = readDevPorts(root);
+		change(reg);
+		writeDevPorts(root, reg);
+	} finally {
+		rmSync(lock, { force: true });
+	}
+}
+
+/** Take the deploy lock for the port this flow's verify will use, waiting up to `devLockWait` for another
+ *  flow's deploy there to finish — or, with `parallelDev = yes` and room for a second instance, moving to the
+ *  next free port instead of waiting. Returns the lock's key, or the gate's failure when the wait ran out. */
+export async function acquireDevLock(o: GateCtx, state: FlowState, pollMs = DEV_LOCK_POLL_MS): Promise<{ key: string; note: string } | RunResult> {
+	const { root, cfg, flag } = o;
+	const start = Date.now();
+	let waitedFor: string | null = null;
+	let moved: string | null = null;
+	for (;;) {
+		const port = devPortOf(state, cfg);
+		const key = slotKey(port);
+		const got = tryDevLock(root, key, state.slug);
+		if (got.ok) {
+			const waited = waitedFor ? `dev: waited ${Math.round((Date.now() - start) / 1000)}s for ${waitedFor}'s deploy on ${portLabel(port)} to finish` : "";
+			return { key, note: [moved, waited].filter(Boolean).join("; ") };
+		}
+		// mid-deploy elsewhere: run alongside when the playbook allows and a second instance fits — never with
+		// --port (the operator named the port) or --replace (the operator wants this stack)
+		if (port !== undefined && cfg.parallelDev === true && !flag("replace") && flagValue(o.rest, "port") === null) {
+			const nextPort = await nextFreePort(port, takenPorts(root));
+			const side = sideBySide({ cfg, nextPort, memAvail: memAvailable(), diskFree: diskFreeAt(root) });
+			if (side.ok && nextPort !== null) {
+				state.devPort = nextPort;
+				writeState(root, state);
+				moved = `dev: ${got.heldBy.slug} is deploying on ${portLabel(port)} — deployed alongside on port ${nextPort} (parallelDev = yes)`;
+				continue;
+			}
+		}
+		if (Date.now() - start >= cfg.devLockWait * 1000)
+			return {
+				text: `verify gate FAILED:\n- ${got.heldBy.slug} has been deploying on ${portLabel(port)} (started ${ago(got.heldBy.at)}) and is still at it after ${cfg.devLockWait}s (devLockWait) — nothing of this flow was built or deployed. Rerun flow verify once it is done (flow status shows it), or ask the operator about another port (flow verify --port=<n>).`,
+				isError: true,
+			};
+		waitedFor = got.heldBy.slug;
+		await sleep(pollMs);
+	}
+}
+
+/** Ports in use by a recorded deploy or held by a running one — never offered as the side-by-side port. */
+export function takenPorts(root: string): Set<number> {
+	const keys = Object.keys(readDevPorts(root));
+	try {
+		for (const f of readdirSync(dfDir(root))) {
+			const m = f.match(/^dev-lock-(\d+)\.json$/);
+			if (m && devLockHolder(root, m[1])) keys.push(m[1]);
+		}
+	} catch {
+		/* no .dev-flow yet */
+	}
+	return new Set(keys.map(Number).filter(Number.isFinite));
 }
 
 export function portFree(port: number): Promise<boolean> {
@@ -135,7 +290,7 @@ export async function devSlotCheck(o: GateCtx, state: FlowState): Promise<RunRes
 	// of the deploy — the holder's own verify redeploys before it asks again.
 	if (!other || other.pendingAsk !== "Verified?")
 		return { note: `dev: replaced ${slot.slug}'s deploy on ${portLabel(port)} — ${other ? `it is at ${other.stage}, not waiting on its Verified?` : "that flow is gone"}, so nobody was reviewing it` };
-	const taken = new Set(Object.keys(reg).map(Number).filter(Number.isFinite));
+	const taken = takenPorts(root);
 	const nextPort = port !== undefined ? await nextFreePort(port, taken) : null;
 	const mem = memAvailable();
 	const disk = diskFreeAt(root);

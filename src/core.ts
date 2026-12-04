@@ -196,6 +196,8 @@ export interface Config {
 	versioning: Versioning;
 	/** Seconds the post-deploy health probe may keep retrying before the gate gives up (0 = single shot). */
 	healthWait: number;
+	/** Seconds a verify waits for another flow's deploy on the same port to finish before it gives up (playbook `devLockWait`). */
+	devLockWait: number;
 	/** The dev deploy's default port (playbook `port`). Unset: dev-flow cannot run a second instance, only name who holds the stack. */
 	devPort?: number;
 	/** Can two dev instances run side by side (playbook `parallelDev`)? undefined = the playbook does not say. */
@@ -230,6 +232,7 @@ export const DEFAULTS: Config = {
 	prose: {},
 	versioning: { pattern: "v{version}" },
 	healthWait: 30,
+	devLockWait: 900,
 	release: { review: "/flow-review", changelog: "CHANGELOG.md", releases: true },
 	mainHook: true,
 	bashTimeout: "inject",
@@ -322,6 +325,8 @@ export interface DevSlot {
 	slug: string;
 	head: string;
 	at: string;
+	/** Set while the flow's verify builds and deploys it, under the port's lock (`.dev-flow/dev-lock-<key>.json`). */
+	deploying?: boolean;
 }
 
 /** What the clash question offers, from measured resources and the playbook's declared costs. */

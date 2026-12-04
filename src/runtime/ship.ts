@@ -5,7 +5,7 @@ import { foldCallError, nonBehaviourPath, skipsChecks, applicableItems, changelo
 import type { Config, FlowState } from "../core.ts";
 import { AGENT_MARK } from "../present.ts";
 import { manifestAt, recordReleaseCall, refreshDocsCode, buildSkew, copyWarning, currentBranch, featDir, flagValue, forgeMergeStyle, forgeOf, gateCwd, mergeBase, needState, now, originUrl, readReflectionsText, readRoadmap, readState, releaseTags, roadmapFile, sh, tail, worktreeAbs, writeState } from "./base.ts";
-import { type RunResult, ago, releaseDevSlot, keepThroughPrep, branchState, catchUp, describeBranchState, devEnv, devPortOf, devSlotCheck, healthRerunsAfterDeploy, pendingChecks, probeHealth, readDevPorts, runChecks, slotKey, triedNote, unreleasedOnMain, worktreeFingerprint, writeDevPorts } from "./checks.ts";
+import { type RunResult, acquireDevLock, ago, releaseDevLock, releaseDevSlot, updateDevPorts, keepThroughPrep, branchState, catchUp, describeBranchState, devEnv, devPortOf, devSlotCheck, healthRerunsAfterDeploy, pendingChecks, probeHealth, readDevPorts, runChecks, slotKey, triedNote, unreleasedOnMain, worktreeFingerprint } from "./checks.ts";
 import { type GateCtx, markPendingAsk } from "./gates.ts";
 import { applyReflectFindings, closeLinkedReflections } from "./reflect.ts";
 import { gatePublishes, prBodyOwed, publishRelease } from "./publish.ts";
@@ -20,7 +20,35 @@ function versionQuestion(root: string, state: FlowState, cfg: Config): { ask: st
 	return releaseCallQuestion(manifestAt(gateCwd(root, state), cfg.versioning.file), cfg.versioning.file, state.docs);
 }
 
+/** The port lock a verify holds while it deploys, and whose registry entry it marked `deploying`. */
+interface DevHold {
+	key?: string;
+	slug?: string;
+}
+
+/** Let go of the dev stack a verify reserved: clear its `deploying` mark (a failed deploy stays recorded as
+ *  this flow's, replaceable like any deploy nobody is reviewing) and give the port lock back. Idempotent. */
+async function settleDevHold(root: string, hold: DevHold): Promise<void> {
+	const slug = hold.slug;
+	if (!slug) return;
+	await updateDevPorts(root, (reg) => {
+		for (const v of Object.values(reg)) if (v.slug === slug) delete v.deploying;
+	});
+	if (hold.key !== undefined) releaseDevLock(root, hold.key, slug);
+	delete hold.key;
+	delete hold.slug;
+}
+
 export async function gateVerify(o: GateCtx): Promise<RunResult> {
+	const hold: DevHold = {};
+	try {
+		return await verifyRun(o, hold);
+	} finally {
+		await settleDevHold(o.root, hold);
+	}
+}
+
+async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 	const { root, ui, sess, cfg, flag, slugArg, takeYoloWord } = o;
 	const { state, err } = needState(root, sess, slugArg);
 	if (err) return err;
@@ -58,13 +86,32 @@ export async function gateVerify(o: GateCtx): Promise<RunResult> {
 		if (owed) return { text: `verify gate FAILED:\n- the review comes before Verified?, so the operator's word covers the reviewed tree and review fixes never re-ask it — ${owed}\n${branchLine}`, isError: true };
 	}
 	// a stack another flow is reviewing or releasing on is not this gate's to take — ask before deploying
-	const slotted = cfg.commands.dev && !state!.docs ? await devSlotCheck(o, state!) : { note: "" };
-	if ("text" in slotted) return slotted;
+	// two verifies on one machine must not build and deploy the same stack at once: hold the port's lock from
+	// this check until the deploy is proven and recorded (the holder check and the record were minutes apart)
+	const locked: string[] = [];
+	let slotNote = "";
+	if (cfg.commands.dev && !state!.docs) {
+		for (;;) {
+			const got = await acquireDevLock(o, state!);
+			if ("text" in got) return got;
+			hold.key = got.key;
+			hold.slug = state!.slug;
+			if (got.note) locked.push(got.note);
+			const slotted = await devSlotCheck(o, state!);
+			if ("text" in slotted) return slotted;
+			if (slotted.note) slotNote = slotted.note; // a recheck on the port it moved to finds it free: keep why it moved
+			// the check moved this flow (--port, or alongside a deploy under review): lock that port instead
+			if (slotKey(devPortOf(state!, cfg)) === got.key) break;
+			releaseDevLock(root, got.key, state!.slug);
+			delete hold.key;
+		}
+	}
 	// commands that take minutes and touch live services must say so (#38): a terse gate let the
 	// agent tell the operator the dev deploy had never run, right after it recreated a container.
 	const did: string[] = [];
 	if (caught.note) did.push(caught.note);
-	if (slotted.note) did.push(slotted.note);
+	did.push(...locked);
+	if (slotNote) did.push(slotNote);
 	if (gateRun) did.push(`checks ran at the gate (${pending.map((c) => c.name).join(", ")})`);
 	if (staleAtGate.length) did.push(`stale record(s) rerun after a worktree change: ${staleAtGate.join(", ")}`);
 	// The operator's answer arrives over the deploy `flow verify` just put up for them. When the tree is the
@@ -103,6 +150,11 @@ export async function gateVerify(o: GateCtx): Promise<RunResult> {
 		// deploy to dev before asking — the operator reviews the running dev app, not a promise
 		const probe = healthProbe(cfg);
 		if (cfg.commands.dev) {
+			// reserve the stack in the registry now: flow status names who is deploying, not who deployed last
+			const headNow = (await sh("git rev-parse HEAD", gateCwd(root, state!))).out.trim();
+			await updateDevPorts(root, (reg) => {
+				reg[slotKey(devPortOf(state!, cfg))] = { slug: state!.slug, head: headNow, at: now(), deploying: true };
+			});
 			const env = devEnv(root, state!, cfg);
 			const res = await sh(cfg.commands.dev, gateCwd(root, state!), undefined, env);
 			state!.checks.dev = { ok: res.ok, at: now() };
@@ -144,8 +196,12 @@ export async function gateVerify(o: GateCtx): Promise<RunResult> {
 	}
 	if (!state!.docs && cfg.commands.dev && !standing) {
 		const head = (await sh("git rev-parse HEAD", gateCwd(root, state!))).out.trim();
-		writeDevPorts(root, { ...readDevPorts(root), [slotKey(devPortOf(state!, cfg))]: { slug: state!.slug, head, at: now() } });
+		await updateDevPorts(root, (reg) => {
+			reg[slotKey(devPortOf(state!, cfg))] = { slug: state!.slug, head, at: now() };
+		});
 	}
+	// proven and recorded: the next verify may look at this stack (and ask before replacing it)
+	await settleDevHold(root, hold);
 	const ran = [branchLine, ...did].join("; ");
 	// yolo is the operator's word at Verified? — answers this question and pre-confirms the later ones.
 	// A re-verify at pre-release (gh#187) exists to put the new tree in front of the operator: a yolo given

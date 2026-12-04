@@ -53,6 +53,7 @@ const KEYMAP: Record<string, Record<string, string>> = {
 		health: "commands.health",
 		dev: "commands.dev",
 		healthWait: "healthWait", // seconds the post-deploy probe may keep retrying (#42)
+		devLockWait: "devLockWait", // seconds a verify waits for another flow's deploy on its port to finish
 		port: "devPort", // the dev deploy's default port — exported to dev/health as $DEV_FLOW_PORT
 		parallelDev: "parallelDev", // yes | no — can two dev instances run side by side?
 		instanceMem: "instanceMem", // what one dev instance needs, e.g. 2G — the side-by-side check
@@ -349,6 +350,8 @@ function mergeInto(c: Config, r: Record<string, unknown>): void {
 	// playbook values arrive as strings; a junk healthWait must not make the gate wait forever
 	const wait = toSeconds(r.healthWait);
 	if (wait !== undefined) c.healthWait = wait;
+	const lockWait = toSeconds(r.devLockWait);
+	if (lockWait !== undefined) c.devLockWait = lockWait;
 	const port = toSeconds(r.devPort);
 	if (port !== undefined && port > 0 && port < 65536) c.devPort = port;
 	if (typeof r.parallelDev === "string") c.parallelDev = /^(yes|true)$/i.test(r.parallelDev) ? true : /^(no|false)$/i.test(r.parallelDev) ? false : undefined;
@@ -432,7 +435,7 @@ export function setPlaybookCheck(text: string, name: string, cmd: string): { tex
 /** Where each setup answer lives. `check.<name>` is a flow-check block; everything else a flow key. */
 const ANSWER_STAGE: Record<string, MdStage> = {
 	defaultBranch: "global", forge: "global", worktreeDir: "global", branchPattern: "global", mainHook: "global", mockupGlobs: "global", bashTimeout: "global",
-	setup: "implement", test: "implement", build: "implement", run: "implement", seedData: "implement", health: "implement", dev: "implement", healthWait: "implement",
+	setup: "implement", test: "implement", build: "implement", run: "implement", seedData: "implement", health: "implement", dev: "implement", healthWait: "implement", devLockWait: "implement",
 	port: "implement", parallelDev: "implement", instanceMem: "implement", instanceDisk: "implement", devDown: "implement", servedBuild: "implement",
 	versionFile: "pre-release", versionTag: "pre-release", changelog: "pre-release", review: "pre-release",
 	releases: "release", artifact: "release", preflight: "release", merge: "release", yolo: "release", reflect: "release",
