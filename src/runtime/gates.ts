@@ -8,7 +8,7 @@ import { namesReleaseCall } from "./grants.ts";
 import { detectProject } from "../detect.ts";
 import { AGENT_MARK } from "../present.ts";
 import { GATE_HELP, SELF_BUILD, refreshDocsCode, type Ui, manifestAt, recordReleaseCall, buildSkew, copyWarning, currentBranch, dfDir, featDir, featureEnv, flagValue, gateCwd, gitConsistency, initiated, loadedVersion, mergeHistoryEvidence, needState, now, originUrl, publishedVersion, readClaim, readReflections, readReflectionsText, readRoadmap, readState, roadmapFile, sh, stateFile, tail, unfinishedStates, writePlaybookMergePolicy, writeState } from "./base.ts";
-import { type RunResult, type Session, ago, behindNote, releaseDevSlot, pendingChecks, probeHealth, readDevPorts, runChecks, stampChecks, triedNote } from "./checks.ts";
+import { type RunResult, type Session, ago, behindNote, devLockHolder, releaseDevSlot, pendingChecks, probeHealth, readDevPorts, runChecks, stampChecks, triedNote } from "./checks.ts";
 import { GIT_TRACK_NOTE, isSelfRepo, renderQuestions, setupQuestions, tagPatternEvidence } from "./setup.ts";
 import { foldRows, foldView, legacyPluginRows, pluginUpstream, reflectDeferNote, reflectDoneNote, reflectList, reflectMoveNote, reflectNote, reflectPlanNote, reflectReopenNote, reflectSameNote, reflectTidy } from "./reflect.ts";
 import { gateFinish, gateRelease, gateReleaseDone, gateVerify } from "./ship.ts";
@@ -641,7 +641,10 @@ export async function gateStatus(o: GateCtx): Promise<RunResult> {
 		];
 	});
 	// who holds the dev stack: the one thing two parallel flows on one machine must not guess
-	for (const [k, v] of Object.entries(readDevPorts(root))) lines.push(`dev ${k === "default" ? "stack" : `port ${k}`} → ${v.slug} @ ${v.head.slice(0, 7)}, deployed ${ago(v.at)}`);
+	for (const [k, v] of Object.entries(readDevPorts(root))) {
+		const busy = v.deploying && devLockHolder(root, k)?.slug === v.slug;
+		lines.push(`dev ${k === "default" ? "stack" : `port ${k}`} → ${v.slug} @ ${v.head.slice(0, 7)}, ${busy ? `deploying now (started ${ago(v.at)})` : `deployed ${ago(v.at)}`}`);
+	}
 	if (warn.length) lines.push(...warn);
 	// which identity this session's state is keyed by: a claim fight is undiagnosable when the key
 	// could be a session id or a shared directory and the output does not say which

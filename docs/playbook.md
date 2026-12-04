@@ -98,6 +98,7 @@ Prefer feature flags for risky paths.
 | `seedData` | runs before the health probe |
 | `health` | the health probe. After a deploy, `verify` re-runs it and refuses if it fails. |
 | `healthWait` | seconds the probe keeps retrying, every 2s (default 30; `0` = try once) |
+| `devLockWait` | seconds `verify` waits for another flow's deploy on the same port to finish (default 900) |
 | `servedBuild` | prints the commit the running app serves. `verify` checks it's this branch's HEAD. |
 
 The health probe runs in the worktree, so it can compare the app's build stamp with
@@ -120,7 +121,8 @@ servedBuild = curl -fsS http://127.0.0.1:$DEV_FLOW_PORT/version
 
 `$DEV_FLOW_SUFFIX` is empty on the default port and `-<slug>` on any other, so a second instance gets
 its own compose project. The deploy output shows what the variables resolved to.
-`flow finish` runs `devDown` for an instance on a non-default port. See
+`flow finish` runs `devDown` for an instance on a non-default port. Two verifies never deploy on one
+port at once: the second waits up to `devLockWait` seconds, or goes alongside when `parallelDev = yes`. See
 [concurrency](concurrency.md#sharing-one-dev-stack).
 
 ## Guard rules

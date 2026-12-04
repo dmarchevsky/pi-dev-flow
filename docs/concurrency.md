@@ -48,6 +48,13 @@ instance fits the measured RAM and disk. Otherwise verify doesn't deploy. Instea
 - **wait**.
 
 `--port` and `--replace` count as your answer, so the agent can only use them after you reply.
+
+Only one verify at a time builds, deploys and probes on a port. Verify takes the port's lock
+(`.dev-flow/dev-lock-<port>.json`) before it checks who holds the stack and keeps it until the deploy
+is proven and recorded. Meanwhile `flow status` shows the port as **deploying now**. A second verify
+that finds the lock taken goes alongside on the next free port when `parallelDev = yes` and a second
+instance fits. Otherwise it waits for the first deploy to finish, for up to `devLockWait` seconds
+(default 900), and then fails without building anything. A lock whose process has died is taken over.
 Finished and aborted flows hold no port. `flow finish` stops an extra-port instance with `devDown`.
 Playbook setup is in [playbook → Dev port](playbook.md#dev-port-and-parallel-flows).
 

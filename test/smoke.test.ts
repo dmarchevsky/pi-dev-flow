@@ -4384,6 +4384,53 @@ test("a dev port held by another flow under review: alongside when it fits, else
 	rmSync(down, { force: true });
 });
 
+test("a verify never deploys over another flow's deploy in progress: it waits for the port's lock, goes alongside, or gives up", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	const port = 41000 + Math.floor(Math.random() * 2000);
+	const md = (extra: string) =>
+		`# dev-flow\n\n## implement\n\n\`\`\`flow\ntest = node --version\nport = ${port}\ninstanceMem = 1K\ndev = echo $DEV_FLOW_PORT$DEV_FLOW_SUFFIX > dev-port\n${extra}\`\`\`\n\n## release\n\n\`\`\`flow\nmerge = merge\n\`\`\`\n`;
+	const lockFile = path.join(repo, ".dev-flow", `dev-lock-${port}.json`);
+	// another flow's verify, mid-deploy on the port: a live process holds the lock
+	const plant = () => writeFileSync(lockFile, JSON.stringify({ slug: "other", pid: process.pid, at: new Date().toISOString() }));
+	await flow(["init", "--write", md("parallelDev = no\ndevLockWait = 1\n")]);
+	trackPlaybook(repo);
+	writeFileSync(path.join(repo, ".git", "info", "exclude"), "dev-port\n");
+	await walkToImplement(flow, repo, "la");
+	plant();
+	const gaveUp = await flow(["verify"]);
+	assert.ok(gaveUp.isError && new RegExp(`other has been deploying on port ${port} .*devLockWait.*nothing of this flow was built or deployed`).test(gaveUp.content[0].text), gaveUp.content[0].text);
+	assert.ok(!existsSync(path.join(repo, ".dev-flow", "la", "worktree", "dev-port")), "nothing deployed while the other flow held the stack");
+	assert.equal(JSON.parse(readFileSync(lockFile, "utf8")).slug, "other", "the other flow's lock is left alone");
+	// the other deploy finishes while this verify waits: it deploys right after, and says it waited
+	await flow(["init", "--write", md("parallelDev = no\ndevLockWait = 30\n")]);
+	trackPlaybook(repo);
+	plant();
+	setTimeout(() => rmSync(lockFile, { force: true }), 500);
+	const waited = await flow(["verify"]);
+	assert.ok(!waited.isError, waited.content[0].text);
+	assert.match(waited.content[0].text, new RegExp(`waited \\d+s for other's deploy on port ${port} to finish`));
+	assert.match(waited.content[0].text, new RegExp(`deployed for review on port ${port}`));
+	assert.ok(!existsSync(lockFile), "the lock is given back once the deploy is proven and recorded");
+	const reg = JSON.parse(readFileSync(path.join(repo, ".dev-flow", "dev-ports.json"), "utf8"));
+	assert.equal(reg[String(port)].slug, "la");
+	assert.equal(reg[String(port)].deploying, undefined, "a finished deploy is no longer marked deploying");
+	// parallelDev = yes and room for a second instance: go alongside instead of waiting
+	await flow(["init", "--write", md("parallelDev = yes\ndevLockWait = 1\n")]);
+	trackPlaybook(repo);
+	await walkToImplement(flow, repo, "lb");
+	plant();
+	const side = await flow(["verify"]);
+	assert.ok(!side.isError, side.content[0].text);
+	const m = side.content[0].text.match(new RegExp(`other is deploying on port ${port} — deployed alongside on port (\\d+)`));
+	assert.ok(m, side.content[0].text);
+	assert.equal(readFileSync(path.join(repo, ".dev-flow", "lb", "worktree", "dev-port"), "utf8").trim(), `${m![1]}-lb`);
+	assert.equal(JSON.parse(readFileSync(lockFile, "utf8")).slug, "other");
+	rmSync(lockFile, { force: true });
+});
+
 test("servedBuild proves the deployed app serves this branch's HEAD", async () => {
 	const pi = makePi();
 	const repo = makeRepo();
