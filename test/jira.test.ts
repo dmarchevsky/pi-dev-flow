@@ -9,7 +9,7 @@ import { DEFAULT_WATCH, parseDuration, parseJiraBlock, renderJiraBlock, setJiraB
 import { classifyActivity, formatComment, MARKER, nextCheckDelay, shouldMirror, slugFromIssue } from "../src/jira/sync.ts";
 import { McpClient, parseSse, type FetchLike } from "../src/jira/mcp.ts";
 import { adfText, toAdf } from "../src/jira/client.ts";
-import { loadCreds, saveCreds } from "../src/jira/creds.ts";
+import { loadCreds, mcpAuth, saveAuth, saveCreds } from "../src/jira/creds.ts";
 import { parseProjectMd, loadProject } from "../src/projectmd.ts";
 import { runFlow } from "../src/runtime/gates.ts";
 import { checkReplies, jiraSeams, mirrorClosingMessage, resetJiraClients } from "../src/runtime/jira.ts";
@@ -172,6 +172,15 @@ test("credentials: env overrides the file; the file is 0600", () => {
 		assert.deepEqual(loadCreds(undefined, {}, file), { site: "acme.atlassian.net", email: "a@b", token: "tok", source: "file" });
 		assert.equal(loadCreds("acme.atlassian.net", { JIRA_EMAIL: "e", JIRA_API_TOKEN: "t" }, file)?.source, "env");
 		assert.equal(loadCreds("other.atlassian.net", {}, file), null);
+		// the MCP auth scheme that worked is remembered for that token only
+		saveAuth({ site: "acme.atlassian.net", token: "other" }, "basic", file);
+		assert.equal(loadCreds(undefined, {}, file)?.auth, undefined, "a different token: not recorded");
+		saveAuth({ site: "acme.atlassian.net", token: "tok" }, "bearer", file);
+		assert.equal(loadCreds(undefined, {}, file)?.auth, "bearer");
+		assert.equal(statSync(file).mode & 0o777, 0o600);
+		assert.equal(loadCreds("acme.atlassian.net", { JIRA_EMAIL: "e", JIRA_API_TOKEN: "t", JIRA_AUTH: "basic" }, file)?.auth, "basic");
+		assert.equal(mcpAuth({ email: "a@b", token: "tok" }), "Bearer tok", "Bearer by default");
+		assert.equal(mcpAuth({ email: "a@b", token: "tok", auth: "basic" }), `Basic ${Buffer.from("a@b:tok").toString("base64")}`);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -190,6 +199,8 @@ interface Fake {
 	media: Map<string, string>;
 	mediaDown?: boolean;
 	authOk: boolean;
+	/** the one MCP auth scheme that reaches the site (a scoped token: bearer); the other lists tools but sees no site */
+	scheme?: "bearer" | "basic";
 }
 
 function fakeAtlassian(): Fake {
@@ -217,7 +228,7 @@ function fakeAtlassian(): Fake {
 			case "getJiraCurrentUser":
 				return { accountId: "me", displayName: "Dima" };
 			case "getAccessibleAtlassianResources":
-				return [{ id: "cloud-1", url: "https://acme.atlassian.net", name: "acme" }];
+				return { resources: [{ id: "cloud-1", url: "https://acme.atlassian.net", name: "acme" }] }; // the live server's shape
 			case "listJiraProjects":
 				return { values: [{ key: "DEV", name: "Development" }] };
 			case "listJiraProjectIssueTypesMetadata":
@@ -281,12 +292,19 @@ function fakeAtlassian(): Fake {
 		const headers = new Map([["content-type", "text/event-stream"], ["mcp-session-id", "sess-1"]]);
 		const res = (status: number, body: string) => ({ ok: status < 300, status, headers: { get: (k: string) => headers.get(k.toLowerCase()) ?? null }, text: async () => body });
 		if (!f.authOk) return res(401, "Unauthorized");
+		const granted = !f.scheme || init.headers.authorization?.toLowerCase().startsWith(f.scheme);
 		if (msg.id === undefined) return res(202, "");
 		let result: unknown;
 		if (msg.method === "initialize") result = { protocolVersion: "2025-06-18", capabilities: { tools: {} } };
 		else if (msg.method === "tools/list") result = { tools };
 		else if (msg.method === "tools/call") {
 			f.calls.push(msg.params!.name!);
+			if (!granted) {
+				const empty = msg.params!.name === "getAccessibleAtlassianResources";
+				const body = JSON.stringify(empty ? { resources: [] } : { error: "Cloud id: cloud-1 isn't explicitly granted by the user." });
+				result = empty ? { content: [{ type: "text", text: body }] } : { isError: true, content: [{ type: "text", text: body }] };
+				return res(200, `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result })}\n\n`);
+			}
 			try {
 				result = { content: [{ type: "text", text: JSON.stringify(handle(msg.params!.name!, msg.params!.arguments ?? {})) }] };
 			} catch (e) {
@@ -518,7 +536,7 @@ test("extension: a settled question is mirrored with the plan, the pi-web lease 
 			setSessionName: () => {},
 			sendMessage: (m: { content: string }) => void shown.push(m.content),
 			sendUserMessage: (t: string) => void userMsgs.push(t),
-			registerMcpServer: (name: string) => void mcp.push(name),
+			registerMcpServer: (name: string, cfg: { headers: Record<string, string> }) => void mcp.push(`${name} ${cfg.headers.Authorization.split(" ")[0]}`),
 		} as never);
 		let branch: unknown[] = [];
 		const ctx = { cwd: repo, hasUI: false, mode: "rpc", ui: { notify: () => {}, confirm: async () => false }, sessionManager: { getSessionId: () => "sid-1", getSessionFile: () => "/s/sid-1.jsonl", getBranch: () => branch } };
@@ -527,7 +545,8 @@ test("extension: a settled question is mirrored with the plan, the pi-web lease 
 		};
 		const flow = (args: string[]) => tools.flow.execute("id", { args }, undefined, undefined, ctx);
 		await fire("session_start");
-		assert.deepEqual(mcp, ["atlassian"], "the agent gets the Atlassian MCP tools in a synced project");
+		for (let i = 0; i < 100 && !mcp.length; i++) await new Promise((r) => setTimeout(r, 5)); // registered after the auth probe
+		assert.deepEqual(mcp, ["atlassian Bearer"], "the agent gets the Atlassian MCP tools in a synced project, with the scheme that works");
 		const st = await flow(["start", "--jira=DEV-3"]);
 		assert.ok(!st.isError, st.content[0].text);
 		const slug = "dev-3-add-login-page";
@@ -649,6 +668,27 @@ test("attachments: MCP two-phase first; REST when the MCP upload fails", async (
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test("MCP auth: a scoped token goes as Bearer, a plain one falls back to Basic; a stored scheme is used as is", async () => {
+	const { JiraClient } = await import("../src/jira/client.ts");
+	const creds = { site: "acme.atlassian.net", email: "e@x", token: "ATATT-t", source: "file" as const };
+	const fake = fakeAtlassian();
+	fake.scheme = "bearer";
+	const c = new JiraClient(creds, { fetch: fake.fetch });
+	assert.deepEqual(await c.me(), { ok: true, value: { accountId: "me", displayName: "Dima" } });
+	assert.deepEqual(await c.authScheme(), { scheme: "bearer", verified: true });
+
+	const plain = fakeAtlassian();
+	plain.scheme = "basic";
+	const p = new JiraClient(creds, { fetch: plain.fetch });
+	assert.ok((await p.me()).ok);
+	assert.deepEqual(await p.authScheme(), { scheme: "basic", verified: true });
+
+	// Basic against a scoped token: the handshake works, every call is refused — what 0.100.0 always sent
+	const wrong = new JiraClient({ ...creds, auth: "basic" }, { fetch: fake.fetch });
+	const me = await wrong.me();
+	assert.ok(!me.ok && /isn't explicitly granted/.test(me.error), JSON.stringify(me));
 });
 
 test("the approved plan reaches the issue when the approval came in chat with the link (the setup-wizard session), or when linked later", async () => {

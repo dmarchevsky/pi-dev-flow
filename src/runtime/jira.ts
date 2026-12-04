@@ -59,7 +59,7 @@ export async function gateJiraInit(root: string, cfg: Config, rest: string[], fl
 	if (!creds) return { text: needsOperator(noCreds(siteArg ?? cfg.jira?.site), "Jira login?", "ask the operator to run /flow jira login (never ask them to paste the token into the chat); once they say it is done, re-run flow jira init"), isError: true };
 	const client = clientFor(creds, cfg.jira?.site === creds.site ? cfg.jira.cloudId : undefined);
 	const me = await client.me();
-	if (!me.ok) return { text: `Jira authentication failed on ${creds.site} (${creds.source === "env" ? "JIRA_EMAIL/JIRA_API_TOKEN" : "stored login"}): ${me.error}\nThe Atlassian MCP server takes a Cloud API token as Basic email:token only when an org admin enabled API-token authentication for it (Atlassian Administration → Rovo MCP server). Check the email and token (/flow jira login re-enters them).`, isError: true };
+	if (!me.ok) return { text: `Jira authentication failed on ${creds.site} (${creds.source === "env" ? "JIRA_EMAIL/JIRA_API_TOKEN" : "stored login"}): ${me.error}\nThe Atlassian MCP server needs a scoped API token (read:jira:agent-interface, write:jira:agent-interface; sent as Bearer), and an org admin must have enabled API-token authentication for it (Atlassian Administration → Rovo MCP server). Check the token (/flow jira login re-enters it).`, isError: true };
 	const head = `Jira: authenticated as ${me.value.displayName} on ${creds.site} (Atlassian MCP server)`;
 
 	const project = flagValue(rest, "project") ?? cfg.jira?.project;

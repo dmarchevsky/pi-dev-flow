@@ -4,6 +4,9 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+### Fixed
+- **Jira sync works with a scoped API token.** dev-flow sent the token to Atlassian's MCP server as Basic `email:token`. With a scoped token, which is the kind the setup asks for, the server accepted the connection but saw no site, so every call failed with *Cloud id … isn't explicitly granted by the user*. That broke `flow jira init`, linking and creating issues, status moves, mirrored questions and the reply watch. It also broke the `atlassian` tools given to the agent. dev-flow now sends the token as `Bearer`. It keeps Basic as a fallback for a plain token, using whichever one can see the site. The scheme that worked is saved with the login. Jira REST calls still use Basic.
+
 ## [0.100.0] - 2026-12-03
 
 **Flows on one machine no longer deploy over each other at verify.**

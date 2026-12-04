@@ -36,7 +36,7 @@ import { foldView, pluginUpstream } from "../src/runtime/reflect.ts";
 import { type FlowHooks, runFlow } from "../src/runtime/gates.ts";
 import { JiraWatch } from "../src/runtime/jira-watch.ts";
 import { mirrorClosingMessage, disarmWatch, jiraSeams, resetJiraClients } from "../src/runtime/jira.ts";
-import { basicAuth, loadCreds, normSite, saveCreds } from "../src/jira/creds.ts";
+import { loadCreds, mcpAuth, normSite, saveAuth, saveCreds } from "../src/jira/creds.ts";
 import { JiraClient, MCP_URL } from "../src/jira/client.ts";
 import type { Relay } from "../src/jira/sync.ts";
 import { grantCheck, grantRecord, isFriction, lastOperatorText, newGrantLedger, operatorMessageCount, type RefusalStreak } from "../src/runtime/grants.ts";
@@ -288,13 +288,24 @@ export default function devFlow(pi: ExtensionAPI) {
 		return "";
 	};
 	/** Give the agent the Atlassian MCP server's tools (deferred: found through tool search) for a Jira-synced
-	 *  project — the issue, its links, its history. A server of the same name in mcp.json wins. */
-	const registerAtlassianMcp = (cfg: ReturnType<typeof loadProject>["cfg"]) => {
-		if (!cfg.jira) return;
+	 *  project — the issue, its links, its history. A server of the same name in mcp.json wins. With no stored
+	 *  auth scheme the token is probed first (Bearer, then Basic) and the one that works is remembered. */
+	const registerAtlassianMcp = async (cfg: ReturnType<typeof loadProject>["cfg"]) => {
+		if (!cfg.jira || !pi.registerMcpServer) return;
 		const creds = loadCreds(cfg.jira.site, jiraSeams.env ?? process.env, jiraSeams.credsFile);
 		if (!creds) return;
+		let scheme = creds.auth;
+		if (!scheme) {
+			try {
+				const picked = await new JiraClient(creds, { fetch: jiraSeams.fetch }).authScheme();
+				scheme = picked.scheme;
+				if (picked.verified && creds.source === "file") saveAuth(creds, scheme, jiraSeams.credsFile);
+			} catch {
+				scheme = "bearer"; // unreachable now: the scoped token's scheme
+			}
+		}
 		try {
-			pi.registerMcpServer?.("atlassian", { url: MCP_URL, headers: { Authorization: basicAuth(creds) }, exposure: "deferred", description: `Atlassian Jira/Confluence on ${creds.site} (dev-flow Jira sync: project ${cfg.jira.project})` });
+			pi.registerMcpServer("atlassian", { url: MCP_URL, headers: { Authorization: mcpAuth(creds, scheme) }, exposure: "deferred", description: `Atlassian Jira/Confluence on ${creds.site} (dev-flow Jira sync: project ${cfg.jira.project})` });
 		} catch {
 			/* another extension owns the name, or no MCP support: the sync itself does not need it */
 		}
@@ -313,9 +324,10 @@ export default function devFlow(pi: ExtensionAPI) {
 		const probe = new JiraClient({ site: normSite(site), email: email.trim(), token: token.trim(), source: "file" }, { fetch: jiraSeams.fetch });
 		const me = await probe.me();
 		if (!me.ok) return `not saved — the Atlassian MCP server refused the token: ${me.error}`;
-		saveCreds(site, email, token, jiraSeams.credsFile);
+		const auth = await probe.authScheme();
+		saveCreds(site, email, token, jiraSeams.credsFile, auth.verified ? auth.scheme : undefined);
 		resetJiraClients();
-		if (cfg) registerAtlassianMcp(cfg);
+		if (cfg) await registerAtlassianMcp(cfg);
 		return `Jira login saved for ${normSite(site)} — authenticated as ${me.value.displayName}. ${cfg?.jira ? "Jira sync is ready." : "Next: flow jira init picks the project, issue types and status mapping."}`;
 	};
 
@@ -707,7 +719,7 @@ export default function devFlow(pi: ExtensionAPI) {
 		if (!initiated(root)) return;
 		const cfg = loadProject(dfDir(root)).cfg;
 		if (!cfg.jira) return;
-		registerAtlassianMcp(cfg);
+		void registerAtlassianMcp(cfg);
 		// a question asked before this session (or before a restart) is caught up now, then watched again
 		const st = boundFeature(root, sessionKey(ctx));
 		if (st?.jira?.watch && !isWorkerSession(ctx)) {
