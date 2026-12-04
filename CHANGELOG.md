@@ -4,6 +4,10 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.100.0] - 2026-12-03
+
+**Flows on one machine no longer deploy over each other at verify.**
+
 ### Fixed
 - **Flows on one machine no longer deploy over each other at verify.** `flow verify` used to check who held the dev stack and record itself as the holder only after the build, deploy and health probe, minutes later. Two verifies in that gap both deployed to the same port, and each one's probe could catch the other's container. Now a verify holds a per-port lock from that check until its deploy is proven and recorded, and `flow status` shows the port as *deploying now*. A second verify goes alongside when `parallelDev = yes` and a second instance fits. Otherwise it waits for the first one to finish, up to `devLockWait` seconds (a new playbook key, default 900). Registry writes are locked too, so two flows recording themselves at once no longer drop an entry.
 
