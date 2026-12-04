@@ -4,6 +4,10 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.100.2] - 2026-12-04
+
+**Jira sync has one path: the Atlassian MCP server with a scoped token.**
+
 ### Changed
 - **Jira sync has one path: the Atlassian MCP server with a scoped token.** dev-flow used to retry some calls through Jira's REST API. Those calls were statuses, comments, attachments and issue creation. 0.100.1 also tried a Basic header when Bearer failed. But a token works on only one of these paths: a scoped token works only on MCP, and a plain one gets only the MCP search tool. So the fallbacks could never succeed, and when they failed they hid the real error. They are gone, and `/flow jira login` now asks only for the site and the token. Older `jira.json` files still load; the `email` and `auth` fields in them are ignored. `JIRA_EMAIL` is no longer needed.
 - **Login and `flow jira init` check everything sync needs up front.** They confirm the token reaches the site and the server offers every tool dev-flow calls. If a tool is missing, they name the scope the token lacks. An unreachable site and a non-scoped token each get an error that says how to fix it.
