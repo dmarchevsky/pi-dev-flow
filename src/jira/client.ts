@@ -11,7 +11,7 @@
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { basicAuth, type JiraCreds } from "./creds.ts";
+import { basicAuth, type JiraAuth, type JiraCreds, mcpAuth } from "./creds.ts";
 import { type FetchLike, McpClient, type McpTool, resultText, resultValue } from "./mcp.ts";
 import type { StatusInfo } from "./config.ts";
 
@@ -158,7 +158,10 @@ export const mimeOf = (file: string) => MIME[path.extname(file).toLowerCase()] ?
 
 export class JiraClient {
 	readonly creds: JiraCreds;
-	readonly mcp: McpClient;
+	private readonly mcpUrl: string;
+	private mcpP: Promise<McpClient> | undefined;
+	/** the MCP auth scheme in use, once picked; `verified` when the site was seen through it */
+	private picked: { scheme: JiraAuth; verified: boolean } | undefined;
 	private readonly fetchFn: FetchLike;
 	private cloudIdP: Promise<string> | undefined;
 	private cloudIdFixed: string | undefined;
@@ -169,7 +172,60 @@ export class JiraClient {
 		this.creds = creds;
 		this.fetchFn = opts.fetch ?? (globalThis.fetch as unknown as FetchLike);
 		this.cloudIdFixed = opts.cloudId;
-		this.mcp = new McpClient(opts.mcpUrl ?? MCP_URL, { authorization: basicAuth(creds) }, this.fetchFn);
+		this.mcpUrl = opts.mcpUrl ?? MCP_URL;
+	}
+
+	/** The MCP session, with the auth scheme picked on first use. */
+	private mcp(): Promise<McpClient> {
+		this.mcpP ??= this.pickAuth().catch((e) => {
+			this.mcpP = undefined;
+			throw e;
+		});
+		return this.mcpP;
+	}
+
+	/** Which Authorization the MCP server honours for this token. A scoped token works only as Bearer; sent as
+	 *  Basic the server still lists its tools but sees no site ("Cloud id … isn't explicitly granted"). So each
+	 *  scheme is tried until getAccessibleAtlassianResources returns a site; a stored scheme is used as is. */
+	private async pickAuth(): Promise<McpClient> {
+		const make = (s: JiraAuth) => new McpClient(this.mcpUrl, { authorization: mcpAuth(this.creds, s) }, this.fetchFn);
+		if (this.creds.auth) {
+			this.picked = { scheme: this.creds.auth, verified: false };
+			return make(this.creds.auth);
+		}
+		let fallback: { c: McpClient; scheme: JiraAuth } | undefined;
+		let err: unknown;
+		for (const scheme of ["bearer", "basic"] as const) {
+			const c = make(scheme);
+			try {
+				const tools = await c.listTools();
+				const t = tools.find((x) => (TOOLS.resources as readonly string[]).includes(x.name));
+				if (!t) {
+					// nothing to check with: the first scheme the server accepts
+					this.picked = { scheme, verified: false };
+					return c;
+				}
+				const r = await c.callTool(t.name, {});
+				if (!r.isError && arr(resultValue(r), "resources").length) {
+					this.picked = { scheme, verified: true };
+					return c;
+				}
+				fallback ??= { c, scheme };
+			} catch (e) {
+				err ??= e;
+			}
+		}
+		if (fallback) {
+			this.picked = { scheme: fallback.scheme, verified: false };
+			return fallback.c;
+		}
+		throw err;
+	}
+
+	/** The MCP auth scheme this client uses, after connecting; `verified` when it proved to reach a site. */
+	async authScheme(): Promise<{ scheme: JiraAuth; verified: boolean }> {
+		await this.mcp();
+		return this.picked!;
 	}
 
 	get site() {
@@ -180,7 +236,7 @@ export class JiraClient {
 	}
 
 	private async tool(op: Op): Promise<McpTool | undefined> {
-		const tools = await this.mcp.listTools();
+		const tools = await (await this.mcp()).listTools();
 		for (const n of TOOLS[op]) {
 			const t = tools.find((x) => x.name === n);
 			if (t) return t;
@@ -207,7 +263,7 @@ export class JiraClient {
 			if (!t) return { ok: false, error: `the Atlassian MCP server offers no ${TOOLS[op].join("/")} tool` };
 			const needsCloud = t.inputSchema?.properties && "cloudId" in t.inputSchema.properties;
 			const args = this.args(t, { ...(needsCloud ? { cloudId: await this.cloudId() } : {}), ...logical });
-			const r = await this.mcp.callTool(t.name, args);
+			const r = await (await this.mcp()).callTool(t.name, args);
 			if (r.isError) return { ok: false, error: `${t.name}: ${resultText(r).slice(0, 400)}` };
 			return { ok: true, value: resultValue(r), via: "mcp" };
 		} catch (e) {
@@ -223,8 +279,8 @@ export class JiraClient {
 			try {
 				const t = await this.tool("resources");
 				if (t) {
-					const r = await this.mcp.callTool(t.name, {});
-					const hit = arr(resultValue(r)).map(rec).find((x) => str(x.url).replace(/^https?:\/\//, "").replace(/\/$/, "") === this.creds.site);
+					const r = await (await this.mcp()).callTool(t.name, {});
+					const hit = arr(resultValue(r), "resources").map(rec).find((x) => str(x.url).replace(/^https?:\/\//, "").replace(/\/$/, "") === this.creds.site);
 					if (hit?.cloudId ?? hit?.id) return str(hit.cloudId ?? hit.id);
 				}
 			} catch {
@@ -248,7 +304,8 @@ export class JiraClient {
 		return this.gateway ?? `https://${this.creds.site}/rest/api/3`;
 	}
 
-	/** Jira REST with the same token — only for what the MCP server cannot do. */
+	/** Jira REST with the same token (always Basic `email:token`, scoped or not) — only for what the MCP
+	 *  server cannot do. */
 	private async rest(method: string, p: string, body?: unknown, extra: Record<string, string> = {}): Promise<JiraResult<unknown>> {
 		try {
 			const headers: Record<string, string> = { authorization: basicAuth(this.creds), accept: "application/json", ...extra };
