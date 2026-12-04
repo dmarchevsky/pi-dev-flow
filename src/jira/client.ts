@@ -1,23 +1,22 @@
 /**
- * Jira operations over the official Atlassian Rovo MCP server (src/jira/mcp.ts), with the same API token
- * used against Jira's REST API only where the MCP server offers no tool for the job (a fallback per call,
- * never a second configuration).
+ * Jira operations over the official Atlassian Rovo MCP server (src/jira/mcp.ts) — dev-flow's only path to
+ * Jira. A scoped API token works there and nowhere else (Jira's REST API refuses it), so there is no REST
+ * fallback: one path, retried on transient failures, with errors that name the fix.
  *
- * Tool names and argument names are resolved against the server's live `tools/list`: v2 renamed most v1
- * tools (getTransitionsForJiraIssue → listJiraIssueTransitions, …) and the argument spellings are only
- * published as schemas, so each operation names its candidates and the first one offered wins.
+ * Tool names and argument names are resolved against the server's live `tools/list`: the argument spellings
+ * are only published as schemas, so each operation names its candidates and the first one offered wins.
  *
  * Every operation returns a JiraResult — it never throws into a gate.
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { basicAuth, type JiraAuth, type JiraCreds, mcpAuth } from "./creds.ts";
-import { type FetchLike, McpClient, type McpTool, resultText, resultValue } from "./mcp.ts";
+import { bearer, type JiraCreds } from "./creds.ts";
+import { type FetchLike, McpClient, type McpOptions, type McpTool, resultText, resultValue } from "./mcp.ts";
 import type { StatusInfo } from "./config.ts";
 
 export const MCP_URL = process.env.JIRA_MCP_URL ?? "https://mcp.atlassian.com/v2/mcp?tools=all";
 
-export type JiraResult<T> = { ok: true; value: T; via?: "mcp" | "rest" } | { ok: false; error: string };
+export type JiraResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
 export interface JiraUser {
 	accountId: string;
@@ -54,10 +53,26 @@ const TOOLS = {
 	upload: ["uploadAttachmentToJiraIssue"],
 	transitions: ["listJiraIssueTransitions", "getTransitionsForJiraIssue"],
 	transition: ["transitionJiraIssue"],
-	search: ["searchJiraIssuesUsingJql"],
 	create: ["createJiraIssue"],
 } as const;
 type Op = keyof typeof TOOLS;
+
+/** Ops that change nothing: a lost answer may be asked for again. The rest (comment, upload, transition,
+ *  create) are retried only when the server said it did not run them. */
+const READ_OPS: ReadonlySet<Op> = new Set<Op>(["me", "resources", "projects", "issueTypes", "statuses", "issue", "comments", "transitions"]);
+
+const COMMENTS_PAGE = 20; // the server's cap per page
+const COMMENTS_MAX = 100;
+
+const missingTool = (op: Op) =>
+	`the Atlassian MCP server offers this token no ${TOOLS[op].join("/")} tool — the token needs the ${READ_OPS.has(op) ? "read" : "write"}:jira:agent-interface scope`;
+
+/** Add the fix to the known MCP failures. */
+function explain(msg: string): string {
+	if (/isn't explicitly granted|not explicitly granted/i.test(msg))
+		return `${msg} — the token cannot reach this site: it must be a scoped API token (read:jira:agent-interface, write:jira:agent-interface) of an account on it; the operator re-runs /flow jira login`;
+	return msg;
+}
 
 // logical argument → candidate schema property names
 const ARGS: Record<string, string[]> = {
@@ -76,12 +91,10 @@ const ARGS: Record<string, string[]> = {
 	mode: ["mode"],
 	view: ["view"],
 	order: ["orderBy"],
-	// v1-style uploads take content; v2 takes a local filePath and hands back an Atlassian Media request (uploadTwoPhase)
-	file: ["fileContent", "base64Content"],
+	startAt: ["startAt"],
+	// v2 uploads take a local filePath and hand back an Atlassian Media request, then the media fileId
 	filePath: ["filePath"],
 	fileId: ["fileId"],
-	filename: ["filename", "fileName", "name"],
-	mime: ["mimeType", "contentType"],
 };
 
 const str = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : String(v));
@@ -133,99 +146,22 @@ export function adfText(node: unknown): string {
 	return /^(paragraph|heading|listItem|codeBlock|blockquote|bulletList|orderedList|rule)$/.test(str(n.type)) ? `${kids}\n` : kids;
 }
 
-/** Markdown-ish text → a minimal ADF document (paragraphs and code blocks) — for REST, which takes no markdown. */
-export function toAdf(text: string): unknown {
-	const content: unknown[] = [];
-	const parts = text.split(/```[^\n]*\n([\s\S]*?)```/);
-	parts.forEach((part, i) => {
-		if (i % 2 === 1) return void content.push({ type: "codeBlock", content: part ? [{ type: "text", text: part.replace(/\n$/, "") }] : [] });
-		for (const para of part.split(/\n{2,}/)) {
-			const lines = para.split("\n").filter((l, j, a) => l || j < a.length - 1);
-			if (!lines.join("").trim()) continue;
-			const inl: unknown[] = [];
-			lines.forEach((l, j) => {
-				if (j) inl.push({ type: "hardBreak" });
-				if (l) inl.push({ type: "text", text: l });
-			});
-			content.push({ type: "paragraph", content: inl });
-		}
-	});
-	return { type: "doc", version: 1, content };
-}
 
 const MIME: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".md": "text/markdown", ".txt": "text/plain", ".json": "application/json", ".pdf": "application/pdf" };
 export const mimeOf = (file: string) => MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream";
 
 export class JiraClient {
 	readonly creds: JiraCreds;
-	private readonly mcpUrl: string;
-	private mcpP: Promise<McpClient> | undefined;
-	/** the MCP auth scheme in use, once picked; `verified` when the site was seen through it */
-	private picked: { scheme: JiraAuth; verified: boolean } | undefined;
+	readonly mcp: McpClient;
 	private readonly fetchFn: FetchLike;
 	private cloudIdP: Promise<string> | undefined;
 	private cloudIdFixed: string | undefined;
-	/** the REST base a scoped token needs, once the site URL refused it */
-	private gateway: string | undefined;
 
-	constructor(creds: JiraCreds, opts: { cloudId?: string; fetch?: FetchLike; mcpUrl?: string } = {}) {
+	constructor(creds: JiraCreds, opts: { cloudId?: string; fetch?: FetchLike; mcpUrl?: string; mcp?: McpOptions } = {}) {
 		this.creds = creds;
 		this.fetchFn = opts.fetch ?? (globalThis.fetch as unknown as FetchLike);
 		this.cloudIdFixed = opts.cloudId;
-		this.mcpUrl = opts.mcpUrl ?? MCP_URL;
-	}
-
-	/** The MCP session, with the auth scheme picked on first use. */
-	private mcp(): Promise<McpClient> {
-		this.mcpP ??= this.pickAuth().catch((e) => {
-			this.mcpP = undefined;
-			throw e;
-		});
-		return this.mcpP;
-	}
-
-	/** Which Authorization the MCP server honours for this token. A scoped token works only as Bearer; sent as
-	 *  Basic the server still lists its tools but sees no site ("Cloud id … isn't explicitly granted"). So each
-	 *  scheme is tried until getAccessibleAtlassianResources returns a site; a stored scheme is used as is. */
-	private async pickAuth(): Promise<McpClient> {
-		const make = (s: JiraAuth) => new McpClient(this.mcpUrl, { authorization: mcpAuth(this.creds, s) }, this.fetchFn);
-		if (this.creds.auth) {
-			this.picked = { scheme: this.creds.auth, verified: false };
-			return make(this.creds.auth);
-		}
-		let fallback: { c: McpClient; scheme: JiraAuth } | undefined;
-		let err: unknown;
-		for (const scheme of ["bearer", "basic"] as const) {
-			const c = make(scheme);
-			try {
-				const tools = await c.listTools();
-				const t = tools.find((x) => (TOOLS.resources as readonly string[]).includes(x.name));
-				if (!t) {
-					// nothing to check with: the first scheme the server accepts
-					this.picked = { scheme, verified: false };
-					return c;
-				}
-				const r = await c.callTool(t.name, {});
-				if (!r.isError && arr(resultValue(r), "resources").length) {
-					this.picked = { scheme, verified: true };
-					return c;
-				}
-				fallback ??= { c, scheme };
-			} catch (e) {
-				err ??= e;
-			}
-		}
-		if (fallback) {
-			this.picked = { scheme: fallback.scheme, verified: false };
-			return fallback.c;
-		}
-		throw err;
-	}
-
-	/** The MCP auth scheme this client uses, after connecting; `verified` when it proved to reach a site. */
-	async authScheme(): Promise<{ scheme: JiraAuth; verified: boolean }> {
-		await this.mcp();
-		return this.picked!;
+		this.mcp = new McpClient(opts.mcpUrl ?? MCP_URL, { authorization: bearer(creds) }, this.fetchFn, opts.mcp);
 	}
 
 	get site() {
@@ -236,7 +172,7 @@ export class JiraClient {
 	}
 
 	private async tool(op: Op): Promise<McpTool | undefined> {
-		const tools = await (await this.mcp()).listTools();
+		const tools = await this.mcp.listTools();
 		for (const n of TOOLS[op]) {
 			const t = tools.find((x) => x.name === n);
 			if (t) return t;
@@ -260,76 +196,55 @@ export class JiraClient {
 	private async call(op: Op, logical: Record<string, unknown>): Promise<JiraResult<unknown>> {
 		try {
 			const t = await this.tool(op);
-			if (!t) return { ok: false, error: `the Atlassian MCP server offers no ${TOOLS[op].join("/")} tool` };
+			if (!t) return { ok: false, error: missingTool(op) };
 			const needsCloud = t.inputSchema?.properties && "cloudId" in t.inputSchema.properties;
 			const args = this.args(t, { ...(needsCloud ? { cloudId: await this.cloudId() } : {}), ...logical });
-			const r = await (await this.mcp()).callTool(t.name, args);
-			if (r.isError) return { ok: false, error: `${t.name}: ${resultText(r).slice(0, 400)}` };
-			return { ok: true, value: resultValue(r), via: "mcp" };
+			const r = await this.mcp.callTool(t.name, args, { idempotent: READ_OPS.has(op) });
+			if (r.isError) return { ok: false, error: explain(`${t.name}: ${resultText(r).slice(0, 400)}`) };
+			return { ok: true, value: resultValue(r) };
 		} catch (e) {
-			return { ok: false, error: (e as Error).message };
+			return { ok: false, error: explain((e as Error).message) };
 		}
 	}
 
-	/** The site's cloudId: configured, else looked up among the token's accessible resources, else the site
-	 *  host (the Atlassian tools accept a site URL where they take a cloudId). */
+	/** The site's cloudId: configured, else the token's accessible resource for this site. A site the token
+	 *  cannot reach is an error here, not a guess passed on to every call. */
 	cloudId(): Promise<string> {
 		if (this.cloudIdFixed) return Promise.resolve(this.cloudIdFixed);
 		this.cloudIdP ??= (async () => {
-			try {
-				const t = await this.tool("resources");
-				if (t) {
-					const r = await (await this.mcp()).callTool(t.name, {});
-					const hit = arr(resultValue(r), "resources").map(rec).find((x) => str(x.url).replace(/^https?:\/\//, "").replace(/\/$/, "") === this.creds.site);
-					if (hit?.cloudId ?? hit?.id) return str(hit.cloudId ?? hit.id);
-				}
-			} catch {
-				/* fall through */
-			}
-			try {
-				const res = await this.fetchFn(`https://${this.creds.site}/_edge/tenant_info`, { method: "GET", headers: {} });
-				if (res.ok) {
-					const id = str(rec(JSON.parse(await res.text())).cloudId);
-					if (id) return id;
-				}
-			} catch {
-				/* fall through */
-			}
-			return this.creds.site;
-		})();
+			const t = await this.tool("resources");
+			if (!t) throw new Error(missingTool("resources"));
+			const r = await this.mcp.callTool(t.name, {}, { idempotent: true });
+			if (r.isError) throw new Error(`${t.name}: ${resultText(r).slice(0, 300)}`);
+			const sites = arr(resultValue(r), "resources").map(rec);
+			const hit = sites.find((x) => str(x.url).replace(/^https?:\/\//, "").replace(/\/$/, "") === this.creds.site);
+			const id = str(hit?.cloudId ?? hit?.id);
+			if (!id)
+				throw new Error(
+					sites.length
+						? `the token reaches ${sites.map((x) => str(x.url).replace(/^https?:\/\//, "")).join(", ")}, not ${this.creds.site}`
+						: `the token reaches no Atlassian site — it must be a scoped API token (read:jira:agent-interface, write:jira:agent-interface) of an account on ${this.creds.site}`,
+				);
+			return id;
+		})().catch((e) => {
+			this.cloudIdP = undefined;
+			throw e;
+		});
 		return this.cloudIdP;
 	}
 
-	private async restBase(): Promise<string> {
-		return this.gateway ?? `https://${this.creds.site}/rest/api/3`;
-	}
-
-	/** Jira REST with the same token (always Basic `email:token`, scoped or not) — only for what the MCP
-	 *  server cannot do. */
-	private async rest(method: string, p: string, body?: unknown, extra: Record<string, string> = {}): Promise<JiraResult<unknown>> {
+	/** Everything sync needs, checked once: the token reaches the site, names its user, and the server offers
+	 *  every tool dev-flow calls (a missing write tool means a missing write scope). */
+	async check(): Promise<JiraResult<JiraUser>> {
 		try {
-			const headers: Record<string, string> = { authorization: basicAuth(this.creds), accept: "application/json", ...extra };
-			let payload: string | undefined;
-			if (body !== undefined && typeof body === "string") payload = body;
-			else if (body !== undefined) {
-				headers["content-type"] = "application/json";
-				payload = JSON.stringify(body);
-			}
-			let res = await this.fetchFn(`${await this.restBase()}${p}`, { method, headers, body: payload });
-			if ((res.status === 401 || res.status === 403 || res.status === 404) && !this.gateway) {
-				// a scoped API token answers only through api.atlassian.com/ex/jira/<cloudId>
-				const id = await this.cloudId();
-				if (/^[0-9a-f-]{36}$/.test(id)) {
-					this.gateway = `https://api.atlassian.com/ex/jira/${id}/rest/api/3`;
-					res = await this.fetchFn(`${this.gateway}${p}`, { method, headers, body: payload });
-				}
-			}
-			const text = await res.text();
-			if (!res.ok) return { ok: false, error: `Jira REST ${method} ${p}: HTTP ${res.status} ${text.slice(0, 300)}` };
-			return { ok: true, value: text ? JSON.parse(text) : undefined, via: "rest" };
+			await this.cloudId();
+			const tools = await this.mcp.listTools();
+			const missing = (Object.keys(TOOLS) as Op[]).filter((op) => !TOOLS[op].some((n) => tools.some((x) => x.name === n)));
+			if (missing.length) return { ok: false, error: missing.map(missingTool).join("; ") };
 		} catch (e) {
-			return { ok: false, error: (e as Error).message };
+			return { ok: false, error: explain((e as Error).message) };
 		}
+		return this.me();
 	}
 
 	async me(): Promise<JiraResult<JiraUser>> {
@@ -353,8 +268,7 @@ export class JiraClient {
 		return { ok: true, value: arr(r.value).map(rec).map((t) => ({ id: str(t.id), name: str(t.name), subtask: t.subtask === true || t.hierarchyLevel === -1 })).filter((t) => t.name) };
 	}
 
-	/** The statuses of each issue type's workflow in a project. MCP `listJiraStatuses` when it answers per issue
-	 *  type, else REST `/project/{key}/statuses` (the one call grouped by issue type). */
+	/** The statuses of each issue type's workflow in a project (`listJiraStatuses`, mode "project"). */
 	async statuses(project: string): Promise<JiraResult<Record<string, StatusInfo[]>>> {
 		const toInfo = (s: Record<string, unknown>): StatusInfo => ({ name: str(s.name), category: str(rec(s.statusCategory).key ?? s.statusCategory ?? s.category) || undefined });
 		const grouped = (v: unknown) => {
@@ -371,10 +285,9 @@ export class JiraClient {
 			return Object.fromEntries(list.map((t) => [str(t.name), (t.statuses as unknown[]).map(rec).map(toInfo)]));
 		};
 		const m = await this.call("statuses", { mode: "project", project });
-		if (m.ok && grouped(m.value)) return { ok: true, value: grouped(m.value)!, via: "mcp" };
-		const r = await this.rest("GET", `/project/${encodeURIComponent(project)}/statuses`);
-		if (r.ok && grouped(r.value)) return { ok: true, value: grouped(r.value)!, via: "rest" };
-		return { ok: false, error: !m.ok ? m.error : !r.ok ? r.error : "no per-issue-type statuses in the answer" };
+		if (!m.ok) return m;
+		const g = grouped(m.value);
+		return g ? { ok: true, value: g } : { ok: false, error: `listJiraStatuses: no per-issue-type statuses in ${JSON.stringify(m.value).slice(0, 200)}` };
 	}
 
 	async issue(key: string): Promise<JiraResult<JiraIssue>> {
@@ -398,17 +311,25 @@ export class JiraClient {
 		};
 	}
 
+	/** The newest comments, newest first: pages of 20 (the server's cap) up to COMMENTS_MAX. */
 	async comments(key: string): Promise<JiraResult<JiraComment[]>> {
 		const toC = (c: Record<string, unknown>): JiraComment => {
 			const a = rec(c.author);
 			return { id: str(c.id), authorId: str(a.accountId), authorName: str(a.displayName), body: adfText(c.body ?? c.renderedBody).trim(), created: str(c.created), updated: str(c.updated) || undefined };
 		};
-		// "full": the default compact view leaves out the author's accountId, which decides who answered (its page caps at 20)
-		const m = await this.call("comments", { issue: key, max: 20, order: "-created", view: "full" });
-		if (m.ok) return { ok: true, value: arr(m.value).map(rec).map(toC).filter((c) => c.id), via: "mcp" };
-		const r = await this.rest("GET", `/issue/${encodeURIComponent(key)}/comment?orderBy=-created&maxResults=100`);
-		if (r.ok) return { ok: true, value: arr(r.value).map(rec).map(toC).filter((c) => c.id), via: "rest" };
-		return m;
+		const out: JiraComment[] = [];
+		for (let startAt = 0; out.length < COMMENTS_MAX; ) {
+			// "full": the default compact view leaves out the author's accountId, which decides who answered
+			const m = await this.call("comments", { issue: key, max: COMMENTS_PAGE, order: "-created", view: "full", ...(startAt ? { startAt } : {}) });
+			if (!m.ok) return out.length ? { ok: true, value: out } : m;
+			const page = arr(m.value).map(rec);
+			out.push(...page.map(toC).filter((c) => c.id));
+			const v = rec(m.value);
+			const total = typeof v.total === "number" ? v.total : undefined;
+			startAt += page.length;
+			if (!page.length || v.isLast === true || (total !== undefined && startAt >= total) || (v.isLast === undefined && total === undefined && page.length < COMMENTS_PAGE)) break;
+		}
+		return { ok: true, value: out.slice(0, COMMENTS_MAX) };
 	}
 
 	/** Post a comment (markdown); returns its id. */
@@ -416,79 +337,43 @@ export class JiraClient {
 		const t = await this.tool("comment").catch(() => undefined);
 		const takesFormat = !!t && Object.keys(t.inputSchema?.properties ?? {}).some((p) => ARGS.format.includes(p));
 		const m = await this.call("comment", { issue: key, body: markdown, ...(takesFormat ? { format: "markdown" } : {}) });
-		if (m.ok) {
-			const v = rec(m.value);
-			return { ok: true, value: str(v.commentId ?? v.id ?? rec(v.comment).id), via: "mcp" };
-		}
-		const r = await this.rest("POST", `/issue/${encodeURIComponent(key)}/comment`, { body: toAdf(markdown) });
-		if (r.ok) return { ok: true, value: str(rec(r.value).id), via: "rest" };
-		return m;
+		if (!m.ok) return m;
+		const v = rec(m.value);
+		return { ok: true, value: str(v.commentId ?? v.id ?? rec(v.comment).id) };
 	}
 
-	/** v2's two-phase upload: phase 1 (filePath) mints a short-lived Atlassian Media upload — a curl command we
-	 *  read but never run; we send the bytes ourselves; phase 2 (fileId) attaches the file to the issue. */
-	private async uploadTwoPhase(key: string, file: string, data: Buffer): Promise<JiraResult<string>> {
-		const p1 = await this.call("upload", { issue: key, filePath: path.resolve(file) });
-		if (!p1.ok) return p1;
-		const v = rec(p1.value);
-		const req = parseUploadCommand(str(v.uploadCommand));
-		if (!req) return { ok: false, error: "the upload step returned no Atlassian Media request dev-flow can send" };
+	/** Attach a local file with v2's two-phase upload: phase 1 (filePath) mints a short-lived Atlassian Media
+	 *  upload — a curl command we read but never run; we send the bytes ourselves; phase 2 (fileId) attaches the
+	 *  file to the issue. */
+	async upload(key: string, file: string): Promise<JiraResult<string>> {
+		const name = path.basename(file);
+		const fail = (why: string): JiraResult<string> => ({ ok: false, error: `attach ${name}: ${why}` });
+		let data: Buffer;
 		try {
-			const res = await this.fetchFn(req.url, { method: "POST", headers: { ...req.headers, "content-type": mimeOf(file) }, body: data as unknown as string });
-			const text = await res.text();
-			if (!res.ok) return { ok: false, error: `Atlassian Media upload: HTTP ${res.status} ${text.slice(0, 200)}` };
+			data = readFileSync(file);
+		} catch (e) {
+			return fail((e as Error).message);
+		}
+		const p1 = await this.call("upload", { issue: key, filePath: path.resolve(file) });
+		if (!p1.ok) return fail(p1.error);
+		const req = parseUploadCommand(str(rec(p1.value).uploadCommand));
+		if (!req) return fail("the upload step returned no Atlassian Media request dev-flow can send");
+		try {
+			let res: Awaited<ReturnType<FetchLike>> | undefined;
+			for (let attempt = 0; attempt < 3; attempt++) {
+				// the upload only stores bytes under a fresh id: sending it again cannot attach twice
+				res = await this.fetchFn(req.url, { method: "POST", headers: { ...req.headers, "content-type": mimeOf(file) }, body: data as unknown as string });
+				if (res.ok || !(res.status === 429 || res.status >= 500)) break;
+			}
+			const text = await res!.text();
+			if (!res!.ok) return fail(`Atlassian Media upload: HTTP ${res!.status} ${text.slice(0, 200)}`);
 			const j = rec(JSON.parse(text)); // rec() already unwraps { data: … }
 			const fileId = str(j.id ?? rec(j.data).id);
-			if (!fileId) return { ok: false, error: `Atlassian Media upload: no file id in ${text.slice(0, 200)}` };
+			if (!fileId) return fail(`Atlassian Media upload: no file id in ${text.slice(0, 200)}`);
 			const p2 = await this.call("upload", { issue: key, fileId });
-			return p2.ok ? { ok: true, value: path.basename(file), via: "mcp" } : p2;
+			return p2.ok ? { ok: true, value: name } : fail(p2.error);
 		} catch (e) {
-			return { ok: false, error: `Atlassian Media upload: ${(e as Error).message}` };
-		}
-	}
-
-	/** Attach a local file: MCP (content, or the two-phase media upload), else REST multipart. */
-	async upload(key: string, file: string): Promise<JiraResult<string>> {
-		const data = readFileSync(file);
-		const name = path.basename(file);
-		const t = await this.tool("upload").catch(() => undefined);
-		const props = Object.keys(t?.inputSchema?.properties ?? {});
-		let mcpError: string | undefined;
-		if (t && props.includes("filePath") && props.includes("fileId")) {
-			const r = await this.uploadTwoPhase(key, file, data);
-			if (r.ok) return r;
-			mcpError = r.error;
-		}
-		if (t && props.some((p) => ARGS.file.includes(p))) {
-			const m = await this.call("upload", { issue: key, file: data.toString("base64"), filename: name, mime: mimeOf(file) });
-			if (m.ok) return { ok: true, value: name, via: "mcp" };
-		}
-		const boundary = `----devflow${Date.now().toString(16)}`;
-		const head = `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${name.replace(/"/g, "")}"\r\nContent-Type: ${mimeOf(file)}\r\n\r\n`;
-		const body = Buffer.concat([Buffer.from(head), data, Buffer.from(`\r\n--${boundary}--\r\n`)]);
-		try {
-			const send = async (base: string) =>
-				this.fetchFn(`${base}/issue/${encodeURIComponent(key)}/attachments`, {
-					method: "POST",
-					headers: { authorization: basicAuth(this.creds), "x-atlassian-token": "no-check", "content-type": `multipart/form-data; boundary=${boundary}`, accept: "application/json" },
-					// SAFETY: fetch accepts a Buffer body; FetchLike types it as string for the JSON paths
-					body: body as unknown as string,
-				});
-			let res = await send(await this.restBase());
-			if ((res.status === 401 || res.status === 403 || res.status === 404) && !this.gateway) {
-				const id = await this.cloudId();
-				if (/^[0-9a-f-]{36}$/.test(id)) {
-					this.gateway = `https://api.atlassian.com/ex/jira/${id}/rest/api/3`;
-					res = await send(this.gateway);
-				}
-			}
-			if (!res.ok) {
-				const why = res.status === 401 || res.status === 403 || res.status === 404 ? "Jira's REST API did not accept the token either" : (await res.text()).slice(0, 200);
-				return { ok: false, error: `attach ${name}: ${mcpError ? `${mcpError}; REST fallback: ` : ""}HTTP ${res.status} — ${why}` };
-			}
-			return { ok: true, value: name, via: "rest" };
-		} catch (e) {
-			return { ok: false, error: `attach ${name}: ${(e as Error).message}` };
+			return fail(`Atlassian Media upload: ${(e as Error).message}`);
 		}
 	}
 
@@ -501,11 +386,9 @@ export class JiraClient {
 		const typeVal = types?.ok ? (types.value.find((x) => x.name.toLowerCase() === type.toLowerCase())?.id ?? type) : type;
 		const takesFormat = props.some((p) => ARGS.format.includes(p));
 		const m = await this.call("create", { project, issueType: typeVal, summary, description: description || undefined, ...(takesFormat && description ? { format: "markdown" } : {}) });
-		const keyOf = (v: unknown) => str(rec(v).key ?? rec(rec(v).issue).key);
-		if (m.ok && keyOf(m.value)) return { ok: true, value: keyOf(m.value), via: "mcp" };
-		const r = await this.rest("POST", "/issue", { fields: { project: { key: project }, issuetype: { name: type }, summary, ...(description ? { description: toAdf(description) } : {}) } });
-		if (r.ok && keyOf(r.value)) return { ok: true, value: keyOf(r.value), via: "rest" };
-		return m.ok ? { ok: false, error: `created, but no key in the answer: ${JSON.stringify(m.value).slice(0, 200)}` } : m;
+		if (!m.ok) return m;
+		const k = str(rec(m.value).key ?? rec(rec(m.value).issue).key);
+		return k ? { ok: true, value: k } : { ok: false, error: `created, but no key in the answer: ${JSON.stringify(m.value).slice(0, 200)}` };
 	}
 
 	async transitions(key: string): Promise<JiraResult<{ id: string; name: string; to: string }[]>> {

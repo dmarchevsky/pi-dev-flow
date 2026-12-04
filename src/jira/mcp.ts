@@ -32,10 +32,31 @@ export interface McpCallResult {
 
 export class McpError extends Error {
 	readonly status?: number;
-	constructor(message: string, status?: number) {
+	/** a failure worth retrying: "network" / "timeout" (no answer), or "http" with a 429/5xx status */
+	readonly kind: "http" | "network" | "timeout" | "protocol";
+	readonly retryAfterMs?: number;
+	constructor(message: string, status?: number, kind: McpError["kind"] = status ? "http" : "protocol", retryAfterMs?: number) {
 		super(message);
 		this.status = status;
+		this.kind = kind;
+		this.retryAfterMs = retryAfterMs;
 	}
+}
+
+/** Whether a failed request may be sent again. A read may always be retried on a transient failure. A write
+ *  (a comment, an issue, a transition) only when the server said it did not run it — 429 or 503 — so a lost
+ *  answer never posts the same comment twice. */
+export function retryable(e: unknown, idempotent: boolean): boolean {
+	if (!(e instanceof McpError)) return false;
+	if (e.kind === "http") return e.status === 429 || e.status === 503 || (idempotent && (e.status === 502 || e.status === 504));
+	return idempotent && (e.kind === "network" || e.kind === "timeout");
+}
+
+export interface McpOptions {
+	timeoutMs?: number;
+	/** waits before each retry; its length is the number of retries */
+	retryDelaysMs?: number[];
+	sleep?: (ms: number) => Promise<void>;
 }
 
 const PROTOCOL = "2025-06-18";
@@ -69,15 +90,32 @@ export class McpClient {
 	private readonly headers: Record<string, string>;
 	private readonly fetchFn: FetchLike;
 	private readonly timeoutMs: number;
+	private readonly retryDelaysMs: number[];
+	private readonly sleep: (ms: number) => Promise<void>;
 
-	constructor(url: string, headers: Record<string, string>, fetchFn: FetchLike = globalThis.fetch as unknown as FetchLike, timeoutMs = 30_000) {
+	constructor(url: string, headers: Record<string, string>, fetchFn: FetchLike = globalThis.fetch as unknown as FetchLike, opts: McpOptions = {}) {
 		this.url = url;
 		this.headers = headers;
 		this.fetchFn = fetchFn;
-		this.timeoutMs = timeoutMs;
+		this.timeoutMs = opts.timeoutMs ?? 30_000;
+		this.retryDelaysMs = opts.retryDelaysMs ?? [1000, 2000, 4000];
+		this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
 	}
 
-	private async post(body: unknown, id?: number): Promise<unknown> {
+	/** One POST, retried with backoff on a transient failure (see `retryable`). */
+	private async post(body: unknown, id: number | undefined, idempotent: boolean): Promise<unknown> {
+		for (let attempt = 0; ; attempt++) {
+			try {
+				return await this.postOnce(body, id);
+			} catch (e) {
+				if (attempt >= this.retryDelaysMs.length || !retryable(e, idempotent)) throw e;
+				const wait = (e as McpError).retryAfterMs ?? this.retryDelaysMs[attempt];
+				await this.sleep(Math.min(wait, 30_000));
+			}
+		}
+	}
+
+	private async postOnce(body: unknown, id?: number): Promise<unknown> {
 		const headers: Record<string, string> = {
 			...this.headers,
 			"content-type": "application/json",
@@ -91,7 +129,7 @@ export class McpClient {
 		try {
 			res = await this.fetchFn(this.url, { method: "POST", headers, body: JSON.stringify(body), signal: ctl.signal });
 		} catch (e) {
-			throw new McpError(ctl.signal.aborted ? `timed out after ${this.timeoutMs / 1000}s` : `request failed: ${(e as Error).message}`);
+			throw ctl.signal.aborted ? new McpError(`timed out after ${this.timeoutMs / 1000}s`, undefined, "timeout") : new McpError(`request failed: ${(e as Error).message}`, undefined, "network");
 		} finally {
 			clearTimeout(timer);
 		}
@@ -99,8 +137,14 @@ export class McpClient {
 		if (sid) this.sessionId = sid;
 		const text = await res.text();
 		if (!res.ok) {
-			const hint = res.status === 401 || res.status === 403 ? " — check the email and API token, and that an org admin enabled API-token auth for the Atlassian MCP server" : "";
-			throw new McpError(`HTTP ${res.status}${hint}${text ? `: ${text.slice(0, 300)}` : ""}`, res.status);
+			const hint =
+				res.status === 401
+					? " — the Atlassian MCP server refused the token (revoked, expired, or not a scoped API token); the operator re-runs /flow jira login"
+					: res.status === 403
+						? " — the token may not use the Atlassian MCP server (an org admin enables API-token auth in Atlassian Administration → Rovo MCP server)"
+						: "";
+			const ra = Number(res.headers.get("retry-after"));
+			throw new McpError(`HTTP ${res.status}${hint}${text ? `: ${text.slice(0, 300)}` : ""}`, res.status, "http", Number.isFinite(ra) && ra > 0 ? ra * 1000 : undefined);
 		}
 		if (id === undefined) return undefined; // a notification: 202, no body
 		const type = res.headers.get("content-type") ?? "";
@@ -112,16 +156,16 @@ export class McpClient {
 		return msg.result;
 	}
 
-	private async request(method: string, params?: unknown): Promise<unknown> {
+	private async request(method: string, params: unknown, idempotent: boolean): Promise<unknown> {
 		const id = this.nextId++;
-		return this.post({ jsonrpc: "2.0", id, method, ...(params === undefined ? {} : { params }) }, id);
+		return this.post({ jsonrpc: "2.0", id, method, ...(params === undefined ? {} : { params }) }, id, idempotent);
 	}
 
 	/** Handshake once; a failed handshake is retried by the next call. */
 	init(): Promise<void> {
 		this.ready ??= (async () => {
-			await this.request("initialize", { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: "pi-dev-flow", version: "1" } });
-			await this.post({ jsonrpc: "2.0", method: "notifications/initialized" });
+			await this.request("initialize", { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: "pi-dev-flow", version: "1" } }, true);
+			await this.post({ jsonrpc: "2.0", method: "notifications/initialized" }, undefined, true);
 		})().catch((e) => {
 			this.ready = undefined;
 			this.sessionId = undefined;
@@ -136,7 +180,7 @@ export class McpClient {
 		const out: McpTool[] = [];
 		let cursor: string | undefined;
 		do {
-			const r = (await this.request("tools/list", cursor ? { cursor } : {})) as { tools?: McpTool[]; nextCursor?: string };
+			const r = (await this.request("tools/list", cursor ? { cursor } : {}, true)) as { tools?: McpTool[]; nextCursor?: string };
 			out.push(...(r.tools ?? []));
 			cursor = r.nextCursor;
 		} while (cursor);
@@ -144,17 +188,20 @@ export class McpClient {
 		return out;
 	}
 
-	async callTool(name: string, args: Record<string, unknown>): Promise<McpCallResult> {
+	/** Call a tool. `idempotent` (a read) lets a lost answer be retried; a write is retried only when the
+	 *  server said it did not run it. */
+	async callTool(name: string, args: Record<string, unknown>, opts: { idempotent?: boolean } = {}): Promise<McpCallResult> {
+		const idem = opts.idempotent ?? false;
 		await this.init();
 		try {
-			return (await this.request("tools/call", { name, arguments: args })) as McpCallResult;
+			return (await this.request("tools/call", { name, arguments: args }, idem)) as McpCallResult;
 		} catch (e) {
-			// an expired server session: start over once
+			// an expired server session: start over once (the call never reached a live session, so it did not run)
 			if (e instanceof McpError && e.status === 404 && this.sessionId) {
 				this.ready = undefined;
 				this.sessionId = undefined;
 				await this.init();
-				return (await this.request("tools/call", { name, arguments: args })) as McpCallResult;
+				return (await this.request("tools/call", { name, arguments: args }, idem)) as McpCallResult;
 			}
 			throw e;
 		}

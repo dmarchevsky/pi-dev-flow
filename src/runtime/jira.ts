@@ -30,7 +30,7 @@ export function jiraClient(cfg: Pick<JiraConfig, "site" | "cloudId">): { client:
 }
 
 function clientFor(creds: JiraCreds, cloudId?: string): JiraClient {
-	const id = `${creds.site}\0${creds.email}\0${createHash("sha1").update(creds.token).digest("hex")}\0${cloudId ?? ""}\0${jiraSeams.fetch ? "seam" : ""}`;
+	const id = `${creds.site}\0${createHash("sha1").update(creds.token).digest("hex")}\0${cloudId ?? ""}\0${jiraSeams.fetch ? "seam" : ""}`;
 	let c = clients.get(id);
 	if (!c) {
 		c = new JiraClient(creds, { cloudId, fetch: jiraSeams.fetch });
@@ -43,7 +43,7 @@ function clientFor(creds: JiraCreds, cloudId?: string): JiraClient {
 export const resetJiraClients = () => clients.clear();
 
 const noCreds = (site?: string) =>
-	`no Jira credentials${site ? ` for ${site}` : ""} — the operator runs /flow jira login${site ? ` ${site}` : ""} (an Atlassian Cloud API token; stored in ~/.pi/agent/dev-flow/jira.json, mode 0600), or sets JIRA_SITE, JIRA_EMAIL and JIRA_API_TOKEN. The token never goes through the chat.`;
+	`no Jira credentials${site ? ` for ${site}` : ""} — the operator runs /flow jira login${site ? ` ${site}` : ""} (a scoped Atlassian Cloud API token; stored in ~/.pi/agent/dev-flow/jira.json, mode 0600), or sets JIRA_SITE and JIRA_API_TOKEN. The token never goes through the chat.`;
 
 const sha1 = (b: string | Buffer) => createHash("sha1").update(b).digest("hex");
 
@@ -58,8 +58,8 @@ export async function gateJiraInit(root: string, cfg: Config, rest: string[], fl
 	const creds = loadCreds(siteArg ?? cfg.jira?.site, jiraSeams.env ?? process.env, jiraSeams.credsFile ?? credsPath());
 	if (!creds) return { text: needsOperator(noCreds(siteArg ?? cfg.jira?.site), "Jira login?", "ask the operator to run /flow jira login (never ask them to paste the token into the chat); once they say it is done, re-run flow jira init"), isError: true };
 	const client = clientFor(creds, cfg.jira?.site === creds.site ? cfg.jira.cloudId : undefined);
-	const me = await client.me();
-	if (!me.ok) return { text: `Jira authentication failed on ${creds.site} (${creds.source === "env" ? "JIRA_EMAIL/JIRA_API_TOKEN" : "stored login"}): ${me.error}\nThe Atlassian MCP server needs a scoped API token (read:jira:agent-interface, write:jira:agent-interface; sent as Bearer), and an org admin must have enabled API-token authentication for it (Atlassian Administration → Rovo MCP server). Check the token (/flow jira login re-enters it).`, isError: true };
+	const me = await client.check();
+	if (!me.ok) return { text: `Jira check failed on ${creds.site} (${creds.source === "env" ? "JIRA_API_TOKEN" : "stored login"}): ${me.error}`, isError: true };
 	const head = `Jira: authenticated as ${me.value.displayName} on ${creds.site} (Atlassian MCP server)`;
 
 	const project = flagValue(rest, "project") ?? cfg.jira?.project;

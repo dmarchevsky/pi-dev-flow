@@ -2,12 +2,12 @@
 
 Optional. It is off until you run `flow jira init` in a project. Once on, a flow can start from a Jira issue. Every question dev-flow asks you is also posted on the issue, with the plan and screenshots attached. You can answer there, with a comment or by moving the issue, and the flow carries on.
 
-It talks to Atlassian's official **Rovo MCP server** (`https://mcp.atlassian.com/v2/mcp`). It uses that server's tools for everything, except two calls the server has no tool for, which go to Jira's REST API with the same token (see [Limits](#limits)). Jira Cloud only.
+It talks to Atlassian's official **Rovo MCP server** (`https://mcp.atlassian.com/v2/mcp`). That server is its only path to Jira: every read and write goes through its tools, and nothing goes to Jira's REST API. Jira Cloud only.
 
 ## Setup
 
-1. **Create a scoped API token for the Atlassian MCP app** at id.atlassian.com → Security → API tokens → *Create API token with scopes*. Give it `read:jira:agent-interface` and `write:jira:agent-interface`; `search:jira:agent-interface` is optional. An org admin must have turned on API-token authentication for the Rovo MCP server (Atlassian Administration → Rovo MCP server). A plain token (*Create API token*) does not work: with one, the MCP server offers only its search tool. dev-flow sends a scoped token as `Authorization: Bearer <token>`. A scoped token sent as Basic `email:token` gets through the handshake, but every call fails with *Cloud id … isn't explicitly granted*.
-2. **Run `/flow jira login [site]`** and type the site, your email and the token into its dialogs. dev-flow checks them against the MCP server, then saves them to `~/.pi/agent/dev-flow/jira.json` (mode 0600). The token never passes through the chat or the agent, and is never written to `project.md`. Login also records which auth scheme worked (`auth = bearer` or `basic`), so later sessions skip the check. You can use environment variables instead: `JIRA_SITE`, `JIRA_EMAIL` and `JIRA_API_TOKEN` override the file, and `JIRA_AUTH=bearer|basic` pins the scheme.
+1. **Create a scoped API token for the Atlassian MCP app** at id.atlassian.com → Security → API tokens → *Create API token with scopes*. Give it `read:jira:agent-interface` and `write:jira:agent-interface`; `search:jira:agent-interface` is optional. An org admin must have turned on API-token authentication for the Rovo MCP server (Atlassian Administration → Rovo MCP server). A plain token (*Create API token*) does not work: with one, the MCP server offers only its search tool. dev-flow sends the token as `Authorization: Bearer <token>`. No email is needed.
+2. **Run `/flow jira login [site]`** and type the site and the token into its dialogs. dev-flow checks the token against the MCP server before it saves anything. The token must reach the site and name your account, and the server must offer every tool dev-flow uses. If one is missing, the check names the scope the token lacks. The token is saved to `~/.pi/agent/dev-flow/jira.json` (mode 0600). It never passes through the chat or the agent, and is never written to `project.md`. You can use environment variables instead: `JIRA_SITE` and `JIRA_API_TOKEN` override the file.
 3. **Ask the agent to set up Jira sync.** It runs `flow jira init`, which asks you one question at a time:
    - **Jira project?** Which project this repo syncs with.
    - **Issue types?** The types a flow may start from, such as Story or Bug.
@@ -65,5 +65,6 @@ In a synced project, dev-flow also registers the Atlassian MCP server for the ag
 
 - Jira Cloud only. The Rovo MCP server does not serve Jira Data Center.
 - Attachments use the MCP server's two-step upload. Step one returns a short-lived Atlassian Media upload as a `curl` command. dev-flow never runs it. It reads the URL and token from the command, accepting only an https request to `api.media.atlassian.com`, sends the file itself, then attaches the file with step two.
-- If an MCP call can't do the job, dev-flow retries it through Jira's REST API with the same token. A token scoped to the MCP app is refused there, so those retries only help with a token that also has Jira REST scopes.
+- MCP only. A scoped token works on the MCP server and nowhere else, so there is no REST fallback. Transient failures are retried with backoff: 429s, 5xx answers, timeouts and dropped connections. A write, such as a comment, a new issue, a transition or an attachment, is retried only when the server answered 429 or 503, meaning it did not run the request. A write is never sent twice because its answer was lost.
+- Reply checks read the newest 100 comments on the issue, 20 per request.
 - dev-flow polls Jira; it does not use webhooks, which would need a public URL for Jira to call.
