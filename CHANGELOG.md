@@ -4,6 +4,10 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.101.3] - 2026-12-04
+
+**Moving a Jira issue on approves even when the agent asked in its own words.**
+
 ### Fixed
 - **Moving a Jira issue on approves even when the agent asked in its own words.** A status move answered a checkpoint only when the agent had formally asked it, for example Approve? from `flow approve`. When the agent asked its plan questions in plain chat and you moved the issue to the implement status, the move was shown as information only and nothing happened. Now, when no question is formally pending, a move into the next stage's status answers the checkpoint the flow's current stage ends on: Approve? at plan, Verified? at implement, Release? at pre-release, Finish? at release. The agent then runs the gate and asks in chat only for what it still needs, such as the release call.
 
