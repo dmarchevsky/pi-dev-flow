@@ -311,6 +311,18 @@ export class JiraClient {
 		};
 	}
 
+	/** The issue's `updated` time and status — one small read, the watch's probe. A comment, an edit or a move
+	 *  all bump `updated`. An empty `updated` (the server left it out) means "unknown": treat it as changed. */
+	async stamp(key: string): Promise<JiraResult<{ updated: string; status: string }>> {
+		const t = await this.tool("issue").catch(() => undefined);
+		const asString = (t?.inputSchema?.properties as Record<string, { type?: string }> | undefined)?.fields?.type === "string";
+		const r = await this.call("issue", { issue: key, fields: asString ? "updated,status" : ["updated", "status"] });
+		if (!r.ok) return r;
+		const v = rec(r.value);
+		const f = rec(v.fields ?? v);
+		return { ok: true, value: { updated: str(f.updated), status: str(rec(f.status).name ?? f.status) } };
+	}
+
 	/** The newest comments, newest first: pages of 20 (the server's cap) up to COMMENTS_MAX. */
 	async comments(key: string): Promise<JiraResult<JiraComment[]>> {
 		const toC = (c: Record<string, unknown>): JiraComment => {

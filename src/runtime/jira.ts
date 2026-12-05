@@ -119,6 +119,7 @@ export async function gateJiraInit(root: string, cfg: Config, rest: string[], fl
 		mirror: (mirrorArg as "asks" | "all" | null) ?? cfg.jira?.mirror ?? "asks",
 		watch: cfg.jira?.watch ?? [...DEFAULT_WATCH],
 		watchCap: cfg.jira?.watchCap ?? DEFAULT_WATCH_CAP,
+		...(cfg.jira?.probe !== undefined ? { probe: cfg.jira.probe } : {}),
 	};
 	const block = ["```flow-jira", ...renderJiraBlock(next), "```"].join("\n");
 	const table = canon.map((t) => `  ${t}: ${JIRA_STAGES.map((g) => `${g} ← ${status[t][g]?.join(" | ") || "—"}`).join("; ")}`).join("\n");
@@ -470,8 +471,30 @@ export async function mirrorClosingMessage(root: string, cfg: Config, slug: stri
 
 // ---------------------------------------------------------------- inbound: one reply check
 
-/** Read the linked issue's new comments and its status; advance the link; return what to relay. */
-export async function checkReplies(root: string, cfg: Config, slug: string): Promise<{ relays: Relay[]; error?: string }> {
+/** The watch's probe: one small read of the issue. `changed` when its `updated` time (or status) moved since the
+ *  last full check the probe triggered, or when either is unknown; `stamp` is what to record once the full
+ *  check has read past it (recordStamp). */
+export async function probeIssue(root: string, cfg: Config, slug: string): Promise<{ changed: boolean; stamp: string } | { error: string }> {
+	const st = readState(root, slug);
+	if (!cfg.jira || !st?.jira) return { changed: false, stamp: "" };
+	const c = jiraClient(cfg.jira);
+	if ("error" in c) return { error: c.error };
+	const r = await c.client.stamp(st.jira.key);
+	if (!r.ok) return { error: r.error };
+	const { updated, status } = r.value;
+	const moved = !!status && !!st.jira.lastStatus && status.toLowerCase() !== st.jira.lastStatus.toLowerCase();
+	return { changed: !updated || !st.jira.updatedSeen || updated !== st.jira.updatedSeen || moved, stamp: updated };
+}
+
+/** The full check the probe ran has read everything up to `stamp`. */
+export function recordStamp(root: string, slug: string, stamp: string): void {
+	const st = readState(root, slug);
+	if (st?.jira && stamp) writeState(root, { ...st, jira: { ...st.jira, updatedSeen: stamp } });
+}
+
+/** Read the linked issue's new comments and its status; advance the link; return what to relay. A check the
+ *  probe triggered (`scheduled: false`) does not advance the watch schedule. */
+export async function checkReplies(root: string, cfg: Config, slug: string, opts: { scheduled?: boolean } = {}): Promise<{ relays: Relay[]; error?: string }> {
 	const st = readState(root, slug);
 	if (!cfg.jira || !st?.jira) return { relays: [] };
 	const c = jiraClient(cfg.jira);
@@ -488,7 +511,7 @@ export async function checkReplies(root: string, cfg: Config, slug: string): Pro
 	const fresh = readState(root, slug) ?? st;
 	const next: JiraLink = { ...(fresh.jira ?? link), accountId: link.accountId, seenUntil: r.seenUntil ?? link.seenUntil, seenCommentId: r.seenCommentId ?? link.seenCommentId, lastStatus: r.lastStatus };
 	if (r.relays.some((x) => x.kind === "answer")) delete next.watch;
-	else if (next.watch) next.watch = { ...next.watch, checks: next.watch.checks + 1 };
+	else if (next.watch && opts.scheduled !== false) next.watch = { ...next.watch, checks: next.watch.checks + 1 };
 	writeState(root, { ...fresh, jira: next });
 	return { relays: r.relays };
 }
