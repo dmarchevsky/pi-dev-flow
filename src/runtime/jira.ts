@@ -4,7 +4,8 @@
  *  Nothing here runs for a project without a flow-jira block, and nothing here fails a gate: a Jira error is a
  *  note in the gate's output. The watch timers and the pi-web liveness lease live in extensions/dev-flow.ts. */
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync, copyFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, copyFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { type Config, type FlowState, type JiraConfig, type JiraLink, type JiraStage, needsOperator, sq, parseRowIds, roadmapBriefFor, roadmapItemAt, roadmapItemTitle, roadmapJiraKey, roadmapStampJira } from "../core.ts";
 import { parseProjectMd } from "../projectmd.ts";
@@ -16,6 +17,7 @@ import { type Relay, answeringStatus, classifyActivity, formatComment, issueBrie
 import { AGENT_MARK } from "../present.ts";
 import { dfDir, featDir, flagValue, now, readRoadmap, readState, roadmapFile, sh, tail, unfinishedStates, worktreeAbs, writeState } from "./base.ts";
 import type { RunResult } from "./checks.ts";
+import { renderPlanPdf } from "./planpdf.ts";
 
 /** Test seams: a fake Atlassian server (fetch), the credentials file, the clock. */
 export const jiraSeams: { fetch?: FetchLike; credsFile?: string; env?: NodeJS.ProcessEnv } = {};
@@ -180,11 +182,13 @@ export async function linkFlow(root: string, cfg: Config, slug: string, key: str
 	const { client, issue } = r;
 	const link: JiraLink = { key: issue.key, type: cfg.jira.issueTypes.find((t) => t.toLowerCase() === issue.type.toLowerCase())!, site: cfg.jira.site, accountId: r.accountId, posted: [], seenUntil: now(), lastStatus: issue.status };
 	const lines = [`linked to Jira ${issue.key} — ${issue.summary} (${issue.type}, ${issue.status}) ${issue.url}`];
+	let seeded = false;
 	if (opts.seedPlan && state.stage === "plan") {
 		const planMd = path.join(featDir(root, slug), "plan", "plan.md");
 		const brief = issueBrief(issue);
 		if (!existsSync(planMd)) {
 			writeFileSync(planMd, brief);
+			seeded = true;
 			lines.push("the issue's summary and description seeded plan/plan.md — a draft: plan it out and approve as usual");
 		} else if (!readFileSync(planMd, "utf8").includes(issue.url)) {
 			writeFileSync(planMd, `${readFileSync(planMd, "utf8").trimEnd()}\n\n${brief.replace(/^# .*\n/, "## Jira issue\n")}`);
@@ -202,6 +206,7 @@ export async function linkFlow(root: string, cfg: Config, slug: string, key: str
 		const ids = existing.value.map((c) => c.id).filter((id) => /^\d+$/.test(id));
 		if (ids.length) link.seenCommentId = ids.reduce((a, b) => (Number(b) > Number(a) ? b : a));
 	}
+	if (seeded) link.seeded = planDigest(path.join(featDir(root, slug), "plan")) ?? undefined;
 	writeState(root, { ...state, jira: link });
 	const moved = await moveToStage(root, cfg, slug, state.stage);
 	if (moved) lines.push(moved);
@@ -267,10 +272,83 @@ export async function syncStageMoves(root: string, cfg: Config, before: Map<stri
 	return out;
 }
 
+/** The images plan.md embeds that live under the plan folder — the mockups its PDF prints. */
+function embeddedImages(planDir: string, md: string): string[] {
+	const out = new Set<string>();
+	for (const m of md.matchAll(/!\[[^\]]*\]\(\s*<?([^\s)>]+)>?/g)) {
+		if (/^[a-z][\w+.-]*:/i.test(m[1])) continue; // a URL, not a file
+		let ref = m[1];
+		try {
+			ref = decodeURI(ref);
+		} catch {
+			/* a stray % — take it literally */
+		}
+		const f = path.resolve(planDir, ref);
+		if (f.startsWith(planDir + path.sep) && existsSync(f) && statSync(f).isFile()) out.add(f);
+	}
+	return [...out].sort();
+}
+
+/** A plan iteration's identity: plan.md and every image it embeds — a re-rendered mockup is a new iteration. */
+function planDigest(planDir: string): string | null {
+	const planMd = path.join(planDir, "plan.md");
+	if (!existsSync(planMd)) return null;
+	const md = readFileSync(planMd, "utf8");
+	const h = createHash("sha1").update(md);
+	for (const f of embeddedImages(planDir, md)) h.update(`\0${path.relative(planDir, f)}\0`).update(readFileSync(f));
+	return h.digest("hex");
+}
+
+/** The plan as it stands, for a comment: a PDF of plan.md with its mockups printed in, one per iteration and
+ *  named for it (`DEV-7-plan-v2.pdf`), so every round of the plan discussion on the issue has its own. An
+ *  unchanged plan is not attached again: `unchanged` names the PDF that carries it. No chromium (or a failed
+ *  print): plan.md and its mockups are attached as files instead, and `pdfError` says why. */
+async function attachPlan(client: JiraClient, root: string, st: FlowState, link: JiraLink, hashes: Set<string>): Promise<{ attached: string[]; failed: string[]; plans: { hash: string; name: string }[]; name?: string; unchanged?: boolean; pdfError?: string } | null> {
+	const planDir = path.join(featDir(root, st.slug), "plan");
+	const digest = planDigest(planDir);
+	if (!digest) return null;
+	const plans = [...(link.plans ?? [])];
+	const prior = plans.find((p) => p.hash === digest);
+	if (prior) return { attached: [], failed: [], plans, name: prior.name, unchanged: true };
+	const n = plans.length + 1;
+	const name = `${link.key}-plan-v${n}.pdf`;
+	const title = readFileSync(path.join(planDir, "plan.md"), "utf8").match(/^# (.+)$/m)?.[1]?.trim() ?? st.slug;
+	const tmp = mkdtempSync(path.join(os.tmpdir(), "dev-flow-plan-"));
+	try {
+		const out = path.join(tmp, name);
+		const pdf = await renderPlanPdf(planDir, out, { title: `${link.key} plan v${n} — ${title}`, meta: `${link.key} · dev-flow ${st.slug} · plan v${n} · ${now().slice(0, 16).replace("T", " ")} UTC` });
+		if (pdf.ok) {
+			const r = await client.upload(link.key, out);
+			if (!r.ok) return { attached: [], failed: [`${name} (${r.error})`], plans };
+			plans.push({ hash: digest, name });
+			return { attached: [name], failed: [], plans, name };
+		}
+		// no PDF: the files themselves, each once
+		const attached: string[] = [];
+		const failed: string[] = [];
+		const mock = path.join(planDir, "mockups");
+		const files = [path.join(planDir, "plan.md"), ...(existsSync(mock) ? readdirSync(mock).filter((f) => /\.(png|jpe?g|gif|webp)$/i.test(f)).map((f) => path.join(mock, f)) : [])];
+		for (const f of files) {
+			const h = sha1(readFileSync(f));
+			if (hashes.has(h)) continue;
+			const r = await client.upload(link.key, f);
+			if (r.ok) {
+				attached.push(path.basename(f));
+				hashes.add(h);
+			} else failed.push(`${path.basename(f)} (${r.error})`);
+		}
+		return { attached, failed, plans, pdfError: pdf.error };
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+}
+
+const planNote = (pa: { pdfError?: string } | null) => (pa?.pdfError ? `; no plan PDF — ${pa.pdfError}, so plan.md was attached as is` : "");
+
 /** The approved plan on the issue, however the approval came: the Approve? question is mirrored only when the
  *  agent closes its turn on it in a linked flow, and an approval given in chat — or a link made at approval
- *  time — never reaches that point. Attaches plan.md and the mockups not already attached; the comment carries
- *  the plan itself unless an unchanged copy is already on the issue. Returns a gate-output line. */
+ *  time — never reaches that point. Attaches the plan PDF unless this iteration's is already on the issue; the
+ *  comment carries the plan itself unless an unchanged copy is already there. Returns a gate-output line. */
 export async function postApprovedPlan(root: string, cfg: Config, slug: string): Promise<string | null> {
 	const st = readState(root, slug);
 	if (!cfg.jira || !st?.jira) return null;
@@ -281,49 +359,34 @@ export async function postApprovedPlan(root: string, cfg: Config, slug: string):
 	const link = st.jira;
 	const plan = readFileSync(planMd, "utf8");
 	const hashes = new Set(link.attached ?? []);
-	const already = hashes.has(sha1(plan)); // the Approve? mirror attached this very plan
-	const mock = path.join(featDir(root, slug), "plan", "mockups");
-	const files = [planMd, ...(existsSync(mock) ? readdirSync(mock).filter((f) => /\.(png|jpe?g|gif|webp)$/i.test(f)).map((f) => path.join(mock, f)) : [])];
-	const attached: string[] = [];
-	const failed: string[] = [];
-	for (const f of files) {
-		const h = sha1(readFileSync(f));
-		if (hashes.has(h)) continue;
-		const r = await c.client.upload(link.key, f);
-		if (r.ok) {
-			attached.push(path.basename(f));
-			hashes.add(h);
-		} else failed.push(`${path.basename(f)} (${r.error})`);
-	}
+	const legacy = hashes.has(sha1(plan)); // plan.md itself went up with the question (no chromium then)
+	const pa = await attachPlan(c.client, root, st, link, hashes);
+	const already = !!pa?.unchanged || legacy;
 	const call = st.versionChoice ? ` Release call: ${st.versionChoice}.` : "";
 	const mode = st.patch ? " (patch)" : st.docs ? " (docs)" : "";
 	const body = already
-		? `Plan approved${mode} — the copy posted with the question is the one approved.${call}`
-		: `**Plan approved${mode}** — implementation starts.${call}\n\n${plan.length > 24_000 ? `_(the plan is long — see the attached plan.md)_` : plan.trim()}`;
+		? `Plan approved${mode} — the copy posted with the question${pa?.unchanged ? ` (${pa.name})` : ""} is the one approved.${call}`
+		: `**Plan approved${mode}** — implementation starts.${call}\n\n${plan.length > 24_000 ? `_(the plan is long — see the attached ${pa?.name ?? "plan.md"})_` : plan.trim()}`;
+	const attached = pa?.attached ?? [];
+	const failed = pa?.failed ?? [];
 	const r = await c.client.comment(link.key, formatComment({ slug, text: body, attachments: attached }));
 	const fresh = readState(root, slug) ?? st;
-	const next: JiraLink = { ...(fresh.jira ?? link), attached: [...hashes] };
+	const next: JiraLink = { ...(fresh.jira ?? link), attached: [...hashes], ...(pa ? { plans: pa.plans } : {}) };
 	if (r.ok && r.value) next.posted = [...next.posted, r.value];
 	writeState(root, { ...fresh, jira: next });
 	if (!r.ok) return `${AGENT_MARK}jira: the approved plan was not posted to ${link.key}: ${r.error}`;
-	return `Jira ${link.key}: approved plan posted${attached.length ? ` with ${attached.join(", ")}` : ""}${failed.length ? ` (not attached: ${failed.join("; ")})` : ""}`;
+	return `Jira ${link.key}: approved plan posted${attached.length ? ` with ${attached.join(", ")}` : ""}${failed.length ? ` (not attached: ${failed.join("; ")})` : ""}${planNote(pa)}`;
 }
 
 // ---------------------------------------------------------------- outbound: the closing-message mirror
 
 const IMG = /(?:^|[\s(`'"[])((?:\.{0,2}\/|\/)?[\w@.\-/]+\.(?:png|jpe?g|gif|webp))(?=$|[\s)`'",\]:;])/gi;
 
-/** Files a mirrored message attaches: the plan and its mockups at Approve?, plus every image the message names
- *  that exists under the feature folder, its worktree or the repo — never anything outside the repo. */
+/** Images a mirrored message attaches: every image the message names that exists under the feature folder, its
+ *  worktree or the repo — never anything outside the repo. (The plan goes as a PDF: attachPlan.) */
 export function attachmentsFor(root: string, state: FlowState, text: string): string[] {
 	const fd = featDir(root, state.slug);
 	const out = new Set<string>();
-	if (state.pendingAsk === "Approve?") {
-		const plan = path.join(fd, "plan", "plan.md");
-		if (existsSync(plan)) out.add(plan);
-		const mock = path.join(fd, "plan", "mockups");
-		if (existsSync(mock)) for (const f of readdirSync(mock)) if (/\.(png|jpe?g|gif|webp)$/i.test(f)) out.add(path.join(mock, f));
-	}
 	const bases = [fd, state.worktree ? worktreeAbs(root, state) : null, root].filter((b): b is string => !!b && existsSync(b));
 	let realRoot = root;
 	try {
@@ -349,6 +412,13 @@ export function attachmentsFor(root: string, state: FlowState, text: string): st
 	return [...out].slice(0, 10);
 }
 
+/** plan.md is still exactly the issue's own brief the link seeded — any edit, a first draft included, gets a PDF. */
+function isSeed(root: string, st: FlowState, link: JiraLink): boolean {
+	const planDir = path.join(featDir(root, st.slug), "plan");
+	if (!existsSync(path.join(planDir, "plan.md"))) return true;
+	return !!link.seeded && planDigest(planDir) === link.seeded;
+}
+
 /** Mirror the agent's closing message to the linked issue when the playbook's `mirror` says so. Arms the watch
  *  when it asks something. Returns what happened (for a display note), or null when nothing was posted. */
 export async function mirrorClosingMessage(root: string, cfg: Config, slug: string, text: string): Promise<{ posted: boolean; watch: boolean; note: string } | null> {
@@ -361,11 +431,23 @@ export async function mirrorClosingMessage(root: string, cfg: Config, slug: stri
 	if (link.mirrored === digest) return null;
 	const c = jiraClient(cfg.jira);
 	if ("error" in c) return { posted: false, watch: false, note: `Jira ${link.key}: not mirrored — ${c.error}` };
-	const files = attachmentsFor(root, st, text);
 	const attached: string[] = [];
 	const failed: string[] = [];
 	const hashes = new Set(link.attached ?? []);
-	for (const f of files) {
+	// at plan, a message carries the plan as it stands: a new PDF for each new iteration, else a pointer to the
+	// one already on the issue when the message is about the plan — never the seed the issue itself gave
+	let planLine = "";
+	let pa: Awaited<ReturnType<typeof attachPlan>> = null;
+	if (st.stage === "plan" && !isSeed(root, st, link)) {
+		pa = await attachPlan(c.client, root, st, link, hashes);
+		if (pa) {
+			attached.push(...pa.attached);
+			failed.push(...pa.failed);
+			if (pa.name && !pa.unchanged) planLine = `Plan: ${pa.name} (attached; plan.md with its mockups)`;
+			else if (pa.name && (st.pendingAsk === "Approve?" || /\bplan\b/i.test(text))) planLine = `Plan: ${pa.name} (unchanged, attached earlier)`;
+		}
+	}
+	for (const f of attachmentsFor(root, st, text)) {
 		const h = sha1(readFileSync(f));
 		if (hashes.has(h)) continue;
 		const r = await c.client.upload(link.key, f);
@@ -375,15 +457,15 @@ export async function mirrorClosingMessage(root: string, cfg: Config, slug: stri
 		} else failed.push(`${path.basename(f)} (${r.error})`);
 	}
 	const ask = asks ? (st.pendingAsk ?? "your answer") : undefined;
-	const body = formatComment({ slug, ask, text, attachments: attached, answerStatus: answeringStatus(cfg.jira, link, st.pendingAsk) });
+	const body = formatComment({ slug, ask, text, plan: planLine, attachments: attached.filter((a) => a !== pa?.name), answerStatus: answeringStatus(cfg.jira, link, st.pendingAsk) });
 	const r = await c.client.comment(link.key, body);
 	const fresh = readState(root, slug) ?? st;
-	const nextLink: JiraLink = { ...(fresh.jira ?? link), attached: [...hashes], mirrored: digest };
+	const nextLink: JiraLink = { ...(fresh.jira ?? link), attached: [...hashes], mirrored: digest, ...(pa ? { plans: pa.plans } : {}) };
 	if (r.ok && r.value) nextLink.posted = [...nextLink.posted, r.value];
 	if (r.ok && ask) nextLink.watch = { ask, since: now(), checks: 0 };
 	writeState(root, { ...fresh, jira: nextLink });
 	if (!r.ok) return { posted: false, watch: false, note: `Jira ${link.key}: could not post the comment — ${r.error}` };
-	return { posted: true, watch: !!ask, note: `posted to Jira ${link.key}${attached.length ? ` with ${attached.join(", ")}` : ""}${failed.length ? ` (not attached: ${failed.join("; ")})` : ""}${ask ? " — answer there or here" : ""}` };
+	return { posted: true, watch: !!ask, note: `posted to Jira ${link.key}${attached.length ? ` with ${attached.join(", ")}` : ""}${failed.length ? ` (not attached: ${failed.join("; ")})` : ""}${planNote(pa)}${ask ? " — answer there or here" : ""}` };
 }
 
 // ---------------------------------------------------------------- inbound: one reply check

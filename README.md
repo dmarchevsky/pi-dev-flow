@@ -107,8 +107,8 @@ More detail, and what this deliberately is *not*, is in
 - **`flow_stage` workers.** The agent can hand big chunks of work, or a second-opinion review, to a
   fresh Pi session.
 - **Jira sync (opt-in).** `flow jira init` links the project to a Jira project. A flow can then start
-  from an issue, each question goes to the issue as a comment (plan and screenshots attached), and you
-  can answer there by commenting or by moving the issue.
+  from an issue, each question goes to the issue as a comment (the plan attached as a PDF with its
+  mockups, one per round), and you can answer there by commenting or by moving the issue.
   [More](https://github.com/dmarchevsky/pi-dev-flow/blob/main/docs/jira.md)
 - **A roadmap.** `.dev-flow/roadmap.md` is a backlog of future features. `flow start <slug>` can
   pick one up.
