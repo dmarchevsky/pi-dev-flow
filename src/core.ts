@@ -181,9 +181,16 @@ export interface JiraLink {
 	lastStatus?: string;
 	/** sha1 of files already attached, so a re-ask does not attach them again */
 	attached?: string[];
-	/** the plan PDFs attached, oldest first: one per plan iteration (plan.md and the images it embeds) */
-	plans?: { hash: string; name: string }[];
-	/** the plan iteration the link seeded from the issue (or the roadmap draft): not a plan worth a PDF yet */
+	/** the plan versions posted, oldest first: one per plan iteration (plan.md and the images it shows). `name`
+	 *  is "plan v2" (or, from before plans went as comments, the PDF attached: "DEV-7-plan-v2.pdf"); `comments`
+	 *  the ids of the comment(s) that carry it */
+	plans?: { hash: string; name: string; comments?: string[] }[];
+	/** the images uploaded for plan comments, one per distinct content: an unchanged image is shown again from
+	 *  its upload; a changed one is uploaded under a versioned name (`login-390.v3.png`) */
+	media?: { hash: string; id: string; collection: string; name: string; v: number }[];
+	/** the site refused an HTML comment body: plans go as markdown, their images attached as files */
+	htmlOff?: boolean;
+	/** the plan iteration the link seeded from the issue (or the roadmap draft): not a plan worth posting yet */
 	seeded?: string;
 	/** sha1 of the last closing message mirrored — the same message is never posted twice */
 	mirrored?: string;

@@ -362,22 +362,26 @@ export class JiraClient {
 		return { ok: true, value: out.slice(0, COMMENTS_MAX) };
 	}
 
-	/** Post a comment (markdown); returns its id. */
-	async comment(key: string, markdown: string): Promise<JiraResult<string>> {
+	/** Post a comment, in markdown or (`html`) in the HTML Jira converts to its document format — the shape that
+	 *  carries inline images; returns its id. A site that refuses HTML bodies answers `htmlRefused`, so the
+	 *  caller can fall back to markdown. */
+	async comment(key: string, body: string, o: { html?: boolean } = {}): Promise<JiraResult<string> & { htmlRefused?: boolean }> {
 		const t = await this.tool("comment").catch(() => undefined);
 		const takesFormat = !!t && Object.keys(t.inputSchema?.properties ?? {}).some((p) => ARGS.format.includes(p));
-		const m = await this.call("comment", { issue: key, body: markdown, ...(takesFormat ? { format: "markdown" } : {}) });
-		if (!m.ok) return m;
+		if (o.html && !takesFormat) return { ok: false, error: "the comment tool takes no contentFormat — no HTML bodies here", htmlRefused: true };
+		const m = await this.call("comment", { issue: key, body, ...(takesFormat ? { format: o.html ? "html" : "markdown" } : {}) });
+		if (!m.ok) return o.html && /content[- ]?format|\bhtml\b/i.test(m.error) ? { ...m, htmlRefused: true } : m;
 		const v = rec(m.value);
 		return { ok: true, value: str(v.commentId ?? v.id ?? rec(v.comment).id) };
 	}
 
-	/** Attach a local file with v2's two-phase upload: phase 1 (filePath) mints a short-lived Atlassian Media
-	 *  upload — a curl command we read but never run; we send the bytes ourselves; phase 2 (fileId) attaches the
-	 *  file to the issue. */
-	async upload(key: string, file: string): Promise<JiraResult<string>> {
+	/** Upload a local file's bytes to Atlassian Media, not yet attached to anything: v2's upload phase 1 mints a
+	 *  short-lived Media request — a curl command we read but never run — and we send the bytes ourselves. The
+	 *  file id and collection go into a comment's media node (an inline image), or to phase 2 (an attachment).
+	 *  `name`, when given, is the name the file is stored under (phase 1 takes it from the path). */
+	async uploadMedia(key: string, file: string): Promise<JiraResult<{ fileId: string; collection: string; name: string }>> {
 		const name = path.basename(file);
-		const fail = (why: string): JiraResult<string> => ({ ok: false, error: `attach ${name}: ${why}` });
+		const fail = (why: string): { ok: false; error: string } => ({ ok: false, error: `upload ${name}: ${why}` });
 		let data: Buffer;
 		try {
 			data = readFileSync(file);
@@ -400,11 +404,20 @@ export class JiraClient {
 			const j = rec(JSON.parse(text)); // rec() already unwraps { data: … }
 			const fileId = str(j.id ?? rec(j.data).id);
 			if (!fileId) return fail(`Atlassian Media upload: no file id in ${text.slice(0, 200)}`);
-			const p2 = await this.call("upload", { issue: key, fileId });
-			return p2.ok ? { ok: true, value: name } : fail(p2.error);
+			const collection = new URL(req.url).searchParams.get("collection") || str(j.collection ?? j.collectionName);
+			return { ok: true, value: { fileId, collection, name } };
 		} catch (e) {
 			return fail(`Atlassian Media upload: ${(e as Error).message}`);
 		}
+	}
+
+	/** Attach a local file: uploadMedia, then v2's phase 2 (fileId) attaches it to the issue. */
+	async upload(key: string, file: string): Promise<JiraResult<string>> {
+		const name = path.basename(file);
+		const m = await this.uploadMedia(key, file);
+		if (!m.ok) return { ok: false, error: m.error.replace(/^upload /, "attach ") };
+		const p2 = await this.call("upload", { issue: key, fileId: m.value.fileId });
+		return p2.ok ? { ok: true, value: name } : { ok: false, error: `attach ${name}: ${p2.error}` };
 	}
 
 	/** Create an issue (markdown description); returns its key. */
