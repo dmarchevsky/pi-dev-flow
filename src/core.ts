@@ -153,6 +153,9 @@ export interface JiraConfig {
 	watch: number[];
 	/** seconds after the question when the watch gives up */
 	watchCap: number;
+	/** the Jira accounts whose comments answer dev-flow's questions (and so may grant a gate): account ids, or
+	 *  `token` for the token's own account. Unset = the token's account — wrong when the token is a bot's */
+	answerers?: string[];
 	/** seconds between cheap "did the issue change?" probes while a question waits; 0 = off; unset = 60 */
 	probe?: number;
 }

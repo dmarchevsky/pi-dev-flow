@@ -128,6 +128,18 @@ test("classifyActivity: the token owner's comment answers; dev-flow's own and ot
 	assert.equal(r.seenUntil, "2026-12-01T10:04:00.000Z");
 });
 
+test("classifyActivity: with a bot token, the answerers' comments answer — the token's account no longer does unless listed", () => {
+	const link: JiraLink = { key: "DEV-1", type: "Story", site: "acme.atlassian.net", accountId: "bot", posted: ["1"], seenCommentId: "0", lastStatus: "To Do" };
+	const cm = (id: string, authorId: string, body: string) => ({ id, authorId, authorName: authorId, body, created: "2026-12-04T17:03-0800" });
+	const r = classifyActivity({ link, cfg: { ...CFG, answerers: ["557058:pat"] }, state: { slug: "s", stage: "plan", pendingAsk: "Approve?" }, comments: [cm("1", "bot", "dev-flow's own"), cm("2", "557058:pat", "Approved"), cm("3", "bot", "typed as the bot"), cm("4", "bob", "lgtm")], status: "To Do" });
+	assert.deepEqual(
+		r.relays.map((x) => `${x.kind}:${x.text.slice(0, 40)}`),
+		["answer:[Jira DEV-1 · your comment] Approved", "info:[Jira DEV-1 · comment from bot — informa", "info:[Jira DEV-1 · comment from bob — informa"],
+	);
+	const both = classifyActivity({ link, cfg: { ...CFG, answerers: ["token", "557058:pat"] }, state: { slug: "s", stage: "plan", pendingAsk: "Approve?" }, comments: [cm("3", "bot", "typed as the bot")], status: "To Do" });
+	assert.equal(both.relays[0].kind, "answer", "token lists the token's own account");
+});
+
 test("classifyActivity: a move into the answering stage's status is the answer; other moves are information", () => {
 	const ans = classifyActivity({ link: link(), cfg: CFG, state: { slug: "s", stage: "plan", pendingAsk: "Approve?" }, status: "In Progress", comments: [] });
 	assert.equal(ans.relays[0].kind, "answer");
@@ -230,6 +242,7 @@ function fakeAtlassian(): Fake {
 		T("listJiraIssueTransitions", ["cloudId", "issueIdOrKey"]),
 		T("transitionJiraIssue", ["cloudId", "issueIdOrKey", "transition"]),
 		T("createJiraIssue", ["cloudId", "projectKey", "issueTypeName", "summary", "description", "contentFormat"]),
+		T("searchJiraIssuesUsingJql", ["cloudId", "jql", "maxResults", "fields", "view"]),
 	];
 	const WF = ["To Do", "In Progress", "In Review", "Ready for Release", "Done"];
 	const f: Fake = { comments: [], attachments: [], status: "To Do", calls: [], created: [], media: new Map(), authOk: true, failCalls: [], hidden: [], sites: ["acme.atlassian.net"], fetch: undefined as unknown as FetchLike };
@@ -285,6 +298,11 @@ function fakeAtlassian(): Fake {
 				}
 				const name = path.basename(String(a.filePath));
 				return { data: { message: "Run uploadCommand", uploadCommand: `curl --location 'https://api.media.atlassian.com/file/binary?collection=c1&name=${name}' --header 'Accept: application/json' --header 'Authorization: Bearer media-tok' --header 'X-Client-Id: cid' --data-binary '@${a.filePath}'` } };
+			}
+			case "searchJiraIssuesUsingJql": {
+				// the compact view leaves reporter out, as the live server does
+				const pat = { accountId: "557058:pat", displayName: "Pat" };
+				return { data: { issues: [{ key: "DEV-1", fields: a.view === "full" ? { reporter: pat, assignee: null, creator: { accountId: "me", displayName: "Dima" } } : { assignee: null } }], isLast: true } };
 			}
 			case "listJiraIssueTransitions":
 				return { transitions: WF.filter((s) => s !== f.status).map((s, i) => ({ id: String(i + 10), name: `to ${s}`, to: { name: s } })) };
@@ -394,15 +412,19 @@ test("flow jira init asks project, types, mapping — then writes the block; sta
 		const p2 = await run(["jira", "init", "--project=DEV"]);
 		assert.match(p2.text, /Issue types\?[\s\S]*Story {2}\(suggested\)/);
 		assert.doesNotMatch(p2.text, /Sub-task/);
-		const p3 = await run(["jira", "init", "--project=DEV", "--types=story"]);
-		assert.match(p3.text, /Mapping OK\?[\s\S]*implement ← In Progress[\s\S]*```flow-jira/);
-		const bad = await run(["jira", "init", "--project=DEV", "--types=Story", "--map=Story.implement=Doing"]);
+		const who = await run(["jira", "init", "--project=DEV", "--types=story"]);
+		assert.match(who.text, /NEEDS-OPERATOR Who answers\?[\s\S]*token — Dima, the account this token belongs to[\s\S]*557058:pat — Pat/);
+		assert.doesNotMatch(who.text, /me — Dima/, "the token's own account is offered once, as token");
+		const p3 = await run(["jira", "init", "--project=DEV", "--types=story", "--answerers=token,557058:pat"]);
+		assert.match(p3.text, /Mapping OK\?[\s\S]*implement ← In Progress[\s\S]*```flow-jira[\s\S]*answerers = token, 557058:pat[\s\S]*--answerers=token,557058:pat/);
+		const bad = await run(["jira", "init", "--project=DEV", "--types=Story", "--answerers=token,557058:pat", "--map=Story.implement=Doing"]);
 		assert.match(bad.text, /has no status Doing/);
-		const done = await run(["jira", "init", "--project=DEV", "--types=Story", "--map=Story.pre-release=In Review", "--confirmed"]);
+		const done = await run(["jira", "init", "--project=DEV", "--types=Story", "--answerers=token,557058:pat", "--map=Story.pre-release=In Review", "--confirmed"]);
 		assert.ok(!done.isError, done.text);
 		const cfg = loadProject(path.join(repo, ".dev-flow")).cfg;
 		assert.equal(cfg.jira?.project, "DEV");
 		assert.equal(cfg.jira?.cloudId, "cloud-1");
+		assert.deepEqual(cfg.jira?.answerers, ["token", "557058:pat"]);
 		assert.deepEqual(cfg.jira?.status.Story.implement, ["In Progress"]);
 		assert.doesNotMatch(readFileSync(path.join(repo, ".dev-flow", "project.md"), "utf8"), /secret-token|me@acme/, "no credential in the playbook");
 

@@ -54,12 +54,15 @@ const TOOLS = {
 	transitions: ["listJiraIssueTransitions", "getTransitionsForJiraIssue"],
 	transition: ["transitionJiraIssue"],
 	create: ["createJiraIssue"],
+	search: ["searchJiraIssuesUsingJql"],
 } as const;
 type Op = keyof typeof TOOLS;
 
 /** Ops that change nothing: a lost answer may be asked for again. The rest (comment, upload, transition,
  *  create) are retried only when the server said it did not run them. */
-const READ_OPS: ReadonlySet<Op> = new Set<Op>(["me", "resources", "projects", "issueTypes", "statuses", "issue", "comments", "transitions"]);
+const READ_OPS: ReadonlySet<Op> = new Set<Op>(["me", "resources", "projects", "issueTypes", "statuses", "issue", "comments", "transitions", "search"]);
+/** Ops sync works without: check() does not require them. */
+const OPTIONAL_OPS: ReadonlySet<Op> = new Set<Op>(["search"]);
 
 const COMMENTS_PAGE = 20; // the server's cap per page
 const COMMENTS_MAX = 100;
@@ -239,7 +242,7 @@ export class JiraClient {
 		try {
 			await this.cloudId();
 			const tools = await this.mcp.listTools();
-			const missing = (Object.keys(TOOLS) as Op[]).filter((op) => !TOOLS[op].some((n) => tools.some((x) => x.name === n)));
+			const missing = (Object.keys(TOOLS) as Op[]).filter((op) => !OPTIONAL_OPS.has(op) && !TOOLS[op].some((n) => tools.some((x) => x.name === n)));
 			if (missing.length) return { ok: false, error: missing.map(missingTool).join("; ") };
 		} catch (e) {
 			return { ok: false, error: explain((e as Error).message) };
@@ -254,6 +257,21 @@ export class JiraClient {
 		const accountId = str(v.accountId ?? v.account_id ?? v.id);
 		if (!accountId) return { ok: false, error: `could not read the account id from ${JSON.stringify(r.value).slice(0, 200)}` };
 		return { ok: true, value: { accountId, displayName: str(v.displayName ?? v.name ?? v.email) || accountId } };
+	}
+
+	/** The people on a project's recently updated issues (reporter, assignee, creator) — candidates for who
+	 *  answers dev-flow, with the account ids the playbook needs. */
+	async people(project: string): Promise<JiraResult<JiraUser[]>> {
+		const r = await this.call("search", { jql: `project = "${project.replace(/"/g, "")}" ORDER BY updated DESC`, max: 30, fields: ["reporter", "assignee", "creator"], view: "full" });
+		if (!r.ok) return r;
+		const seen = new Map<string, JiraUser>();
+		for (const i of arr(r.value, "issues").map(rec))
+			for (const k of ["reporter", "assignee", "creator"]) {
+				const u = rec(rec(i.fields)[k]);
+				const id = str(u.accountId);
+				if (id && !seen.has(id)) seen.set(id, { accountId: id, displayName: str(u.displayName) || id });
+			}
+		return { ok: true, value: [...seen.values()] };
 	}
 
 	async projects(): Promise<JiraResult<{ key: string; name: string }[]>> {

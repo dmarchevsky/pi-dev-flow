@@ -84,6 +84,25 @@ export async function gateJiraInit(root: string, cfg: Config, rest: string[], fl
 	if (unknown.length) return { text: `${project} has no issue type ${unknown.join(", ")} — it has ${offered.map((t) => t.name).join(", ")}`, isError: true };
 	const canon = chosen.map((t) => types.value.find((x) => x.name.toLowerCase() === t.toLowerCase())!.name);
 
+	// who answers: dev-flow posts as the token's account, which may be a bot's — then the operator's own
+	// comments would read as a teammate's and never answer anything
+	const ansArg = flagValue(rest, "answerers");
+	const answerers = ansArg !== null ? ansArg.split(",").map((a) => a.trim()).filter(Boolean) : cfg.jira?.project === project ? cfg.jira.answerers : undefined;
+	if (answerers?.some((a) => a !== "token" && !/^[\w:-]{6,}$/.test(a))) return { text: `--answerers takes Jira account ids or token, comma-separated — got ${ansArg}`, isError: true };
+	if (!answerers?.length) {
+		const people = await client.people(project);
+		const others = people.ok ? people.value.filter((p) => p.accountId !== me.value.accountId) : [];
+		const lines = [`  token — ${me.value.displayName}, the account this token belongs to (pick it when the token is your own)`, ...others.map((p) => `  ${p.accountId} — ${p.displayName}`)];
+		return {
+			text: needsOperator(
+				`${head}, project ${project}\nWhose Jira comments answer dev-flow's questions (and may approve its gates)? dev-flow posts as ${me.value.displayName}; when that is not the account you comment as, name yours.\n${lines.join("\n")}${others.length ? "" : `\n  (no one else found on ${project}'s recent issues${people.ok ? "" : ` — ${people.error}`}; an account id is the last part of your Jira profile URL, …/jira/people/<id>)`}`,
+				"Who answers?",
+				`ask the operator, then re-run flow jira init --project=${project} --types=${canon.join(",")} --answerers=<id>[,<id>] (or --answerers=token)`,
+			),
+			isError: true,
+		};
+	}
+
 	const st = await client.statuses(project);
 	if (!st.ok) return { text: `${head}\ncould not read the workflow statuses of ${project}: ${st.error}`, isError: true };
 	// mapping: what is configured for this project, else the suggestion; --map overrides one stage of one type
@@ -120,6 +139,7 @@ export async function gateJiraInit(root: string, cfg: Config, rest: string[], fl
 		watch: cfg.jira?.watch ?? [...DEFAULT_WATCH],
 		watchCap: cfg.jira?.watchCap ?? DEFAULT_WATCH_CAP,
 		...(cfg.jira?.probe !== undefined ? { probe: cfg.jira.probe } : {}),
+		answerers,
 	};
 	const block = ["```flow-jira", ...renderJiraBlock(next), "```"].join("\n");
 	const table = canon.map((t) => `  ${t}: ${JIRA_STAGES.map((g) => `${g} ← ${status[t][g]?.join(" | ") || "—"}`).join("; ")}`).join("\n");
@@ -128,7 +148,7 @@ export async function gateJiraInit(root: string, cfg: Config, rest: string[], fl
 			text: needsOperator(
 				`${head}, project ${project}\n${notes.join("\n")}\nProposed mapping (a move into a stage's status answers that stage's question: implement answers Approve?, pre-release Verified?, release Release?, done Finish?; dev-flow moves the issue to the first status listed):\n${table}\n\nproject.md ## global gets:\n${block}`,
 				"Mapping OK?",
-				`show the operator the mapping; on their word re-run flow jira init --project=${project} --types=${canon.join(",")} [--map=<Type>.<stage>=<Status>…] --confirmed`,
+				`show the operator the mapping; on their word re-run flow jira init --project=${project} --types=${canon.join(",")} --answerers=${answerers.join(",")} [--map=<Type>.<stage>=<Status>…] --confirmed`,
 			),
 			isError: true,
 		};

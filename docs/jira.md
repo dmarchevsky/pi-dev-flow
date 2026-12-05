@@ -11,6 +11,7 @@ It talks to Atlassian's official **Rovo MCP server** (`https://mcp.atlassian.com
 3. **Ask the agent to set up Jira sync.** It runs `flow jira init`, which asks you one question at a time:
    - **Jira project?** Which project this repo syncs with.
    - **Issue types?** The types a flow may start from, such as Story or Bug.
+   - **Who answers?** Whose comments count as your answer. dev-flow posts as the token's account. If that is a separate account, such as a bot made for the agent, name the account you comment as. dev-flow lists the people on the project's recent issues with their account ids. Pick `token` when the token is your own.
    - **Mapping OK?** For each type, dev-flow reads its workflow and suggests a status for each flow stage. You can change any of them.
 
 The answers are written to `project.md`:
@@ -20,6 +21,7 @@ site = acme.atlassian.net
 cloudId = …
 project = DEV
 issueTypes = Story, Bug
+answerers = 557058:1361862d-…
 status.Story.plan = To Do, Backlog
 status.Story.implement = In Progress
 status.Story.pre-release = In Review
@@ -30,6 +32,7 @@ status.Story.done = Done
 | Key | Meaning |
 |---|---|
 | `status.<Type>.<stage>` | Statuses that mean that stage: `plan`, `implement`, `pre-release`, `release` or `done`. dev-flow moves the issue to the first one listed. |
+| `answerers` | Whose comments answer dev-flow's questions and can approve its gates: Jira account ids, or `token` for the token's own account. The default is `token`. Set it when dev-flow posts as a bot account and you answer as yourself; otherwise your comments are shown as information only. An account id is the last part of your Jira profile URL (`…/jira/people/<id>`). |
 | `mirror` | `asks` (the default) posts the agent's closing message when it asks you something. `all` posts every closing message. |
 | `watch` | How long to wait between checks for your reply after a question: `30m, 1h, 2h, 4h` by default. The last interval repeats. |
 | `watchCap` | Stop checking this long after the question. Default `72h`. |
@@ -43,7 +46,7 @@ status.Story.done = Done
 - **The plan goes as a PDF, one per round.** Jira can't show `plan.md` with its embedded mockups, so at the plan stage dev-flow prints the plan to a PDF with the mockups in it and attaches it to the comment, for example `DEV-12-plan-v1.pdf`. When the plan changes and you are asked again, the next comment gets `DEV-12-plan-v2.pdf`, so each round of the plan discussion has its own PDF on the issue. A re-rendered mockup counts as a change. If you are asked about an unchanged plan, the comment names the PDF already on the issue instead of attaching another. Until the plan is more than the issue's own description, no PDF is attached. The PDF is printed with the same headless chromium the plan stage renders mockups with: `chromium` or `google-chrome` on `PATH`, Playwright's browser cache, or the binary in `DEV_FLOW_CHROMIUM`. Without one, dev-flow attaches `plan.md` and the mockup images as files and says why.
 - **The approved plan always reaches the issue.** When the plan is approved, dev-flow posts it to the issue, with its PDF attached unless that version is already there. This covers approvals that never passed through a mirrored question: you approved in chat, or the issue was created or linked at the moment you approved. If the identical plan was already posted with the Approve? question, the approval comment names that PDF. A flow linked to an issue after approval gets its plan posted at link time.
 - **Answering in Jira:**
-  - **Comment**, for example "Approved", "Verified", or a change request. Only comments from your own account (the token's owner) count as your answer. Other people's comments are shown in the session as information and never approve anything.
+  - **Comment**, for example "Approved", "Verified", or a change request. Only comments from the `answerers` accounts count as your answer: by default the token's owner, which is you when the token is your own. Other people's comments are shown in the session as information and never approve anything.
   - **Move the issue** to the status mapped to the next stage. A move to `implement` answers Approve?, `pre-release` answers Verified?, `release` answers Release?, and `done` answers Finish?. Any other move is shown as information.
 
   Your answer arrives in the session as your own message, so the gates treat it exactly like a chat reply.
