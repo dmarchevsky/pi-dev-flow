@@ -7,6 +7,9 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 ### Changed
 - **A reply in Jira reaches the session within about a minute.** dev-flow used to check for your answer after 30 minutes, then 1, 2 and every 4 hours, so a quick answer could wait hours. Now, while a question is open, it probes the issue every minute with one small call that reads only when the issue last changed. When that moves, it reads the comments and status at once. Jira gives that time only to the minute, so a change is checked once more a minute later, and an answer in the same minute is not missed. The old schedule stays as the backstop. `probe = 2m` in the `flow-jira` block sets the interval (15 seconds at least); `probe = off` turns it off. A failing probe backs off to every 15 minutes.
 
+### Fixed
+- **The doctor no longer misses an empty feature dir made the same millisecond it looks.** It compared the dir's age against zero, and a filesystem time a fraction of a millisecond past the clock made a brand-new dir look younger than that. With no minimum age asked for, the age is no longer checked. This also made a test fail now and then, which once stopped a release publish.
+
 ## [0.101.0] - 2026-12-04
 
 **Jira issues get the plan as a PDF, mockups included, one per round of the plan discussion.**

@@ -564,7 +564,8 @@ export function emptyFeatureDirs(root: string, minAgeMs = 0, nowMs = Date.now())
 	const df = path.join(root, ".dev-flow");
 	if (!existsSync(df)) return [];
 	return readdirSync(df, { withFileTypes: true })
-		.filter((d) => d.isDirectory() && holdsNoFile(path.join(df, d.name)) && nowMs - statSync(path.join(df, d.name)).mtimeMs >= minAgeMs)
+		// no minimum age: skip the clock — a dir made this very millisecond has an mtime a fraction past Date.now()
+		.filter((d) => d.isDirectory() && holdsNoFile(path.join(df, d.name)) && (minAgeMs <= 0 || nowMs - statSync(path.join(df, d.name)).mtimeMs >= minAgeMs))
 		.map((d) => `.dev-flow/${d.name}`);
 }
 
