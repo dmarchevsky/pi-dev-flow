@@ -209,6 +209,10 @@ interface Fake {
 	hidden: string[];
 	/** the sites the token reaches */
 	sites: string[];
+	/** getJiraIssue fails (the probe's call) */
+	probeDown?: boolean;
+	/** a fixed `updated`: changes within one minute, which Jira's minute-precision stamp does not show */
+	sameMinute?: string;
 }
 
 function fakeAtlassian(): Fake {
@@ -250,6 +254,11 @@ function fakeAtlassian(): Fake {
 				return { id: "9", key };
 			}
 			case "getJiraIssue": {
+				// `updated` moves with every comment and status move, as Jira's does
+				let updated = `2026-12-04T10:${String(f.comments.length).padStart(2, "0")}:00.000+0000~${f.status}`;
+				if (f.probeDown) throw new Error("rate limited");
+				if (f.sameMinute) updated = f.sameMinute;
+				if (a.fields && /updated/.test(String(a.fields))) return { key: a.issueIdOrKey, fields: { updated, status: { name: f.status } } };
 				const made = f.created.find((c) => c.key === a.issueIdOrKey);
 				if (made) return { key: made.key, fields: { summary: made.summary, description: made.description, status: { name: f.status }, issuetype: { name: made.type } } };
 				return { key: a.issueIdOrKey, fields: { summary: "Add login page", description: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Users need to log in." }] }] }, status: { name: f.status }, issuetype: { name: "Story" } } };
@@ -461,6 +470,7 @@ test("a status move answers the pending question; the watch re-arms on schedule 
 		const md = path.join(repo, ".dev-flow", "project.md");
 		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), CFG));
 		const s = sess();
+		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), { ...CFG, probe: 0 })); // the schedule alone
 		await runFlow(["start", "feat", "--jira=DEV-9"], repo, ui, s);
 		const slug = "feat";
 		assert.ok(existsSync(path.join(repo, ".dev-flow", slug, "state.json")));
@@ -487,6 +497,108 @@ test("a status move answers the pending question; the watch re-arms on schedule 
 		resetJiraClients();
 		cleanup();
 	}
+});
+
+test("the probe: one small read a minute; a change runs the full check at once; quiet minutes read no comments; failures back off", async () => {
+	const fake = fakeAtlassian();
+	const { repo, creds, cleanup } = makeRepo();
+	jiraSeams.fetch = fake.fetch;
+	jiraSeams.credsFile = creds;
+	jiraSeams.env = {};
+	resetJiraClients();
+	try {
+		const md = path.join(repo, ".dev-flow", "project.md");
+		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), CFG)); // probe unset: the 1m default
+		const s = sess();
+		await runFlow(["start", "feat", "--jira=DEV-9"], repo, ui, s);
+		const slug = "feat";
+		const cfg = loadProject(path.join(repo, ".dev-flow")).cfg;
+		await runFlow(["approve"], repo, ui, s);
+		await mirrorClosingMessage(repo, cfg, slug, "Approve?");
+		let t = Date.now();
+		const timers: { fn: () => void; ms: number }[] = [];
+		const got: string[] = [];
+		const w = new JiraWatch({ relay: (_k, rs) => got.push(...rs.map((r) => `${r.kind}:${r.text}`)), note: (_k, x) => got.push(`note:${x}`), setTimer: (fn, ms) => timers.push({ fn, ms }), clearTimer: () => {}, nowMs: () => t });
+		const fire = async () => {
+			const tm = timers.at(-1)!;
+			t += tm.ms;
+			tm.fn();
+			await new Promise((r) => setTimeout(r, 50));
+		};
+		const count = (name: string) => fake.calls.filter((c) => c === name).length;
+		w.arm("k1", repo, slug);
+		assert.equal(timers.at(-1)!.ms, 60_000, "first look in a minute, not 30");
+
+		// the first probe has no stamp yet: a full check; Jira's `updated` is minute-precision, so the stamp counts
+		// as read only after a second full check a minute later (a comment later in that minute leaves it as is)
+		await fire();
+		const comments1 = count("listJiraIssueComments");
+		assert.ok(comments1 >= 1);
+		await fire();
+		const comments0 = count("listJiraIssueComments");
+		assert.equal(comments0, comments1 + 1, "the settling check");
+		assert.ok(JSON.parse(readFileSync(path.join(repo, ".dev-flow", slug, "state.json"), "utf8")).jira.updatedSeen, "settled: recorded");
+		// quiet minutes: one getJiraIssue each, no comments read
+		const issues0 = count("getJiraIssue");
+		await fire();
+		await fire();
+		assert.equal(count("listJiraIssueComments"), comments0, "nothing changed: no comments read");
+		assert.equal(count("getJiraIssue"), issues0 + 2, "one small read per probe");
+		const st0 = JSON.parse(readFileSync(path.join(repo, ".dev-flow", slug, "state.json"), "utf8"));
+		assert.equal(st0.jira.watch.checks, 0, "probe-triggered checks do not advance the backstop schedule");
+
+		// the operator answers in Jira: the next probe sees the issue move and relays it
+		fake.comments.push({ id: "20009", author: { accountId: "me", displayName: "Dima" }, body: "Approved", created: new Date(t).toISOString() });
+		await fire();
+		assert.ok(got.includes("answer:[Jira DEV-9 · your comment] Approved"), got.join("\n"));
+		assert.equal(w.isArmed("k1"), false, "answered: the watch ends");
+
+		// a new question; the probe fails: it backs off (2m, 4m …), quietly — the scheduled check reports
+		await mirrorClosingMessage(repo, cfg, slug, "One more thing — Approve?");
+		w.arm("k1", repo, slug);
+		fake.probeDown = true;
+		await fire();
+		assert.equal(timers.at(-1)!.ms, 120_000);
+		await fire();
+		assert.equal(timers.at(-1)!.ms, 240_000);
+		assert.ok(!got.some((g) => g.startsWith("note:")), got.join("\n"));
+		fake.probeDown = false;
+		await fire();
+		assert.equal(timers.at(-1)!.ms, 60_000, "a good probe resets the interval");
+
+		// a status move is seen by the probe too
+		fake.status = "In Progress";
+		await fire();
+		assert.ok(got.some((g) => /^answer:.*moved to "In Progress"/.test(g)), got.join("\n"));
+
+		// an answer later in the same minute as the change the probe saw: the stamp does not move, and the
+		// settling check a minute on still reads it
+		await mirrorClosingMessage(repo, cfg, slug, "Last one — ready to verify?");
+		fake.sameMinute = "2026-12-04T17:03-0800";
+		w.arm("k1", repo, slug);
+		await fire(); // sees 17:03 for the first time: full check, nothing yet
+		const before = got.length;
+		fake.comments.push({ id: "20010", author: { accountId: "me", displayName: "Dima" }, body: "Yes, go", created: new Date(t).toISOString() });
+		await fire(); // still 17:03 — but not settled: the full check runs and relays it
+		assert.ok(got.slice(before).includes("answer:[Jira DEV-9 · your comment] Yes, go"), got.join("\n"));
+		w.release("k1");
+	} finally {
+		delete jiraSeams.fetch;
+		delete jiraSeams.credsFile;
+		delete jiraSeams.env;
+		resetJiraClients();
+		cleanup();
+	}
+});
+
+test("flow-jira probe key: default 1m, off, a floor of 15s, round-trips", () => {
+	const block = (v: string) => parseProjectMd(["## global", "", "```flow-jira", "site = a.atlassian.net", "project = DEV", "issueTypes = Story", `probe = ${v}`, "```", ""].join("\n")).jira!;
+	assert.equal(block("5m").probe, 300);
+	assert.equal(block("off").probe, 0);
+	assert.equal(block("5s").probe, 15);
+	assert.equal(parseProjectMd("## global\n\n```flow-jira\nsite = a.atlassian.net\nproject = DEV\nissueTypes = Story\n```\n").jira!.probe, undefined, "unset: the 1m default");
+	for (const p of [0, 300]) assert.equal(parseJiraBlock(renderJiraBlock({ ...CFG, probe: p }).map((line, i) => ({ line, where: `l${i}` }))).cfg?.probe, p);
+	assert.ok(!renderJiraBlock({ ...CFG, probe: 60 }).some((l) => l.startsWith("probe")), "the default is not written");
 });
 
 test("without a flow-jira block nothing touches the network", async () => {

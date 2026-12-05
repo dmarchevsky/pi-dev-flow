@@ -51,7 +51,11 @@ status.Story.done = Done
 
 ## Watching for your reply
 
-After a question is posted, dev-flow checks the issue on the `watch` schedule: after 30 minutes, then 1 hour later, 2 hours later, and every 4 hours after that, for up to 72 hours. Each check is two HTTP calls and costs no model tokens.
+After a question is posted, dev-flow watches the issue for up to 72 hours (`watchCap`). It costs no model tokens.
+
+- **Every minute it probes**: one small call that reads only the issue's last-changed time and status. A comment or a status move changes them, and the full check (comments and status, two calls) runs at once. So your answer reaches the session within about a minute. Jira reports that time only to the minute, so after a change dev-flow checks once more a minute later; an answer posted in the same minute is not missed. Set the interval with `probe = 2m` in the `flow-jira` block (15 seconds at least), or turn it off with `probe = off`. A failing probe slows down, up to every 15 minutes, until it succeeds again.
+- **The `watch` schedule is the backstop**: full checks after 30 minutes, then 1 hour later, 2 hours later, and every 4 hours after that. They report errors the probe keeps quiet about. With `probe = off`, they are the only checks.
+- An open question costs about 60 small calls an hour; nothing is polled while no question is open.
 
 - **In pi-web**, an idle session is normally shut down after 10 minutes. While a watch is waiting, dev-flow holds pi-web's session-liveness lease, so the session stays alive to receive your answer. The lease is released when you answer, when the cap passes, or when you reply in chat instead.
 - **If the session ends anyway** (pi-web restarted, or you closed it), the question stays recorded. When you open the session again, dev-flow checks Jira right away and resumes watching.

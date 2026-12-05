@@ -153,6 +153,8 @@ export interface JiraConfig {
 	watch: number[];
 	/** seconds after the question when the watch gives up */
 	watchCap: number;
+	/** seconds between cheap "did the issue change?" probes while a question waits; 0 = off; unset = 60 */
+	probe?: number;
 }
 
 /** A flow's link to its Jira issue, in state.json. */
@@ -178,6 +180,8 @@ export interface JiraLink {
 	seeded?: string;
 	/** sha1 of the last closing message mirrored — the same message is never posted twice */
 	mirrored?: string;
+	/** the issue's `updated` time as the probe last saw it, once a full check had read up to it */
+	updatedSeen?: string;
 	/** the open question a watch is waiting on: armed when it was posted, `checks` made since */
 	watch?: { ask: string; since: string; checks: number };
 }

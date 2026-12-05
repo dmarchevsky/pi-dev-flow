@@ -13,6 +13,8 @@
  *   mirror = asks                  asks (default) | all — which of the agent's closing messages become comments
  *   watch = 30m, 1h, 2h, 4h        reply-check intervals after a question; the last repeats
  *   watchCap = 72h                 stop watching this long after the question
+ *   probe = 1m                     while a question waits, look this often whether the issue changed (one
+ *                                  small call); a change runs the full check. off = the schedule only
  *
  * A status value may name several statuses (`To Do, Backlog`): any of them means that stage; the first is
  * the one dev-flow moves the issue to. Pure module.
@@ -22,6 +24,12 @@ import type { JiraConfig, JiraStage } from "../core.ts";
 export const JIRA_STAGES: readonly JiraStage[] = ["plan", "implement", "pre-release", "release", "done"];
 export const DEFAULT_WATCH = [30 * 60, 60 * 60, 2 * 3600, 4 * 3600];
 export const DEFAULT_WATCH_CAP = 72 * 3600;
+export const DEFAULT_PROBE = 60;
+/** The shortest probe interval accepted: a faster one would only spend the token's rate limit. */
+export const MIN_PROBE = 15;
+
+/** Seconds between probes for `cfg` (0 = off). */
+export const probeSecs = (cfg: Pick<JiraConfig, "probe">) => cfg.probe ?? DEFAULT_PROBE;
 
 /** `30m` / `1h` / `2d` / `90s` / `45` (seconds) → seconds; undefined for junk. */
 export function parseDuration(raw: string): number | undefined {
@@ -93,6 +101,16 @@ export function parseJiraBlock(entries: { line: string; where: string }[]): { cf
 				else cfg.watchCap = s;
 				break;
 			}
+			case "probe": {
+				const v = value.trim().toLowerCase();
+				const s = /^(off|no|none|0)$/.test(v) ? 0 : parseDuration(v);
+				if (s === undefined) warn.push(`${where}: flow-jira probe = "${value}" — expected a duration like 1m, or off — keeping 1m`);
+				else if (s && s < MIN_PROBE) {
+					warn.push(`${where}: flow-jira probe = "${value}" is below ${MIN_PROBE}s — using ${MIN_PROBE}s`);
+					cfg.probe = MIN_PROBE;
+				} else cfg.probe = s;
+				break;
+			}
 			default:
 				warn.push(`${where}: unknown flow-jira key "${key}" — ignored`);
 		}
@@ -115,6 +133,7 @@ export function renderJiraBlock(cfg: JiraConfig): string[] {
 	if (cfg.mirror !== "asks") L.push(`mirror = ${cfg.mirror}`);
 	if (cfg.watch.join() !== DEFAULT_WATCH.join()) L.push(`watch = ${cfg.watch.map(fmtDuration).join(", ")}`);
 	if (cfg.watchCap !== DEFAULT_WATCH_CAP) L.push(`watchCap = ${fmtDuration(cfg.watchCap)}`);
+	if (cfg.probe !== undefined && cfg.probe !== DEFAULT_PROBE) L.push(`probe = ${cfg.probe ? fmtDuration(cfg.probe) : "off"}`);
 	return L;
 }
 
