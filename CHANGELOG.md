@@ -4,6 +4,13 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.102.1] - 2026-12-05
+
+**`flow doctor` no longer flags a per-flow `dev` that calls a script.**
+
+### Fixed
+- **`flow doctor` no longer flags a per-flow `dev` that calls a script.** With `devInstance = per-flow`, doctor warned when the `dev` command's text did not mention `$DEV_FLOW_SUFFIX`, so a `dev` that runs a wrapper script reading the variable itself (lettuce's `scripts/review-instance.sh up`) was flagged as putting every flow's instance in one project. The check is gone: dev-flow always exports the variable, and only the command can say what it does with it.
+
 ## [0.102.0] - 2026-12-05
 
 **Verification is planned, deploys only what the change needs, and can run on one instance per flow.**
