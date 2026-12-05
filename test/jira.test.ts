@@ -149,6 +149,17 @@ test("classifyActivity: a move into the answering stage's status is the answer; 
 	assert.equal(info.relays[0].kind, "info");
 	const same = classifyActivity({ link: link(), cfg: CFG, state: { slug: "s", stage: "plan" }, status: "To Do", comments: [] });
 	assert.equal(same.relays.length, 0);
+	// LET-4: the agent asked in its own words, Approve? was never run — moving the issue on still approves
+	const informal = classifyActivity({ link: link(), cfg: CFG, state: { slug: "s", stage: "plan" }, status: "In Progress", comments: [] });
+	assert.equal(informal.relays[0].kind, "answer");
+	assert.match(informal.relays[0].text, /the operator's answer to Approve\? \(not asked formally yet[^\]]*\] Approved$/);
+	const verify = classifyActivity({ link: link(), cfg: CFG, state: { slug: "s", stage: "implement" }, status: "In Review", comments: [] });
+	assert.match(verify.relays[0].text, /answer to Verified\?[^\]]*\] Verified$/);
+	// a move past the next stage, or one another question is pending on, is still information
+	const skip = classifyActivity({ link: link(), cfg: CFG, state: { slug: "s", stage: "plan" }, status: "Done", comments: [] });
+	assert.equal(skip.relays[0].kind, "info");
+	const other = classifyActivity({ link: link(), cfg: CFG, state: { slug: "s", stage: "plan", pendingAsk: "Jira project?" }, status: "In Progress", comments: [] });
+	assert.equal(other.relays[0].kind, "info", "a different pending question is not answered by a move");
 });
 
 test("shouldMirror and formatComment", () => {

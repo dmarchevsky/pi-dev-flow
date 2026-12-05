@@ -21,6 +21,9 @@ const MOVE_ANSWERS: Record<string, { stage: JiraStage; word: string }> = {
 	"Finish?": { stage: "done", word: "Finish" },
 };
 
+/** The checkpoint each stage ends on: a move into the stage after it answers it, asked formally or not. */
+const STAGE_ASK: Partial<Record<JiraStage, string>> = { plan: "Approve?", implement: "Verified?", "pre-release": "Release?", release: "Finish?" };
+
 /** The status a move to which answers `ask`, for the comment's hint; undefined when none is mapped. */
 export function answeringStatus(cfg: JiraConfig, link: JiraLink, ask: string | undefined): string | undefined {
 	const a = ask ? MOVE_ANSWERS[ask] : undefined;
@@ -91,8 +94,11 @@ export function classifyActivity(o: {
 	}
 	if (o.status && link.lastStatus && o.status.toLowerCase() !== link.lastStatus.toLowerCase()) {
 		const to = stageOfStatus(cfg, link.type, o.status);
-		const ans = state.pendingAsk ? MOVE_ANSWERS[state.pendingAsk] : undefined;
-		if (ans && to === ans.stage) relays.push({ kind: "answer", text: `[Jira ${link.key} moved to "${o.status}" (mapped to ${to}) — the operator's answer to ${state.pendingAsk}] ${ans.word}` });
+		// the question the move answers: the pending one, else — the agent asked in its own words and never ran
+		// the gate — the checkpoint the flow's stage ends on. Moving the issue on is the operator saying so.
+		const ask = state.pendingAsk ?? STAGE_ASK[state.stage as JiraStage];
+		const ans = ask ? MOVE_ANSWERS[ask] : undefined;
+		if (ans && to === ans.stage) relays.push({ kind: "answer", text: `[Jira ${link.key} moved to "${o.status}" (mapped to ${to}) — the operator's answer to ${ask}${state.pendingAsk ? "" : " (not asked formally yet: run the gate, and ask in chat only for what it still needs, such as the release call)"}] ${ans.word}` });
 		else relays.push({ kind: "info", text: `[Jira ${link.key} moved from "${link.lastStatus}" to "${o.status}"${to ? ` (mapped to ${to})` : ""}; the flow is at ${state.stage}${state.pendingAsk ? `, waiting on ${state.pendingAsk}` : ""} — information only]` });
 	}
 	return { relays, seenUntil: seen, seenCommentId: seenId, lastStatus: o.status || link.lastStatus || "" };
