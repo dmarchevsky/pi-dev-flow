@@ -4,6 +4,8 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.102.0] - 2026-12-05
+
 **Verification is planned, deploys only what the change needs, and can run on one instance per flow.**
 
 ### Added
