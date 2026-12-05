@@ -4,6 +4,10 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.103.0] - 2026-12-05
+
+**Jira gets the plan in the comment, mockups inline, instead of a PDF.**
+
 ### Changed
 - **The plan is posted in the Jira comment itself, with its mockups shown inline, instead of attached as a PDF.** Each new round of the plan is a "Plan vN" comment, with a line naming what changed since the version before. An image unchanged since an earlier version is shown again from its first upload. A re-rendered one goes up under a versioned name (`login-390.v3.png`), so every version's comment keeps showing its own copy. An unchanged plan is linked to, not posted again. A plan longer than a Jira comment goes out in parts. A site that refuses HTML comments gets the plan as markdown, with its images attached once each. Printing the plan to PDF with headless chromium is gone. Flows that already attached PDFs keep their numbering: after `DEV-7-plan-v2.pdf` comes plan v3.
 
