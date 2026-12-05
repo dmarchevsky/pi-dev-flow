@@ -10,6 +10,7 @@
 import type { FlowState, JiraConfig, JiraLink, JiraStage } from "../core.ts";
 import { stageOfStatus, statusForStage } from "./config.ts";
 import type { JiraComment } from "./client.ts";
+import { blockList } from "../planhtml.ts";
 
 export const MARKER = "— dev-flow ·";
 
@@ -39,6 +40,24 @@ export function formatComment(o: { slug: string; ask?: string; text: string; pla
 	if (o.attachments?.length) L.push("", `Attached: ${o.attachments.join(", ")}`);
 	if (o.ask) L.push("", `_Answer with a comment here${o.answerStatus ? `, or move the issue to **${o.answerStatus}**` : ""}._`);
 	L.push("", `${MARKER} ${o.slug}`);
+	return L.join("\n");
+}
+
+export const escHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/** The top of a mirrored comment in HTML (a comment that carries a plan with its images): the question, then the
+ *  agent's message (markdown) as HTML blocks. */
+export function commentLeadHtml(o: { ask?: string; text: string }): string[] {
+	return [...(o.ask ? [`<p><strong>dev-flow is waiting on: ${escHtml(o.ask)}</strong></p>`] : []), ...blockList(o.text.trim())];
+}
+
+/** The bottom of a mirrored comment in HTML: attachments, how to answer, and the marker that tells dev-flow's
+ *  own comments apart — on every part when a plan goes out in parts. */
+export function commentTailHtml(o: { slug: string; ask?: string; answerStatus?: string; attachments?: string[]; part?: [number, number] }): string {
+	const L: string[] = [];
+	if (o.attachments?.length) L.push(`<p>Attached: ${escHtml(o.attachments.join(", "))}</p>`);
+	if (o.ask) L.push(`<p><em>Answer with a comment here${o.answerStatus ? `, or move the issue to <strong>${escHtml(o.answerStatus)}</strong>` : ""}.</em></p>`);
+	L.push(`<p>${escHtml(MARKER)} ${escHtml(o.slug)}${o.part ? ` · part ${o.part[0]}/${o.part[1]}` : ""}</p>`);
 	return L.join("\n");
 }
 

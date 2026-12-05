@@ -1,10 +1,21 @@
-/** plan.md as a printable HTML page — the source of the plan PDF attached to a linked Jira issue. Pure, no I/O.
+/** plan.md (or any agent message) as a Jira comment body in HTML — the shapes the Atlassian MCP server converts
+ *  to Jira's document format (`contentFormat: "html"`), so the plan reads on the issue itself with its mockups
+ *  shown in place. Pure, no I/O.
  *
  *  A small CommonMark subset, enough for a plan: headings, paragraphs, fenced code, lists (nested, task boxes),
  *  pipe tables, block quotes, rules, and inline code, emphasis, links and images. Raw HTML is shown as text.
- *  Images resolve against `base` (the plan folder), so the mockups plan.md embeds print inside the PDF. */
+ *  Local images go through `img`: the caller uploads them and answers with a media id, so they render inline. */
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/** What an image in the markdown becomes: an uploaded file (media id + collection), or an external URL. */
+export type ImgRef = { id: string; collection: string; caption?: string } | { url: string };
+/** Resolve an image reference (`src` as written, `alt`); null → it is shown as text. */
+export type ImgResolver = (src: string, alt: string) => ImgRef | null;
+
+export interface RenderOpts {
+	img?: ImgResolver;
+}
 
 const FENCE = /^\s{0,3}(`{3,}|~{3,})(.*)$/;
 const HEADING = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
@@ -12,24 +23,50 @@ const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
 const QUOTE = /^\s{0,3}>\s?/;
 const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
 const TABLE_SEP = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
+const IMAGE = /!\[([^\]]*)\]\(\s*<?([^\s)>]+)>?(?:\s+"[^)]*")?\s*\)/g;
+/** a paragraph that is nothing but images: each becomes a block image */
+const ONLY_IMAGES = /^(?:\s*!\[[^\]]*\]\(\s*<?[^\s)>]+>?(?:\s+"[^)]*")?\s*\)\s*)+$/;
+
+const unref = (src: string) => {
+	try {
+		return decodeURI(src);
+	} catch {
+		return src;
+	}
+};
+
+/** An image as a block (`figure`), or null when it does not resolve. */
+function figure(src: string, alt: string, o: RenderOpts): string | null {
+	const r = o.img?.(unref(src), alt) ?? (/^https?:\/\//i.test(src) ? { url: src } : null);
+	if (!r) return null;
+	if ("url" in r) return `<p><img src="${esc(r.url)}" alt="${esc(alt)}"></p>`;
+	const cap = [alt, r.caption].filter(Boolean).join(" — ");
+	return `<figure data-type="media-single" data-layout="center" data-width="60" data-width-type="percentage"><div data-type="media" data-media-type="file" data-id="${esc(r.id)}" data-collection="${esc(r.collection)}" data-alt="${esc(alt || src)}"></div>${cap ? `<figcaption>${esc(cap)}</figcaption>` : ""}</figure>`;
+}
 
 /** Inline markdown → HTML: code spans first (their text is literal), then images, links, emphasis. */
-export function inline(text: string): string {
-	const codes: string[] = [];
-	let s = text.replace(/(`+)([\s\S]*?[^`])\1(?!`)/g, (_m, _t, c: string) => {
-		codes.push(`<code>${esc(c.trim() === "" ? c : c.replace(/^ (.*) $/, "$1"))}</code>`);
-		return `\u0000${codes.length - 1}\u0000`;
+export function inline(text: string, o: RenderOpts = {}): string {
+	const held: string[] = [];
+	const hold = (html: string) => {
+		held.push(html);
+		return `\u0000${held.length - 1}\u0000`;
+	};
+	let s = text.replace(/(`+)([\s\S]*?[^`])\1(?!`)/g, (_m, _t, c: string) => hold(`<code>${esc(c.trim() === "" ? c : c.replace(/^ (.*) $/, "$1"))}</code>`));
+	s = s.replace(IMAGE, (_m, alt: string, src: string) => {
+		const r = o.img?.(unref(src), alt) ?? (/^https?:\/\//i.test(src) ? { url: src } : null);
+		if (!r) return hold(esc(`[image: ${alt ? `${alt} — ` : ""}${src}]`));
+		if ("url" in r) return hold(`<img src="${esc(r.url)}" alt="${esc(alt)}">`);
+		return hold(`<span data-type="media-inline" data-media-type="image" data-media-id="${esc(r.id)}" data-media-collection="${esc(r.collection)}" data-alt="${esc(alt || src)}"></span>`);
 	});
 	s = esc(s);
-	s = s.replace(/!\[([^\]]*)\]\(\s*(?:&lt;)?([^\s)]+?)(?:&gt;)?(?:\s+&quot;([^)]*)&quot;)?\s*\)/g, (_m, alt: string, src: string, title?: string) => `<img src="${src}" alt="${alt}"${title ? ` title="${title}"` : ""}>`);
 	s = s.replace(/\[([^\]]+)\]\(\s*(?:&lt;)?([^\s)]+?)(?:&gt;)?(?:\s+&quot;[^)]*&quot;)?\s*\)/g, (_m, t: string, href: string) => `<a href="${href}">${t}</a>`);
 	s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)]+[^\s<).,;:!?])/g, (_m, pre: string, url: string) => `${pre}<a href="${url}">${url}</a>`);
 	s = s.replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, "<strong>$2</strong>");
 	s = s.replace(/(^|[^\w*])\*(?=\S)([^*]*?\S)\*(?!\*)/g, "$1<em>$2</em>");
 	s = s.replace(/(^|[^\w_])_(?=\S)([^_]*?\S)_(?!\w)/g, "$1<em>$2</em>");
-	s = s.replace(/~~(?=\S)([\s\S]*?\S)~~/g, "<del>$1</del>");
+	s = s.replace(/~~(?=\S)([\s\S]*?\S)~~/g, "<s>$1</s>");
 	s = s.replace(/ {2,}\n|\\\n/g, "<br>\n");
-	return s.replace(/\u0000(\d+)\u0000/g, (_m, i: string) => codes[Number(i)]);
+	return s.replace(/\u0000(\d+)\u0000/g, (_m, i: string) => held[Number(i)]);
 }
 
 const cells = (line: string) =>
@@ -51,8 +88,8 @@ const dedent = (line: string, n: number) => {
 const startsBlock = (line: string, next: string | undefined) =>
 	FENCE.test(line) || HEADING.test(line) || RULE.test(line) || QUOTE.test(line) || ITEM.test(line) || (line.includes("|") && next !== undefined && TABLE_SEP.test(next) && next.includes("-"));
 
-/** Block markdown → HTML. */
-export function blocks(md: string): string {
+/** Block markdown → the list of top-level HTML blocks. */
+export function blockList(md: string, o: RenderOpts = {}): string[] {
 	const lines = md.replace(/\r\n?/g, "\n").split("\n");
 	const out: string[] = [];
 	let i = 0;
@@ -75,7 +112,7 @@ export function blocks(md: string): string {
 		}
 		const h = line.match(HEADING);
 		if (h) {
-			out.push(`<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`);
+			out.push(`<h${h[1].length}>${inline(h[2], o)}</h${h[1].length}>`);
 			i++;
 			continue;
 		}
@@ -87,20 +124,18 @@ export function blocks(md: string): string {
 		if (QUOTE.test(line)) {
 			const body: string[] = [];
 			while (i < lines.length && lines[i].trim() && (QUOTE.test(lines[i]) || !startsBlock(lines[i], lines[i + 1]))) body.push(lines[i++].replace(QUOTE, ""));
-			out.push(`<blockquote>${blocks(body.join("\n"))}</blockquote>`);
+			// a quote holds paragraphs, lists, code and images only: a heading inside becomes bold text
+			const inner = blocks(body.join("\n"), o).replace(/<h\d>([\s\S]*?)<\/h\d>/g, "<p><strong>$1</strong></p>");
+			out.push(`<blockquote>${inner}</blockquote>`);
 			continue;
 		}
 		if (line.includes("|") && i + 1 < lines.length && TABLE_SEP.test(lines[i + 1]) && lines[i + 1].includes("-")) {
 			const head = cells(line);
-			const align = cells(lines[i + 1]).map((c) => (c.startsWith(":") && c.endsWith(":") ? "center" : c.endsWith(":") ? "right" : c.startsWith(":") ? "left" : ""));
-			const a = (k: number) => (align[k] ? ` style="text-align:${align[k]}"` : "");
 			i += 2;
 			const rows: string[][] = [];
 			while (i < lines.length && lines[i].trim() && lines[i].includes("|")) rows.push(cells(lines[i++]));
 			out.push(
-				`<table><thead><tr>${head.map((c, k) => `<th${a(k)}>${inline(c)}</th>`).join("")}</tr></thead><tbody>${rows
-					.map((r) => `<tr>${head.map((_c, k) => `<td${a(k)}>${inline(r[k] ?? "")}</td>`).join("")}</tr>`)
-					.join("")}</tbody></table>`,
+				`<table><thead><tr>${head.map((c) => `<th>${inline(c, o)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${head.map((_c, k) => `<td>${inline(r[k] ?? "", o)}</td>`).join("")}</tr>`).join("")}</tbody></table>`,
 			);
 			continue;
 		}
@@ -146,19 +181,24 @@ export function blocks(md: string): string {
 				break;
 			}
 			const start = ordered ? Number(item[2].replace(/\D/g, "")) : 1;
+			const task = (it: { lines: string[] }) => it.lines[0].match(/^\[([ xX])\]\s+(.*)$/);
+			// a list of plain one-paragraph task boxes is a Jira task list; anything richer keeps ☐/☑ as text
+			if (!ordered && items.every((it) => task(it) && it.lines.slice(1).every((x) => x.trim() && !startsBlock(x, undefined)))) {
+				const lis = items.map((it) => {
+					const t = task(it)!;
+					return `<li data-type="task-item"><input type="checkbox"${t[1] === " " ? "" : " checked"}> ${inline([t[2], ...it.lines.slice(1)].join("\n"), o)}</li>`;
+				});
+				out.push(`<ul data-type="task-list">${lis.join("")}</ul>`);
+				continue;
+			}
 			const tag = ordered ? "ol" : "ul";
 			const lis = items.map((it) => {
 				let first = it.lines[0];
-				let box = "";
 				const t = first.match(/^\[([ xX])\]\s+(.*)$/);
-				if (t) {
-					box = `<span class="box">${t[1] === " " ? "☐" : "☑"}</span> `;
-					first = t[2];
-				}
-				const body = [first, ...it.lines.slice(1)];
-				let html = blocks(body.join("\n"));
+				if (t) first = `${t[1] === " " ? "☐" : "☑"} ${t[2]}`;
+				let html = blocks([first, ...it.lines.slice(1)].join("\n"), o);
 				if (!loose) html = html.replace(/^<p>([\s\S]*?)<\/p>/, "$1");
-				return `<li${box ? ' class="task"' : ""}>${box}${html}</li>`;
+				return `<li>${html}</li>`;
 			});
 			out.push(`<${tag}${ordered && start !== 1 ? ` start="${start}"` : ""}>${lis.join("")}</${tag}>`);
 			continue;
@@ -166,44 +206,45 @@ export function blocks(md: string): string {
 		const para: string[] = [line.trim()];
 		i++;
 		while (i < lines.length && lines[i].trim() && !startsBlock(lines[i], lines[i + 1])) para.push(lines[i++].replace(/^\s+/, ""));
-		out.push(`<p>${inline(para.join("\n"))}</p>`);
+		const text = para.join("\n");
+		if (ONLY_IMAGES.test(text)) {
+			const figs = [...text.matchAll(IMAGE)].map((m) => figure(m[2], m[1], o) ?? `<p>${inline(m[0], o)}</p>`);
+			out.push(...figs);
+			continue;
+		}
+		out.push(`<p>${inline(text, o)}</p>`);
 	}
-	return out.join("\n");
+	return out;
 }
 
-const CSS = `
-@page { size: A4; margin: 16mm 14mm; }
-* { box-sizing: border-box; }
-body { font: 10.5pt/1.5 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif; color: #1f2328; margin: 0; }
-header.meta { color: #59636e; font-size: 9pt; border-bottom: 1px solid #d1d9e0; padding-bottom: 6px; margin-bottom: 14px; }
-h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 1.2em 0 0.5em; break-after: avoid; }
-h1 { font-size: 20pt; margin-top: 0; } h2 { font-size: 15pt; border-bottom: 1px solid #d1d9e0; padding-bottom: 3px; } h3 { font-size: 12.5pt; } h4, h5, h6 { font-size: 11pt; }
-p, ul, ol, table, pre, blockquote { margin: 0 0 0.8em; }
-ul, ol { padding-left: 1.6em; } li > ul, li > ol { margin: 0.2em 0; } li.task { list-style: none; margin-left: -1.3em; }
-code { font: 9pt/1.4 ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace; background: #f6f8fa; padding: 0.1em 0.3em; border-radius: 4px; }
-pre { background: #f6f8fa; padding: 10px 12px; border-radius: 6px; white-space: pre-wrap; word-break: break-word; }
-pre code { background: none; padding: 0; }
-blockquote { color: #59636e; border-left: 3px solid #d1d9e0; padding: 0 0 0 12px; margin-left: 0; }
-table { border-collapse: collapse; width: 100%; font-size: 9.5pt; }
-th, td { border: 1px solid #d1d9e0; padding: 4px 8px; text-align: left; vertical-align: top; }
-th { background: #f6f8fa; } tr { break-inside: avoid; }
-img { max-width: 100%; max-height: 235mm; break-inside: avoid; border: 1px solid #d1d9e0; border-radius: 4px; vertical-align: top; }
-a { color: #0969da; text-decoration: none; }
-hr { border: 0; border-top: 1px solid #d1d9e0; margin: 1.2em 0; }
-`;
+/** Block markdown → HTML. */
+export function blocks(md: string, o: RenderOpts = {}): string {
+	return blockList(md, o).join("\n");
+}
 
-/** The whole page: plan.md rendered under a one-line header (`meta`), images resolved against `base`. */
-export function planHtml(md: string, o: { title: string; meta?: string; base?: string }): string {
-	return [
-		"<!DOCTYPE html>",
-		'<html><head><meta charset="utf-8">',
-		o.base ? `<base href="${esc(o.base)}">` : "",
-		`<title>${esc(o.title)}</title>`,
-		`<style>${CSS}</style>`,
-		"</head><body>",
-		o.meta ? `<header class="meta">${esc(o.meta)}</header>` : "",
-		blocks(md),
-		"</body></html>",
-		"",
-	].join("\n");
+/** Pack HTML blocks into parts of at most `max` characters each, breaking before an `<h2>` when it can: a long
+ *  plan goes out as consecutive comments, each a whole number of sections. A single block over `max` is a part
+ *  of its own. */
+export function packBlocks(list: string[], max: number): string[] {
+	const sections: string[][] = [];
+	for (const b of list) {
+		if (!sections.length || b.startsWith("<h2")) sections.push([]);
+		sections.at(-1)!.push(b);
+	}
+	const parts: string[] = [];
+	let cur = "";
+	const push = (piece: string) => {
+		if (cur && cur.length + 1 + piece.length > max) {
+			parts.push(cur);
+			cur = "";
+		}
+		cur = cur ? `${cur}\n${piece}` : piece;
+	};
+	for (const sec of sections) {
+		const whole = sec.join("\n");
+		if (whole.length <= max) push(whole);
+		else for (const b of sec) push(b);
+	}
+	if (cur) parts.push(cur);
+	return parts;
 }
