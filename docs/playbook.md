@@ -125,6 +125,47 @@ its own compose project. The deploy output shows what the variables resolved to.
 port at once: the second waits up to `devLockWait` seconds, or goes alongside when `parallelDev = yes`. See
 [concurrency](concurrency.md#sharing-one-dev-stack).
 
+### One instance per flow
+
+When the machine's own app must stay out of reviews (it holds your real data), give every flow its own
+instance instead:
+
+```flow
+devInstance = per-flow      # every verify on the flow's own instance; down on the Verified? answer
+port = 8091                 # the first review instance's port
+maxInstances = 3            # ports 8091 … 8093; a fourth verify waits for one to free
+dev = BFF_PORT=$DEV_FLOW_PORT DATA_DIR=$DEV_FLOW_DATA docker compose -p app$DEV_FLOW_SUFFIX up -d --build app
+devFull = BFF_PORT=$DEV_FLOW_PORT DATA_DIR=$DEV_FLOW_DATA docker compose -p app$DEV_FLOW_SUFFIX up -d --build
+devDown = docker compose -p app$DEV_FLOW_SUFFIX down -v
+seedData = ./scripts/seed-test-user.sh "$DEV_FLOW_DATA"
+```
+
+- `$DEV_FLOW_SUFFIX` is always `-<slug>`, the first port included, and `$DEV_FLOW_DATA` is a throwaway
+  folder (`.dev-flow/<slug>/dev-data`) made before the deploy and removed with the instance.
+- `flow verify` reserves a free instance (the flow's own if it holds one), deploys and asks Verified?;
+  `flow verify --confirmed` records the answer, runs `devDown` and frees the reservation. A re-verify at
+  pre-release brings one back up and down again. All taken: verify waits up to `devLockWait`, then names
+  the holders. It never replaces another flow's instance.
+- `flow check` and `flow release` don't run `health`: only verify's deploy has something of this flow to
+  probe.
+
+### What a change deploys
+
+`flow verify` deploys what the change needs, from the paths the branch changes (since the last
+Verified? on a re-verify):
+
+| Key | Meaning |
+|---|---|
+| `noDeployPaths` | globs that need no deploy (default: `docs/`, README/CHANGELOG/CONTRIBUTING, tests). All paths match → nothing is built or deployed, and Verified? is asked and recorded without a deploy |
+| `fullDeployPaths` | globs that need the full rebuild — any match runs `devFull` instead of `dev` |
+| `devFull` | the full rebuild and redeploy (every image) |
+| `devTimeout` | seconds `dev` / `devFull` may run before it is killed (default 900) |
+
+Globs: `**` crosses folders, `*` doesn't, a glob with no `/` matches the file name anywhere, and `!glob`
+takes paths back out (`*.md !docker/agent-skills/**`: markdown an image ships is not docs). The
+plan's `flow-verify` block (`deploy = none|app|full`) can raise the scope, never lower it. With
+`verifySteps = required` in a `## plan` flow block, Approve? refuses a code plan without that block.
+
 ## Guard rules
 
 Your project's own safety rules go in a `flow-guard` block in `## global`:

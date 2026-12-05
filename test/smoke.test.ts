@@ -4208,6 +4208,7 @@ async function walkToImplement(flow: (a: string[]) => Promise<{ content: [{ text
 	const approved = await flow(["approve", "--confirmed", ...call]);
 	assert.ok(!approved.isError, approved.content[0].text);
 	await flow(["check"]);
+	mkdirSync(path.dirname(path.join(repo, ".dev-flow", slug, "worktree", file)), { recursive: true });
 	writeFileSync(path.join(repo, ".dev-flow", slug, "worktree", file), text);
 	commitWt(repo, slug);
 }
@@ -5221,4 +5222,145 @@ test("flow abort --purge removes a dropped feature on the operator's word and le
 	assert.ok(!existsSync(path.join(repo, ".dev-flow", "drop")), "the feature folder is gone");
 	assert.equal(execFileSync("git", ["-C", repo, "branch", "--list", "feat/drop"], { encoding: "utf8" }).trim(), "", "the local branch is gone");
 	assert.match(execFileSync("git", ["-C", origin, "branch", "--list", "feat/drop"], { encoding: "utf8" }), /feat\/drop/, "origin keeps its branch");
+});
+
+test("devInstance = per-flow: each verify reserves its own instance, waits when all are taken, brings it down on the Verified? answer; a re-verify brings it back", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	const port = 43000 + Math.floor(Math.random() * 2000);
+	const down = path.join(repo, "..", `${path.basename(repo)}-down`);
+	await flow([
+		"init",
+		"--write",
+		`# dev-flow\n\n## implement\n\n\`\`\`flow\ntest = node --version\nhealth = node --version\nport = ${port}\ndevInstance = per-flow\nmaxInstances = 2\ninstanceMem = 1K\ndevLockWait = 1\ndev = echo "$DEV_FLOW_PORT$DEV_FLOW_SUFFIX $DEV_FLOW_DATA" > dev-port && touch "$DEV_FLOW_DATA/seeded"\ndevDown = echo $DEV_FLOW_PORT >> ${down}\n\`\`\`\n\n## release\n\n\`\`\`flow\nmerge = merge\n\`\`\`\n`,
+	]);
+	trackPlaybook(repo);
+	writeFileSync(path.join(repo, ".git", "info", "exclude"), "dev-port\n");
+	const dp = (slug: string) => readFileSync(path.join(repo, ".dev-flow", slug, "worktree", "dev-port"), "utf8").trim().split(" ");
+	const data = (slug: string) => path.join(repo, ".dev-flow", slug, "dev-data");
+	const reg = () => JSON.parse(readFileSync(path.join(repo, ".dev-flow", "dev-ports.json"), "utf8"));
+	await walkToImplement(flow, repo, "pa");
+	// flow check does not probe health: nothing of this flow is up outside verify
+	assert.match((await flow(["check"])).content[0].text, /health: not run here/);
+	const a = await flow(["verify"]);
+	assert.ok(!a.isError, a.content[0].text);
+	assert.match(a.content[0].text, new RegExp(`reserved port ${port} for this flow's own instance`));
+	assert.match(a.content[0].text, /brought down on your answer/);
+	assert.deepEqual(dp("pa"), [`${port}-pa`, data("pa")], "the first port is the flow's own too: a suffix and its own data");
+	assert.ok(existsSync(path.join(data("pa"), "seeded")));
+	await walkToImplement(flow, repo, "pb");
+	const b = await flow(["verify"]);
+	assert.ok(!b.isError, b.content[0].text);
+	assert.equal(dp("pb")[0], `${port + 1}-pb`, "the next instance of the range, nothing of pa's touched");
+	assert.equal(dp("pa")[0], `${port}-pa`);
+	// both instances taken: the third waits (devLockWait 1s) and never replaces anyone's review
+	await walkToImplement(flow, repo, "pc");
+	const c = await flow(["verify"]);
+	assert.ok(c.isError, c.content[0].text);
+	assert.match(c.content[0].text, /no review instance is free after 1s[\s\S]*pa on port[\s\S]*pb on port/);
+	assert.ok(!existsSync(path.join(repo, ".dev-flow", "pc", "worktree", "dev-port")));
+	// pa's answer: verified, the instance goes down, its data goes, the slot frees
+	await flow(["use", "pa"]);
+	const va = await flow(["verify", "--confirmed"]);
+	assert.match(va.content[0].text, /entering pre-release/, va.content[0].text);
+	assert.match(va.content[0].text, new RegExp(`dev instance on port ${port} stopped`));
+	assert.deepEqual(readFileSync(down, "utf8").trim().split("\n"), [`${port}`]);
+	assert.ok(!existsSync(data("pa")), "the throwaway data is removed");
+	assert.equal(reg()[String(port)], undefined, "the reservation is released");
+	// pc now gets the freed instance
+	await flow(["use", "pc"]);
+	const c2 = await flow(["verify"]);
+	assert.ok(!c2.isError, c2.content[0].text);
+	assert.equal(dp("pc")[0], `${port}-pc`);
+	// pb answers; then pa's review fixes need another look: a re-verify brings an instance back up and down again
+	await flow(["use", "pb"]);
+	await flow(["verify", "--confirmed"]);
+	await flow(["use", "pa"]);
+	writeFileSync(path.join(repo, ".dev-flow", "pa", "worktree", "fix.txt"), "fix\n");
+	commitWt(repo, "pa", "fix: what the review found");
+	const re = await flow(["verify"]);
+	assert.ok(!re.isError, re.content[0].text);
+	assert.match(re.content[0].text, /a re-verify over the review fixes[\s\S]*changed since Verified\?: [0-9a-f]{7} fix: what the review found/);
+	assert.equal(dp("pa")[0], `${port + 1}-pa`, "a free instance again");
+	const reOk = await flow(["verify", "--confirmed"]);
+	assert.match(reOk.content[0].text, /re-verified[\s\S]*stopped/, reOk.content[0].text);
+	assert.equal(reg()[String(port + 1)], undefined);
+	rmSync(down, { force: true });
+});
+
+test("verify deploys what the change needs: nothing for docs, devFull for fullDeployPaths, the plan's flow-verify raises it and its steps are in Verified?", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	await flow(["init", "--write", "# dev-flow\n\n## implement\n\n```flow\ntest = node --version\ndev = touch dev-up\ndevFull = touch full-up\nfullDeployPaths = infra/**\n```\n\n## release\n\n```flow\nmerge = merge\n```\n"]);
+	trackPlaybook(repo);
+	writeFileSync(path.join(repo, ".git", "info", "exclude"), "dev-up\nfull-up\n");
+	const up = (slug: string, f: string) => existsSync(path.join(repo, ".dev-flow", slug, "worktree", f));
+	// docs only: nothing deployed, and the answer records without a deploy
+	await walkToImplement(flow, repo, "dd", "docs/guide.md", "# guide\n");
+	const d = await flow(["verify"]);
+	assert.ok(!d.isError, d.content[0].text);
+	assert.match(d.content[0].text, /nothing was deployed: this change needs no running app[\s\S]*deploy scope: none — every changed path needs no deploy \(docs\/guide\.md\)/);
+	assert.ok(!up("dd", "dev-up"));
+	const dc = await flow(["verify", "--confirmed"]);
+	assert.match(dc.content[0].text, /entering pre-release/, dc.content[0].text);
+	assert.ok(!up("dd", "dev-up"), "the answer is recorded without a deploy nobody needs");
+	// a change to what the full rebuild builds runs devFull
+	await walkToImplement(flow, repo, "ff", "infra/pin.txt", "2.0\n");
+	const f = await flow(["verify"]);
+	assert.match(f.content[0].text, /devFull ran \(touch full-up\)/, f.content[0].text);
+	assert.ok(up("ff", "full-up") && !up("ff", "dev-up"));
+	// the plan raises the scope, and its steps are what the operator is asked over
+	await walkToImplement(flow, repo, "pp");
+	writeFileSync(path.join(repo, ".dev-flow", "pp", "plan", "plan.md"), "# plan\n\n## Verify\n\n```flow-verify\ndeploy = full\nprofiles = google\n- [ ] open Settings and see the new field\n- [ ] save; issue #12 stays fixed\n```\n");
+	const p = await flow(["verify", "--replace"]); // one shared stack here, held by ff's review: the operator's word
+	assert.match(p.content[0].text, /devFull ran/, p.content[0].text);
+	assert.match(p.content[0].text, /the operator checks \(plan's flow-verify\): 1\. open Settings and see the new field 2\. save; issue #12 stays fixed/);
+	assert.match(p.content[0].text, /deploy scope: full — the plan's flow-verify says deploy = full/);
+});
+
+test("verifySteps = required: Approve? refuses a code plan without a flow-verify block", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	await flow(["init", "--write", "# dev-flow\n\n## plan\n\n```flow\nverifySteps = required\n```\n\n## implement\n\n```flow\ntest = node --version\n```\n\n## release\n\n```flow\nmerge = merge\n```\n"]);
+	await flow(["start", "vs"]);
+	const planMd = path.join(repo, ".dev-flow", "vs", "plan", "plan.md");
+	mkdirSync(path.dirname(planMd), { recursive: true });
+	writeFileSync(planMd, "# plan\n");
+	const no = await flow(["approve", "--confirmed"]);
+	assert.ok(no.isError && /plan\.md has no flow-verify block/.test(no.content[0].text), no.content[0].text);
+	writeFileSync(planMd, "# plan\n\n```flow-verify\ndeploy = sometimes\n- [ ] look\n```\n");
+	assert.match((await flow(["approve", "--confirmed"])).content[0].text, /deploy = sometimes is not none, app or full/);
+	writeFileSync(planMd, "# plan\n\n```flow-verify\ndeploy = app\n- [ ] the new button shows on Settings\n```\n");
+	const ok = await flow(["approve", "--confirmed"]);
+	assert.ok(!ok.isError, ok.content[0].text);
+});
+
+test("behaviour committed after the review re-arms it before Verified?; docs after it do not", async () => {
+	const pi = makePi({ review: false });
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	await flow(["init", "--write", TEST_MD]);
+	trackPlaybook(repo);
+	await walkToImplement(flow, repo, "rr");
+	await flow(["review", "done", "PASS"]);
+	const wt = path.join(repo, ".dev-flow", "rr", "worktree");
+	mkdirSync(path.join(wt, "docs"), { recursive: true });
+	writeFileSync(path.join(wt, "docs", "note.md"), "a note\n");
+	commitWt(repo, "rr", "docs: note");
+	const docsOnly = await flow(["verify"]);
+	assert.ok(!docsOnly.isError, docsOnly.content[0].text);
+	writeFileSync(path.join(wt, "feature.ts"), "export const x = 1;\n");
+	commitWt(repo, "rr", "feat: added mid-verify");
+	const re = await flow(["verify"]);
+	assert.ok(re.isError, re.content[0].text);
+	assert.match(re.content[0].text, /commits since the review \([0-9a-f]{7}\) change feature\.ts — the review covers the tree it read/);
+	await flow(["review", "done", "PASS — feature.ts reviewed"]);
+	assert.ok(!(await flow(["verify"])).isError);
 });

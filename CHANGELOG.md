@@ -4,6 +4,16 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+**Verification is planned, deploys only what the change needs, and can run on one instance per flow.**
+
+### Added
+- **The plan says how the change is verified.** A `flow-verify` block in plan.md lists what the operator checks, how much needs deploying (`deploy = none | app | full`) and any compose profiles the check needs. Verified? lists those steps, and a re-verify also lists the commits since the last Verified?. With `verifySteps = required` in the playbook's `## plan` flow block, Approve? refuses a code plan without the block.
+- **One review instance per flow (`devInstance = per-flow`).** Every `flow verify` reserves the flow's own instance: its own port from `port … port + maxInstances - 1`, `$DEV_FLOW_SUFFIX` always set, and throwaway data in `$DEV_FLOW_DATA`. Verify holds it through the Verified? answer, and `flow verify --confirmed` runs `devDown`, removes the data and frees it. A re-verify at pre-release brings an instance back up and down again. When all instances are taken, verify waits up to `devLockWait`; it never replaces another flow's review. `flow check` and `flow release` don't run `health` in this mode.
+- **`devFull`, `fullDeployPaths`, `noDeployPaths`.** Verify deploys nothing when every changed path needs no deploy (docs and tests by default), so Verified? can be recorded without a deploy. It runs `devFull` instead of `dev` when the change reaches `fullDeployPaths`, so a full rebuild goes through the gate instead of a hand-typed command. `devTimeout` lets the deploy run longer than the default 15 minutes, for a first full image build.
+
+### Changed
+- **Behaviour committed after the review re-arms it.** `flow verify` refuses when commits after `flow review done` change code the review never read, and names the files. Docs and tests committed after it don't count.
+
 ## [0.101.3] - 2026-12-04
 
 **Moving a Jira issue on approves even when the agent asked in its own words.**

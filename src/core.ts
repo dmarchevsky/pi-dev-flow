@@ -112,8 +112,12 @@ export interface Commands {
 	run?: string;
 	/** Deploy to a dev/staging environment before verification — operator reviews the running dev app. */
 	dev?: string;
-	/** Stop a dev instance this flow started on a non-default port (run by flow finish). */
+	/** Stop a dev instance this flow started on a non-default port (run by flow finish) — with `devInstance = per-flow`,
+	 *  every flow's own instance, right after the operator's Verified? answer. */
 	devDown?: string;
+	/** The full rebuild and redeploy (every image, not the app alone) — verify runs it instead of `dev` when the
+	 *  change reaches `fullDeployPaths` or the plan's flow-verify block says `deploy = full`. */
+	devFull?: string;
 	/** Print the commit the deployed app serves — verify refuses when it is not the worktree's HEAD. */
 	servedBuild?: string;
 }
@@ -209,6 +213,8 @@ export interface Config {
 	healthWait: number;
 	/** Seconds a verify waits for another flow's deploy on the same port to finish before it gives up (playbook `devLockWait`). */
 	devLockWait: number;
+	/** Seconds the `dev` / `devFull` deploy may run before it is killed (playbook `devTimeout`; default 900 — a full image rebuild can need more). */
+	devTimeout?: number;
 	/** The dev deploy's default port (playbook `port`). Unset: dev-flow cannot run a second instance, only name who holds the stack. */
 	devPort?: number;
 	/** Can two dev instances run side by side (playbook `parallelDev`)? undefined = the playbook does not say. */
@@ -216,6 +222,17 @@ export interface Config {
 	/** Bytes one dev instance needs (playbook `instanceMem` / `instanceDisk`, e.g. 2G) — the side-by-side feasibility check. */
 	instanceMem?: number;
 	instanceDisk?: number;
+	/** `per-flow`: every verify deploys the flow's own instance (its own port, $DEV_FLOW_SUFFIX always set, $DEV_FLOW_DATA),
+	 *  held as a reservation until the Verified? answer and brought down with devDown then. `shared` (default): one stack. */
+	devInstance?: "shared" | "per-flow";
+	/** per-flow: review instances that may run at once — ports `port` … `port + maxInstances - 1` (default 2). */
+	maxInstances?: number;
+	/** Globs a change may touch and need no deploy at verify (default: docs and tests — nonDeployPath). */
+	noDeployPaths?: string[];
+	/** Globs whose change needs the full redeploy (`devFull`). */
+	fullDeployPaths?: string[];
+	/** `required`: Approve? refuses a code plan with no flow-verify block (what the operator checks, deploy scope). */
+	verifySteps?: "required" | "optional";
 	release: { review: string; changelog?: string; releases?: boolean; artifact?: string; preflight?: string; merge?: MergeStyle | "any"; /** `until-release`: a standing yolo never answers Release? (gh#176) */ yolo?: "all" | "until-release"; /** `always`: finish runs the closing reflection even on a flow with no friction */ reflect?: "always" | "on-friction"; /** who decides versioned vs unreleased: asked with Verified? (`ask`, default) or fixed by the playbook (gh#198) */ version?: "ask" | "versioned" | "unversioned"; /** `on-change` (default): Release? answers itself when nothing but release prep changed since Verified? and the version choice is on record; `always` asks it every time (gh#198) */ ask?: "always" | "on-change"; /** `prep-skip` (default): green checks survive a commit that touches only release-prep files; `always` re-runs them */ recheck?: "always" | "prep-skip"; /** `on-change` (default): Finish? answers itself on a clean flow (quiet reflection, no open release items, nothing skipped); `always` asks it every time */ finish?: "always" | "on-change"; /** `gate` (default): on GitHub `flow release` pushes, opens the PR, waits for CI, merges and tags itself; `manual`: the agent runs those steps */ publish?: "gate" | "manual"; /** `ci` (default): the gate tags only once the merge commit's CI is green — a tag publishes from it (gh#271); `none`: tag right after the merge */ tagWait?: "ci" | "none" };
 	mainHook: boolean; // flow init installs a pre-commit hook blocking main commits
 	/** `inject` (default): the class default timeout is armed silently on every shell call.
@@ -302,6 +319,14 @@ export function stageReference(stage: Stage): string {
 export function healthProbe(c: Config): string | undefined {
 	return c.checkList.find((x) => x.name === "health")?.cmd;
 }
+
+/** Each flow verifies on its own instance, up only between flow verify and the Verified? answer. */
+export const perFlowDev = (c: Config): boolean => c.devInstance === "per-flow" && !!c.commands.dev;
+
+/** The checks that gate implement and release. A per-flow instance is up only while verify holds it, so its
+ *  health probe belongs to verify's deploy alone: run anywhere else it reads whatever else answers on that port
+ *  (lettuce's flow check reported health PASS against another flow's build, four flows in a row). */
+export const tierOneChecks = (c: Config): StageCheck[] => (perFlowDev(c) ? c.checkList.filter((x) => x.name !== "health") : c.checkList);
 
 /** A playbook number of seconds, or undefined when it is not a usable non-negative number. */
 export function toSeconds(raw: unknown): number | undefined {
@@ -451,6 +476,12 @@ export function approveGate(state: FlowState, cfg: Config, planFiles: string[], 
 			});
 		if (unrendered.length) errs.push(`mockups without an embedded render — ${unrendered.join(", ")} (render each screen and name the shot after it: <screen>-<width>.png, or delete the html if that screen was dropped)`);
 	}
+	if (cfg.verifySteps === "required" && !state.patch && !state.docs && planDoc !== undefined) {
+		const v = parsePlanVerify(planDoc);
+		if (!v) errs.push(`plan.md has no flow-verify block — the plan says how the change is verified: a fenced \`\`\`flow-verify block with deploy = none|app|full and the operator's steps as - [ ] lines (playbook verifySteps = required)`);
+		else if (!v.steps.length) errs.push("the plan's flow-verify block lists no steps — one - [ ] line per thing the operator checks (for deploy = none: what they check instead of a running app)");
+		else if (v.errors.length) errs.push(`the plan's flow-verify block: ${v.errors.join("; ")}`);
+	}
 	if (foreignLinks.length)
 		errs.push(`mockups link another feature's worktree — ${foreignLinks.join(", ")}: that branch drifts and is removed at its finish; at plan link the main checkout's stylesheet (this feature's worktree does not exist until approve) and re-render`);
 	return errs;
@@ -487,7 +518,7 @@ export function verifyGate(state: FlowState, cfg: Config, branch?: BranchState |
 				? `nothing committed on the feature branch, and ${branch.unreleased.since ? `nothing landed on the default branch since ${branch.unreleased.since}` : "the default branch has nothing to release"} — there is nothing to verify or release`
 				: "nothing committed on the feature branch yet — commit as you go, verify proves a committed state",
 		);
-	if (!skipsChecks(state)) for (const c of cfg.checkList) if (!state.checks[c.name]?.ok) errs.push(`check "${c.name}" has not passed — run flow check${state.docs ? ` (a docs flow whose diff reaches code: ${state.docsCode!.slice(0, 4).join(", ")}${state.docsCode!.length > 4 ? ` +${state.docsCode!.length - 4}` : ""})` : ""}`);
+	if (!skipsChecks(state)) for (const c of tierOneChecks(cfg)) if (!state.checks[c.name]?.ok) errs.push(`check "${c.name}" has not passed — run flow check${state.docs ? ` (a docs flow whose diff reaches code: ${state.docsCode!.slice(0, 4).join(", ")}${state.docsCode!.length > 4 ? ` +${state.docsCode!.length - 4}` : ""})` : ""}`);
 	const pend = openItemsNote(cfg, state, "implement");
 	if (pend) errs.push(`tier-2 checklist not confirmed — ${pend}; confirm them with the operator, then run flow verify`);
 	return errs;
@@ -728,7 +759,7 @@ export function reviewOwed(state: FlowState, cfg: Config): string | null {
 export function preReleaseGate(state: FlowState, cfg: Config, prep: ReleasePrep): string[] {
 	const errs: string[] = [];
 	if (state.stage !== "pre-release") errs.push(`stage is "${state.stage}", the release gate only applies to "pre-release"`);
-	if (!skipsChecks(state)) for (const c of cfg.checkList) if (!state.checks[c.name]?.ok) errs.push(`check "${c.name}" has not passed — run flow check${state.docs ? ` (a docs flow whose diff reaches code: ${state.docsCode!.slice(0, 4).join(", ")}${state.docsCode!.length > 4 ? ` +${state.docsCode!.length - 4}` : ""})` : ""}`);
+	if (!skipsChecks(state)) for (const c of tierOneChecks(cfg)) if (!state.checks[c.name]?.ok) errs.push(`check "${c.name}" has not passed — run flow check${state.docs ? ` (a docs flow whose diff reaches code: ${state.docsCode!.slice(0, 4).join(", ")}${state.docsCode!.length > 4 ? ` +${state.docsCode!.length - 4}` : ""})` : ""}`);
 	const pend = openItemsNote(cfg, state, "pre-release");
 	if (pend) errs.push(`tier-2 checklist not confirmed — ${pend}; confirm them with the operator, then run flow release`);
 	if (prep.conflictMarkers?.length && !prep.noMarkerCheck)
@@ -829,6 +860,76 @@ export function prepFiles(cfg: Config): Set<string> {
  *  asking Release? again. Markdown outside docs/ is not here: a skill or prompt file is product in some repos. */
 export function nonBehaviourPath(f: string): boolean {
 	return /^docs\//.test(f) || /^(README|CONTRIBUTING|CHANGELOG)(\.[a-z]+)?$/i.test(f) || /(^|\/)(test|tests|__tests__|spec)\//.test(f) || /\.(test|spec)\.[a-z0-9]+$/i.test(f);
+}
+
+export type DeployScope = "none" | "app" | "full";
+const SCOPE_RANK: Record<DeployScope, number> = { none: 0, app: 1, full: 2 };
+
+/** The plan's ```flow-verify block: how much the change needs deployed for the operator's look, the compose
+ *  profiles it needs, and the steps the operator walks. null when the plan has none. */
+export interface PlanVerify {
+	deploy?: DeployScope;
+	profiles: string[];
+	steps: string[];
+	errors: string[];
+}
+
+export function parsePlanVerify(md: string): PlanVerify | null {
+	const m = md.match(/^```flow-verify[^\n]*\n([\s\S]*?)^```/m);
+	if (!m) return null;
+	const v: PlanVerify = { profiles: [], steps: [], errors: [] };
+	for (const raw of m[1].split("\n")) {
+		const step = raw.trim().match(/^-\s*(?:\[[ xX]\]\s*)?(.+)$/);
+		if (step) {
+			v.steps.push(step[1].trim());
+			continue;
+		}
+		const line = raw.replace(/(^|\s)#.*$/, "").trim(); // a key line may carry a # comment; a step keeps its #12
+		if (!line) continue;
+		const kv = line.match(/^(\w+)\s*=\s*(.*)$/);
+		if (kv?.[1] === "deploy") {
+			const d = kv[2].trim().toLowerCase();
+			if (d === "none" || d === "app" || d === "full") v.deploy = d;
+			else v.errors.push(`deploy = ${kv[2].trim()} is not none, app or full`);
+		} else if (kv?.[1] === "profiles") v.profiles = kv[2].split(/[\s,]+/).filter(Boolean);
+		else v.errors.push(`"${line}" is neither key = value (deploy, profiles) nor a - [ ] step`);
+	}
+	return v;
+}
+
+/** A playbook path glob: `**` crosses directories, `*` and `?` do not; a glob with no slash matches the basename. */
+export function pathGlob(glob: string, file: string): boolean {
+	const g = glob.replace(/^\.\//, "");
+	const re = g
+		.split("**")
+		.map((part) => part.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]"))
+		.join(".*");
+	return new RegExp(`^${re}$`).test(g.includes("/") ? file : path.basename(file));
+}
+
+/** A path whose change needs nothing deployed for the operator's look: the playbook's noDeployPaths, else docs and tests (nonBehaviourPath — markdown elsewhere can be product: a skill an image ships). */
+export const noDeployPath = (cfg: Config, f: string): boolean => (cfg.noDeployPaths ? inPathList(cfg.noDeployPaths, f) : nonBehaviourPath(f));
+
+/** A playbook glob list: the path matches one glob and no `!glob` (`*.md !docker/agent-skills/**` — markdown the
+ *  image ships is not docs). */
+export function inPathList(globs: string[], f: string): boolean {
+	const neg = globs.filter((g) => g.startsWith("!")).map((g) => g.slice(1));
+	return globs.some((g) => !g.startsWith("!") && pathGlob(g, f)) && !neg.some((g) => pathGlob(g, f));
+}
+
+/** How much verify deploys, from what changed: nothing when every path needs no deploy, the full redeploy when one
+ *  reaches fullDeployPaths, else the app (`dev`). The plan's flow-verify `deploy` can raise it (a profile to test,
+ *  a pin only the full rebuild picks up), never lower it below what the diff shows. */
+export function deployScope(cfg: Config, changed: string[], planDeploy?: DeployScope): { scope: DeployScope; why: string } {
+	const full = changed.filter((f) => cfg.fullDeployPaths && inPathList(cfg.fullDeployPaths, f));
+	const app = changed.filter((f) => !noDeployPath(cfg, f));
+	// no changed path at all (an empty commit, a re-verify asked over the same tree): no evidence it needs nothing — deploy as before
+	const diff: DeployScope = full.length ? "full" : app.length || !changed.length ? "app" : "none";
+	const list = (fs: string[]) => `${fs.slice(0, 4).join(", ")}${fs.length > 4 ? ` +${fs.length - 4}` : ""}`;
+	const diffWhy = full.length ? `the change reaches ${list(full)} (fullDeployPaths)` : app.length ? `the change reaches ${list(app)}` : changed.length ? `every changed path needs no deploy (${list(changed)})` : "no changed path to judge by";
+	if (planDeploy && SCOPE_RANK[planDeploy] > SCOPE_RANK[diff]) return { scope: planDeploy, why: `the plan's flow-verify says deploy = ${planDeploy} (${diffWhy})` };
+	if (planDeploy && SCOPE_RANK[planDeploy] < SCOPE_RANK[diff]) return { scope: diff, why: `${diffWhy} — more than the plan's deploy = ${planDeploy}` };
+	return { scope: diff, why: diffWhy };
 }
 
 /** True when every changed path is a release-prep file (and something changed): the bump and the changelog

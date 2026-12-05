@@ -513,3 +513,17 @@ test("doctor resolves a script against the package.json the command runs in (gh#
 	const root2 = buildConfig({ commands: { build: "npm run build" } });
 	assert.match(doctorFindings(root, root2, null).join("\n"), /commands\.build runs "run build" but package\.json has no such script/, "the root is still judged");
 });
+
+test("per-flow dev keys parse: devInstance, maxInstances, devTimeout, devFull, the path lists, verifySteps; doctor names a per-flow setup that cannot work", () => {
+	const md = "## plan\n```flow\nverifySteps = required\n```\n## implement\n```flow\ntest = t\ndev = up $DEV_FLOW_SUFFIX\ndevFull = full\nport = 8091\ndevInstance = per-flow\nmaxInstances = 3\ndevTimeout = 2700\nnoDeployPaths = docs/** *.md !docker/skills/**\nfullDeployPaths = docker/codex/**, VERSION\n```\n";
+	const c = mdToConfig(parseProjectMd(md));
+	assert.equal(c.devInstance, "per-flow");
+	assert.equal(c.maxInstances, 3);
+	assert.equal(c.devTimeout, 2700);
+	assert.equal(c.commands.devFull, "full");
+	assert.deepEqual(c.noDeployPaths, ["docs/**", "*.md", "!docker/skills/**"]);
+	assert.deepEqual(c.fullDeployPaths, ["docker/codex/**", "VERSION"]);
+	assert.equal(c.verifySteps, "required");
+	assert.ok(doctorFindings(mkdtempSync(path.join(tmpdir(), "pm-")), c, null).some((f) => /per-flow but no devDown/.test(f)));
+	assert.equal(mdToConfig(parseProjectMd("## implement\n```flow\ndevInstance = sometimes\n```\n")).devInstance, undefined, "junk is not a mode");
+});

@@ -97,8 +97,15 @@ Run without `--confirmed`, it deploys for your review:
    the next free port when `parallelDev = yes` and a second instance fits; otherwise it asks
    **Dev port?**: replace that deploy, or wait. See [concurrency](concurrency.md).
 3. Runs the checks (re-running any that are stale or missing), the build, the `dev` deploy, and then
-   the health probe against what it just deployed.
-4. Asks **Verified?**
+   the health probe against what it just deployed. How much it deploys follows the change: nothing
+   when every changed path is in `noDeployPaths` (docs and tests by default), `devFull` when one is in
+   `fullDeployPaths` or the plan's `flow-verify` block says `deploy = full`. See
+   [playbook → What a change deploys](playbook.md#what-a-change-deploys).
+4. Asks **Verified?**, listing the steps of the plan's `flow-verify` block, and on a re-verify the
+   commits since the last Verified?.
+
+With `devInstance = per-flow`, step 2 reserves the flow's own instance instead, and `--confirmed`
+brings it down and frees it once the answer is recorded.
 
 It refuses if:
 - no review is on record (see below);
@@ -118,7 +125,9 @@ it is on record: a `flow_stage` review worker records itself, and an inline revi
 `flow review done "<verdict>"`. Run after Verified?, every review finding changed the tree you had
 already approved and you were asked again. Reviewed first, your one look covers the tree that ships.
 Docs flows and release-only cuts owe none, `review = ""` under `## release` turns it off, and
-skipping it is your call (`flow review --skip`, asked as **Skip review?**).
+skipping it is your call (`flow review --skip`, asked as **Skip review?**). Behaviour committed after
+`flow review done` re-arms it: verify names the files and refuses until the review is recorded again
+(docs and tests committed after it do not).
 
 **At pre-release, `verify` is the re-verify:** after a late fix, it re-runs the build, deploy and
 probes on the current tree and asks Verified? again. A standing yolo never answers this, and

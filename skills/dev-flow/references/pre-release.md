@@ -13,9 +13,12 @@ and settle the scheme with the operator; never invent one.
    A flow that reached pre-release without one (started on an older dev-flow)
    runs it now: `/flow-review`, fix, `flow check`, `flow review done
    "<verdict>"`; `flow release` refuses until a review is on record.
-   - A fix that changes behaviour → `flow verify` again: it redeploys, then
-     ask **Verified?** over the fixed build and run `flow verify --confirmed`
-     on the answer (stays in pre-release; a standing yolo does not answer it).
+   - A fix that changes behaviour → `flow verify` again: it redeploys (a
+     per-flow instance is brought back up), then ask **Verified?** over the
+     fixed build — it lists the plan's steps and the commits since the last
+     Verified? — and run `flow verify --confirmed` on the answer, which brings
+     a per-flow instance down again (stays in pre-release; a standing yolo
+     does not answer it).
      `flow release` refuses while that re-verify is unanswered.
 2. **Docs**: update them to match the change.
 3. **Changelog + bump** — manifest, changelog heading and tag must agree;

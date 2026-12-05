@@ -13,7 +13,25 @@ No code edits before approval. Reads are always allowed.
    which is the operator's chance to redirect. File-by-file detail belongs
    in plan.md, not chat.
 3. **Write `.dev-flow/<slug>/plan/plan.md`** — problem, approach, files to
-   touch, test strategy, risks. Reviewable, not exhaustive.
+   touch, test strategy, risks, and **how it is verified**. Reviewable, not
+   exhaustive.
+   - The verification is planned, not improvised at Verified?: a `## Verify`
+     section with a fenced `flow-verify` block —
+     ````
+     ```flow-verify
+     deploy = app          # none | app | full
+     profiles = google     # optional: compose profiles the check needs
+     - [ ] open Settings → Image, pick sd-cpp, Save — the next draw goes to it
+     - [ ] an old chat still opens
+     ```
+     ````
+     One `- [ ]` line per thing the operator checks, in the words they will
+     see. `deploy` is how much the look needs: `none` (docs, a host script, a
+     pin checked by a read-only `--version` — say what they check instead),
+     `app` (the playbook's `dev`), `full` (`devFull`: every image rebuilt).
+     `flow verify` deploys what the diff needs and the block can only raise
+     it; Verified? lists these steps. With `verifySteps = required` in the
+     playbook's `## plan` block, Approve? refuses a code plan without it.
    - Create it as soon as the direction is confirmed and keep it current: chat
      is lost at compaction, the gate reads the file.
    - The name is the proof: `plan.md`. A preliminary direction goes inside it
