@@ -4,6 +4,9 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+### Changed
+- **Jira issues get the plan as a PDF, mockups included, one per round of the plan discussion.** dev-flow used to attach the raw `plan.md` only with the Approve? question, and Jira can't show the mockups it embeds. Other questions about the plan said "see plan.md" with nothing on the issue to see. Now, at the plan stage, each mirrored question carries the plan as it stands. A changed plan is printed to a new PDF with its mockups in it and attached as `<KEY>-plan-v1.pdf`, `-v2.pdf` and so on. An unchanged plan is named, not attached again, and a re-rendered mockup counts as a change. The issue's own seeded description gets no PDF. The approval comment attaches the approved round's PDF unless that round is already on the issue. The PDF is printed with the headless chromium the plan stage uses for mockups; `DEV_FLOW_CHROMIUM` can name the binary. With no chromium, `plan.md` and the mockups are attached as files, as before, and the note says why.
+
 ## [0.100.2] - 2026-12-04
 
 **Jira sync has one path: the Atlassian MCP server with a scoped token.**

@@ -172,6 +172,10 @@ export interface JiraLink {
 	lastStatus?: string;
 	/** sha1 of files already attached, so a re-ask does not attach them again */
 	attached?: string[];
+	/** the plan PDFs attached, oldest first: one per plan iteration (plan.md and the images it embeds) */
+	plans?: { hash: string; name: string }[];
+	/** the plan iteration the link seeded from the issue (or the roadmap draft): not a plan worth a PDF yet */
+	seeded?: string;
 	/** sha1 of the last closing message mirrored — the same message is never posted twice */
 	mirrored?: string;
 	/** the open question a watch is waiting on: armed when it was posted, `checks` made since */

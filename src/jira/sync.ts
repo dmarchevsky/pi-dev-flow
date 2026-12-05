@@ -27,10 +27,11 @@ export function answeringStatus(cfg: JiraConfig, link: JiraLink, ask: string | u
 }
 
 /** A mirrored question (or closing message) as a Jira comment, in markdown. */
-export function formatComment(o: { slug: string; ask?: string; text: string; attachments?: string[]; answerStatus?: string }): string {
+export function formatComment(o: { slug: string; ask?: string; text: string; plan?: string; attachments?: string[]; answerStatus?: string }): string {
 	const L: string[] = [];
 	if (o.ask) L.push(`**dev-flow is waiting on: ${o.ask}**`, "");
 	L.push(o.text.trim());
+	if (o.plan) L.push("", `**${o.plan}**`);
 	if (o.attachments?.length) L.push("", `Attached: ${o.attachments.join(", ")}`);
 	if (o.ask) L.push("", `_Answer with a comment here${o.answerStatus ? `, or move the issue to **${o.answerStatus}**` : ""}._`);
 	L.push("", `${MARKER} ${o.slug}`);

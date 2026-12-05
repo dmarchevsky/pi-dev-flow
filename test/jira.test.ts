@@ -1,10 +1,10 @@
 /** Jira sync: the flow-jira block, the sync decisions, the MCP client, and the gates against a fake Atlassian MCP server. */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { DEFAULT_WATCH, parseDuration, parseJiraBlock, renderJiraBlock, setJiraBlock, stageOfStatus, suggestMapping } from "../src/jira/config.ts";
 import { classifyActivity, formatComment, MARKER, nextCheckDelay, shouldMirror, slugFromIssue } from "../src/jira/sync.ts";
 import { McpClient, parseSse, type FetchLike } from "../src/jira/mcp.ts";
@@ -14,6 +14,7 @@ import { parseProjectMd, loadProject } from "../src/projectmd.ts";
 import { runFlow } from "../src/runtime/gates.ts";
 import { checkReplies, jiraSeams, mirrorClosingMessage, resetJiraClients } from "../src/runtime/jira.ts";
 import { JiraWatch } from "../src/runtime/jira-watch.ts";
+import { pdfSeams } from "../src/runtime/planpdf.ts";
 import type { JiraConfig, JiraLink } from "../src/core.ts";
 
 const CFG: JiraConfig = {
@@ -25,6 +26,19 @@ const CFG: JiraConfig = {
 	watch: [...DEFAULT_WATCH],
 	watchCap: 72 * 3600,
 };
+
+/** A stand-in chromium for every test here: it "prints" a PDF and keeps the page it was given (last.html), so
+ *  the suite neither needs nor depends on a real browser. */
+const FAKE_CHROME_DIR = mkdtempSync(path.join(tmpdir(), "jira-chrome-"));
+const FAKE_CHROME = path.join(FAKE_CHROME_DIR, "chromium");
+writeFileSync(
+	FAKE_CHROME,
+	`#!/bin/sh\nfor a in "$@"; do case "$a" in --print-to-pdf=*) out="\${a#--print-to-pdf=}";; file://*) page="\${a#file://}";; esac; done\ncp "$page" "${FAKE_CHROME_DIR}/last.html"\nprintf '%%PDF-1.4 fake' > "$out"\n`,
+);
+chmodSync(FAKE_CHROME, 0o755);
+pdfSeams.chromium = FAKE_CHROME;
+const lastPage = () => readFileSync(path.join(FAKE_CHROME_DIR, "last.html"), "utf8");
+after(() => rmSync(FAKE_CHROME_DIR, { recursive: true, force: true }));
 
 // ---------------------------------------------------------------- config
 
@@ -402,8 +416,8 @@ test("flow jira init asks project, types, mapping — then writes the block; sta
 		assert.match(ask.text, /NEEDS-OPERATOR Approve\?/);
 		const m = await mirrorClosingMessage(repo, cfg, slug, "Plan is ready — see plan.md. Approve?");
 		assert.ok(m?.posted && m.watch, JSON.stringify(m));
-		assert.deepEqual(fake.attachments.sort(), ["login.png", "plan.md"]);
-		assert.match(fake.comments.at(-1)!.body, /waiting on: Approve\?[\s\S]*move the issue to \*\*In Progress\*\*/);
+		assert.deepEqual(fake.attachments, ["DEV-7-plan-v1.pdf"], "the plan goes as one PDF");
+		assert.match(fake.comments.at(-1)!.body, /waiting on: Approve\?[\s\S]*\*\*Plan: DEV-7-plan-v1\.pdf \(attached; plan\.md with its mockups\)\*\*[\s\S]*move the issue to \*\*In Progress\*\*/);
 		assert.equal(await mirrorClosingMessage(repo, cfg, slug, "Plan is ready — see plan.md. Approve?"), null, "the same message is not posted twice");
 
 		// a teammate comments, then the operator approves in Jira
@@ -424,8 +438,8 @@ test("flow jira init asks project, types, mapping — then writes the block; sta
 		assert.match(ap.text, /Jira DEV-7 → In Progress/);
 		assert.equal(fake.status, "In Progress");
 		assert.match(ap.text, /approved plan posted/);
-		assert.match(fake.comments.at(-1)!.body, /Plan approved — the copy posted with the question is the one approved/, "an unchanged plan is not pasted twice");
-		assert.deepEqual(fake.attachments.sort(), ["login.png", "plan.md"], "nor attached twice");
+		assert.match(fake.comments.at(-1)!.body, /Plan approved — the copy posted with the question \(DEV-7-plan-v1\.pdf\) is the one approved/, "an unchanged plan is not pasted twice");
+		assert.deepEqual(fake.attachments, ["DEV-7-plan-v1.pdf"], "nor attached twice");
 		assert.equal((await checkReplies(repo, cfg, slug)).relays.length, 0, "dev-flow's own move is not read as the operator's");
 	} finally {
 		delete jiraSeams.fetch;
@@ -551,8 +565,8 @@ test("extension: a settled question is mirrored with the plan, the pi-web lease 
 		await flow(["approve"]);
 		branch = [{ type: "message", message: { role: "user", content: "go" } }, { type: "message", message: { role: "assistant", content: [{ type: "text", text: "The plan is ready. Approve?" }] } }];
 		await fire("agent_settled");
-		assert.ok(shown.some((s) => /posted to Jira DEV-3 with plan\.md/.test(s)), shown.join("\n"));
-		assert.deepEqual(fake.attachments, ["plan.md"]);
+		assert.ok(shown.some((s) => /posted to Jira DEV-3 with DEV-3-plan-v1\.pdf/.test(s)), shown.join("\n"));
+		assert.deepEqual(fake.attachments, ["DEV-3-plan-v1.pdf"]);
 		assert.equal(leases.length, 1);
 		assert.equal(leases[0].isActive(), true, "the lease keeps the session alive while the question waits");
 		fake.comments.push({ id: "20003", author: { accountId: "me", displayName: "Dima" }, body: "Approved", created: new Date(Date.now() + 60_000).toISOString() });
@@ -750,10 +764,10 @@ test("the approved plan reaches the issue when the approval came in chat with th
 		await run(["jira", "create", "--summary=Setup wizard", "--confirmed"]);
 		const ap = await run(["approve", "--confirmed"]);
 		assert.ok(!ap.isError, ap.text);
-		assert.match(ap.text, /Jira DEV-100 → In Progress[\s\S]*approved plan posted with plan\.md/);
+		assert.match(ap.text, /Jira DEV-100 → In Progress[\s\S]*approved plan posted with DEV-100-plan-v1\.pdf/);
 		const last = fake.comments.at(-1)!.body;
 		assert.match(last, /\*\*Plan approved\*\* — implementation starts\.[^\n]*\n\n# Setup wizard\n\nAsk five questions/);
-		assert.deepEqual(fake.attachments, ["plan.md"]);
+		assert.deepEqual(fake.attachments, ["DEV-100-plan-v1.pdf"]);
 
 		// a flow linked only after approval gets the plan too
 		const s2 = sess();
@@ -761,9 +775,112 @@ test("the approved plan reaches the issue when the approval came in chat with th
 		writeFileSync(path.join(repo, ".dev-flow", "later", "plan", "plan.md"), "# Later\n\nDo it later.\n");
 		await runFlow(["approve", "--confirmed"], repo, ui, s2);
 		const linked = await runFlow(["jira", "link", "DEV-9"], repo, ui, s2);
-		assert.match(linked.text, /linked to Jira DEV-9[\s\S]*approved plan posted with plan\.md/, linked.text);
+		assert.match(linked.text, /linked to Jira DEV-9[\s\S]*approved plan posted with DEV-9-plan-v1\.pdf/, linked.text);
 		assert.match(fake.comments.at(-1)!.body, /# Later/);
 	} finally {
+		delete jiraSeams.fetch;
+		delete jiraSeams.credsFile;
+		delete jiraSeams.env;
+		resetJiraClients();
+		cleanup();
+	}
+});
+
+test("plan iterations: each new round of the plan gets its own PDF, mockups printed in; an unchanged plan is pointed to, never re-attached; the seeded brief gets none", async () => {
+	const fake = fakeAtlassian();
+	const { repo, creds, cleanup } = makeRepo();
+	jiraSeams.fetch = fake.fetch;
+	jiraSeams.credsFile = creds;
+	jiraSeams.env = {};
+	resetJiraClients();
+	try {
+		const md = path.join(repo, ".dev-flow", "project.md");
+		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), CFG));
+		const cfg = loadProject(path.join(repo, ".dev-flow")).cfg;
+		const s = sess();
+		const run = (args: string[]) => runFlow(args, repo, ui, s);
+		await run(["start", "--jira=DEV-7"]);
+		const slug = "dev-7-add-login-page";
+		const plan = path.join(repo, ".dev-flow", slug, "plan");
+
+		// a clarifying question while plan.md is still the issue's brief: no plan to show yet
+		assert.ok((await mirrorClosingMessage(repo, cfg, slug, "Email or username for login?"))?.posted);
+		assert.deepEqual(fake.attachments, []);
+		assert.doesNotMatch(fake.comments.at(-1)!.body, /Plan:/);
+
+		// round 1: a plan with a mockup, at Approve?
+		mkdirSync(path.join(plan, "mockups"));
+		writeFileSync(path.join(plan, "mockups", "login-390.png"), "png-1");
+		writeFileSync(path.join(plan, "plan.md"), "# Login page\n\nEmail + password.\n\n![login — phone](mockups/login-390.png)\n");
+		await run(["approve"]);
+		const m1 = await mirrorClosingMessage(repo, cfg, slug, "The plan is ready — see plan.md. Approve?");
+		assert.match(m1!.note, /posted to Jira DEV-7 with DEV-7-plan-v1\.pdf/);
+		assert.match(lastPage(), /<img src="mockups\/login-390\.png" alt="login — phone">/, "the mockup is printed into the PDF");
+		assert.match(lastPage(), /<base href="file:\/\/[^"]+\/plan\/">/, "against the plan folder");
+		assert.match(lastPage(), /DEV-7 · dev-flow dev-7-add-login-page · plan v1/);
+
+		// the operator asks for a change in Jira; round 2 answers it
+		writeFileSync(path.join(plan, "plan.md"), "# Login page\n\nEmail + password, plus a magic link.\n\n![login — phone](mockups/login-390.png)\n");
+		await mirrorClosingMessage(repo, cfg, slug, "Added the magic link to the plan. Approve?");
+		assert.deepEqual(fake.attachments, ["DEV-7-plan-v1.pdf", "DEV-7-plan-v2.pdf"]);
+		assert.match(fake.comments.at(-1)!.body, /\*\*Plan: DEV-7-plan-v2\.pdf \(attached; plan\.md with its mockups\)\*\*/);
+
+		// asked again with nothing changed: a pointer to v2, nothing uploaded
+		await mirrorClosingMessage(repo, cfg, slug, "Still waiting on the plan — Approve?");
+		assert.deepEqual(fake.attachments, ["DEV-7-plan-v1.pdf", "DEV-7-plan-v2.pdf"]);
+		assert.match(fake.comments.at(-1)!.body, /\*\*Plan: DEV-7-plan-v2\.pdf \(unchanged, attached earlier\)\*\*/);
+
+		// only a mockup re-rendered: that is a new round too
+		writeFileSync(path.join(plan, "mockups", "login-390.png"), "png-2");
+		await mirrorClosingMessage(repo, cfg, slug, "Re-rendered the login mockup. Approve?");
+		assert.deepEqual(fake.attachments, ["DEV-7-plan-v1.pdf", "DEV-7-plan-v2.pdf", "DEV-7-plan-v3.pdf"]);
+
+		// approval: the last round is the approved one, not attached again
+		const ap = await run(["approve", "--confirmed"]);
+		assert.ok(!ap.isError, ap.text);
+		assert.match(fake.comments.at(-1)!.body, /the copy posted with the question \(DEV-7-plan-v3\.pdf\) is the one approved/);
+		assert.equal(fake.attachments.length, 3);
+		const st = JSON.parse(readFileSync(path.join(repo, ".dev-flow", slug, "state.json"), "utf8"));
+		assert.deepEqual(
+			st.jira.plans.map((p: { name: string }) => p.name),
+			["DEV-7-plan-v1.pdf", "DEV-7-plan-v2.pdf", "DEV-7-plan-v3.pdf"],
+		);
+	} finally {
+		delete jiraSeams.fetch;
+		delete jiraSeams.credsFile;
+		delete jiraSeams.env;
+		resetJiraClients();
+		cleanup();
+	}
+});
+
+test("no chromium: plan.md and its mockups are attached as files, and the note says why there is no PDF", async () => {
+	const fake = fakeAtlassian();
+	const { repo, creds, cleanup } = makeRepo();
+	jiraSeams.fetch = fake.fetch;
+	jiraSeams.credsFile = creds;
+	jiraSeams.env = {};
+	pdfSeams.chromium = null;
+	resetJiraClients();
+	try {
+		const md = path.join(repo, ".dev-flow", "project.md");
+		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), CFG));
+		const cfg = loadProject(path.join(repo, ".dev-flow")).cfg;
+		const s = sess();
+		await runFlow(["start", "--jira=DEV-7"], repo, ui, s);
+		const plan = path.join(repo, ".dev-flow", "dev-7-add-login-page", "plan");
+		mkdirSync(path.join(plan, "mockups"));
+		writeFileSync(path.join(plan, "mockups", "login.png"), "png");
+		writeFileSync(path.join(plan, "plan.md"), "# plan\n\n![login](mockups/login.png)\n");
+		await runFlow(["approve"], repo, ui, s);
+		const m = await mirrorClosingMessage(repo, cfg, "dev-7-add-login-page", "Approve?");
+		assert.match(m!.note, /with plan\.md, login\.png; no plan PDF — no headless chromium found/);
+		assert.deepEqual(fake.attachments.sort(), ["login.png", "plan.md"]);
+		const ap = await runFlow(["approve", "--confirmed"], repo, ui, s);
+		assert.match(fake.comments.at(-1)!.body, /the copy posted with the question is the one approved/, ap.text);
+		assert.equal(fake.attachments.length, 2, "nothing attached twice");
+	} finally {
+		pdfSeams.chromium = FAKE_CHROME;
 		delete jiraSeams.fetch;
 		delete jiraSeams.credsFile;
 		delete jiraSeams.env;
