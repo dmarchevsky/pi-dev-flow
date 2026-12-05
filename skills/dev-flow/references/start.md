@@ -63,7 +63,10 @@ knobs · merge-policy state.
      ask for the token in chat.
   2. `Jira project?` → `--project=KEY`.
   3. `Issue types?` → `--types=A,B`.
-  4. `Mapping OK?` — show the proposed status mapping. The operator can
+  4. `Who answers?` → `--answerers=<account id>[,…]`, or `--answerers=token`
+     when the token is the operator's own. Only these accounts' comments
+     answer questions and grant gates.
+  5. `Mapping OK?` — show the proposed status mapping. The operator can
      change it with `--map=<Type>.<stage>=<Status>`. On their word,
      re-run with `--confirmed`.
 - **Starting from an issue.** When the operator names an issue key, run

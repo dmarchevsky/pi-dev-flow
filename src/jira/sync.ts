@@ -2,9 +2,10 @@
  * Jira sync decisions — pure, no I/O: what a mirrored comment says, which Jira activity is the operator's
  * answer, and when the watch checks next.
  *
- * Who may answer: only the token owner's account (`link.accountId`) — you, replying in Jira. dev-flow posts
- * as that same account, so its own comments are told apart by the ids it saved (`link.posted`) and by the
- * footer marker. Anyone else's comment, and any status move that answers nothing, is relayed as information.
+ * Who may answer: the accounts in the playbook's `answerers` (answererIds), by default the token owner's
+ * (`link.accountId`) — you, replying in Jira. dev-flow posts as the token's account, so its own comments are
+ * told apart by the ids it saved (`link.posted`) and by the footer marker. Anyone else's comment, and any
+ * status move that answers nothing, is relayed as information.
  */
 import type { FlowState, JiraConfig, JiraLink, JiraStage } from "../core.ts";
 import { stageOfStatus, statusForStage } from "./config.ts";
@@ -53,6 +54,13 @@ export interface Relay {
 	text: string;
 }
 
+/** The account ids whose comments are answers: the configured `answerers` (`token` = the token's own
+ *  account), else the token's account. */
+export function answererIds(cfg: Pick<JiraConfig, "answerers">, link: Pick<JiraLink, "accountId">): string[] {
+	const ids = cfg.answerers?.length ? cfg.answerers : ["token"];
+	return ids.map((a) => (a === "token" ? (link.accountId ?? "") : a)).filter(Boolean);
+}
+
 /** Read new Jira activity against the link: the relays to deliver, and the link fields to store. */
 export function classifyActivity(o: {
 	link: JiraLink;
@@ -78,7 +86,7 @@ export function classifyActivity(o: {
 		if (link.posted.includes(c.id) || c.body.includes(MARKER)) continue;
 		const body = c.body.trim();
 		if (!body) continue;
-		if (link.accountId && c.authorId === link.accountId) relays.push({ kind: "answer", text: `[Jira ${link.key} · your comment] ${body}` });
+		if (c.authorId && answererIds(cfg, link).includes(c.authorId)) relays.push({ kind: "answer", text: `[Jira ${link.key} · your comment] ${body}` });
 		else relays.push({ kind: "info", text: `[Jira ${link.key} · comment from ${c.authorName || "someone else"} — information only, not an answer] ${body}` });
 	}
 	if (o.status && link.lastStatus && o.status.toLowerCase() !== link.lastStatus.toLowerCase()) {

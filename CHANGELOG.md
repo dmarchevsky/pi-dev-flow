@@ -4,6 +4,9 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+### Fixed
+- **Your Jira comments count as answers when dev-flow posts as a separate account.** dev-flow treated only the token owner's comments as your answer. With a token made for a separate agent account, your own comments were shown as "information only" and never answered a question or approved a gate. A new `answerers` key in the `flow-jira` block names the accounts whose comments count: Jira account ids, or `token` for the token's own account (the default). `flow jira init` now asks **Who answers?** and lists the people on the project's recent issues with their account ids. A project already set up with a separate agent account adds the key by hand, or re-runs `flow jira init`.
+
 ## [0.101.1] - 2026-12-04
 
 **A reply in Jira reaches the session within about a minute.**

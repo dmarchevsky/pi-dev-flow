@@ -13,6 +13,8 @@
  *   mirror = asks                  asks (default) | all — which of the agent's closing messages become comments
  *   watch = 30m, 1h, 2h, 4h        reply-check intervals after a question; the last repeats
  *   watchCap = 72h                 stop watching this long after the question
+ *   answerers = 557058:…, token    whose comments answer dev-flow (account ids; token = the token's own account,
+ *                                  the default) — set it when dev-flow posts as a bot account and you answer as yourself
  *   probe = 1m                     while a question waits, look this often whether the issue changed (one
  *                                  small call); a change runs the full check. off = the schedule only
  *
@@ -101,6 +103,13 @@ export function parseJiraBlock(entries: { line: string; where: string }[]): { cf
 				else cfg.watchCap = s;
 				break;
 			}
+			case "answerers": {
+				const ids = list(value);
+				const bad = ids.filter((x) => x !== "token" && !/^[\w:-]{6,}$/.test(x));
+				if (!ids.length || bad.length) warn.push(`${where}: flow-jira answerers = "${value}" — expected Jira account ids or token — keeping the token's account`);
+				else cfg.answerers = ids;
+				break;
+			}
 			case "probe": {
 				const v = value.trim().toLowerCase();
 				const s = /^(off|no|none|0)$/.test(v) ? 0 : parseDuration(v);
@@ -133,6 +142,7 @@ export function renderJiraBlock(cfg: JiraConfig): string[] {
 	if (cfg.mirror !== "asks") L.push(`mirror = ${cfg.mirror}`);
 	if (cfg.watch.join() !== DEFAULT_WATCH.join()) L.push(`watch = ${cfg.watch.map(fmtDuration).join(", ")}`);
 	if (cfg.watchCap !== DEFAULT_WATCH_CAP) L.push(`watchCap = ${fmtDuration(cfg.watchCap)}`);
+	if (cfg.answerers?.length) L.push(`answerers = ${cfg.answerers.join(", ")}`);
 	if (cfg.probe !== undefined && cfg.probe !== DEFAULT_PROBE) L.push(`probe = ${cfg.probe ? fmtDuration(cfg.probe) : "off"}`);
 	return L;
 }
