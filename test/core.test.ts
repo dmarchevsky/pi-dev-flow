@@ -9,6 +9,10 @@ import { mdToConfig, parseProjectMd } from "../src/projectmd.ts";
 import { commandish, splitLine } from "../src/present.ts";
 import {
 	applyAnswer,
+	deployScope,
+	parsePlanVerify,
+	pathGlob,
+	tierOneChecks,
 	appendReflection,
 	approveGate,
 	foreignWorktreeLinks,
@@ -2246,4 +2250,42 @@ test("staleScratch: only mktemp-shaped names untouched for an hour are swept (gh
 		{ name: "build.output", mtimeMs: old },
 	], now);
 	assert.deepEqual(names, ["tmp.Xk3pQ9aZ2b", "lettuce-provider-routes.a1B2c3", "faces-9f8e7d"]);
+});
+
+test("parsePlanVerify reads the plan's flow-verify block: deploy, profiles, steps; junk is named", () => {
+	assert.equal(parsePlanVerify("# plan\n"), null);
+	const v = parsePlanVerify("# plan\n\n```flow-verify\ndeploy = full # the app-server pin\nprofiles = google, search\n- [ ] open Settings\n- see issue #12 fixed\noops\n```\n");
+	assert.deepEqual(v, { deploy: "full", profiles: ["google", "search"], steps: ["open Settings", "see issue #12 fixed"], errors: ['"oops" is neither key = value (deploy, profiles) nor a - [ ] step'] });
+});
+
+test("deployScope: docs need nothing, fullDeployPaths need devFull, the plan only raises", () => {
+	const cfg = { ...structuredClone(DEFAULTS), fullDeployPaths: ["docker/codex/**", "VERSION"] };
+	assert.equal(deployScope(cfg, ["docs/a.md", "README.md", "src/x.test.ts"]).scope, "none");
+	assert.equal(deployScope(cfg, ["docs/a.md", "src/x.ts"]).scope, "app");
+	assert.equal(deployScope(cfg, ["docker/codex/Dockerfile"]).scope, "full");
+	assert.equal(deployScope(cfg, ["sub/VERSION"]).scope, "full", "a glob with no slash matches the basename");
+	assert.equal(deployScope(cfg, []).scope, "app", "no changed path is no evidence nothing is needed");
+	assert.equal(deployScope(cfg, ["docs/a.md"], "full").scope, "full");
+	const lower = deployScope(cfg, ["src/x.ts"], "none");
+	assert.equal(lower.scope, "app");
+	assert.match(lower.why, /more than the plan's deploy = none/);
+	const own = { ...cfg, noDeployPaths: ["scripts/**", "*.md"] };
+	assert.equal(deployScope(own, ["scripts/setup.sh", "docker/agent-skills/x.md"]).scope, "none");
+	assert.equal(deployScope(own, ["docs/a.txt"]).scope, "app", "the playbook's list replaces the default");
+	const neg = { ...cfg, noDeployPaths: ["*.md", "!docker/agent-skills/**"] };
+	assert.equal(deployScope(neg, ["README.md"]).scope, "none");
+	assert.equal(deployScope(neg, ["docker/agent-skills/x.md"]).scope, "app", "a !glob takes a path back out of the list");
+});
+
+test("pathGlob: ** crosses directories, * does not", () => {
+	assert.ok(pathGlob("docs/**", "docs/a/b.md"));
+	assert.ok(!pathGlob("docs/*", "docs/a/b.md"));
+	assert.ok(pathGlob("*.md", "deep/x.md"));
+	assert.ok(!pathGlob("docker/codex/**", "docker/compose.yml"));
+});
+
+test("tierOneChecks: per-flow instances leave health to verify's deploy", () => {
+	const cfg = { ...structuredClone(DEFAULTS), checkList: [{ name: "test", cmd: "t" }, { name: "health", cmd: "h" }], commands: { dev: "d" } };
+	assert.deepEqual(tierOneChecks(cfg).map((c) => c.name), ["test", "health"]);
+	assert.deepEqual(tierOneChecks({ ...cfg, devInstance: "per-flow" }).map((c) => c.name), ["test"]);
 });

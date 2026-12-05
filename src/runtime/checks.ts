@@ -3,7 +3,7 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, rmSync, sta
 import { createServer } from "node:net";
 import { freemem } from "node:os";
 import path from "node:path";
-import { skipsChecks, AGENT_MARK, checkFingerprint, DEFAULTS, failTail, freshenChecks, healthProbe, prepOnlyChange, listFiles, needsOperator, newestTaggedVersion, parseVersion, sq, validSlug, formatSize, sideBySide, pidAlive, type BranchState, type Config, type DevSlot, type FlowState, type StageCheck } from "../core.ts";
+import { skipsChecks, perFlowDev, tierOneChecks, parsePlanVerify, type PlanVerify, AGENT_MARK, checkFingerprint, DEFAULTS, failTail, freshenChecks, healthProbe, prepOnlyChange, listFiles, needsOperator, newestTaggedVersion, parseVersion, sq, validSlug, formatSize, sideBySide, pidAlive, type BranchState, type Config, type DevSlot, type FlowState, type StageCheck } from "../core.ts";
 import { loadProject } from "../projectmd.ts";
 import { agentText, presentGate, type GateView, type StageFacts } from "../present.ts";
 import { atomicWrite, boundFeature, buildSkew, dfDir, featDir, featureEnv, sweepScratch, flagValue, gateCwd, initiated, mergeBase, now, originUrl, readState, runHealthProbe, sh, tail, worktreeAbs, writeState } from "./base.ts";
@@ -17,8 +17,40 @@ export const devPortOf = (state: FlowState, cfg: Config): number | undefined => 
  *  prefix that must not collide with the instance already running. */
 export function devEnv(root: string, state: FlowState, cfg: Config): Record<string, string> {
 	const port = devPortOf(state, cfg);
-	const side = state.devPort !== undefined && state.devPort !== cfg.devPort;
-	return { ...featureEnv(root, state), ...(port !== undefined ? { DEV_FLOW_PORT: String(port) } : {}), DEV_FLOW_INSTANCE: state.slug, DEV_FLOW_SUFFIX: side ? `-${state.slug}` : "" };
+	const per = perFlowDev(cfg);
+	// per-flow: every instance is the flow's own, the first port included — an empty suffix there would be the
+	// compose project of the operator's own stack
+	const side = per || (state.devPort !== undefined && state.devPort !== cfg.devPort);
+	const profiles = readPlanVerify(root, state.slug)?.profiles ?? [];
+	return {
+		...featureEnv(root, state),
+		...(port !== undefined ? { DEV_FLOW_PORT: String(port) } : {}),
+		DEV_FLOW_INSTANCE: state.slug,
+		DEV_FLOW_SUFFIX: side ? `-${state.slug}` : "",
+		...(per ? { DEV_FLOW_DATA: devDataDir(root, state.slug) } : {}),
+		...(profiles.length ? { DEV_FLOW_PROFILES: profiles.join(",") } : {}),
+	};
+}
+
+/** A per-flow instance's throwaway data: made before its deploy, removed when it is brought down. */
+export const devDataDir = (root: string, slug: string) => path.join(featDir(root, slug), "dev-data");
+
+/** The flow's plan/plan.md flow-verify block, or null (no plan, no block). */
+export function readPlanVerify(root: string, slug: string): PlanVerify | null {
+	try {
+		return parsePlanVerify(readFileSync(path.join(featDir(root, slug), "plan", "plan.md"), "utf8"));
+	} catch {
+		return null;
+	}
+}
+
+/** Paths the branch changes since `base` (committed), plus what sits uncommitted. null when git cannot answer. */
+export async function changedPaths(cwd: string, base: string, withDirty = true): Promise<string[] | null> {
+	const committed = await sh(`git diff --name-only ${sq(base)} HEAD`, cwd);
+	if (!committed.ok) return null;
+	const dirty = withDirty ? await sh("git status --porcelain", cwd) : null;
+	const paths = [...committed.out.split("\n"), ...(dirty?.ok ? dirty.out.split("\n").map((l) => l.slice(3).replace(/^.* -> /, "")) : [])].map((p) => p.trim().replace(/^"|"$/g, "")).filter(Boolean);
+	return [...new Set(paths)];
 }
 
 // ---------------------------------------------------------------- dev stack registry
@@ -33,7 +65,9 @@ export const slotKey = (port: number | undefined) => (port === undefined ? "defa
  *  and the next flow redeploys over it. Returns the note for the gate's result ("" when nothing ran). */
 export async function releaseDevSlot(root: string, state: FlowState, cfg: Config): Promise<string> {
 	let note = "";
-	if (state.devPort !== undefined && state.devPort !== cfg.devPort) {
+	const per = perFlowDev(cfg);
+	const holds = per && (state.devPort !== undefined || Object.values(readDevPorts(root)).some((v) => v.slug === state.slug));
+	if (holds || (!per && state.devPort !== undefined && state.devPort !== cfg.devPort)) {
 		if (cfg.commands.devDown) {
 			const down = await sh(cfg.commands.devDown, gateCwd(root, state), 5 * 60_000, devEnv(root, state, cfg));
 			note = down.ok ? ` dev instance on port ${state.devPort} stopped (${cfg.commands.devDown}).` : ` dev instance on port ${state.devPort} did NOT stop (${cfg.commands.devDown}) — stop it by hand:\n${tail(down.out)}\n`;
@@ -43,7 +77,72 @@ export async function releaseDevSlot(root: string, state: FlowState, cfg: Config
 		for (const k of Object.keys(reg)) if (reg[k].slug === state.slug) delete reg[k];
 	});
 	releaseDevLock(root, slotKey(devPortOf(state, cfg)), state.slug);
+	if (per) {
+		// the instance's data was throwaway by design; containers may leave files only root can remove — say so, never fail on it
+		const data = devDataDir(root, state.slug);
+		if (existsSync(data))
+			try {
+				rmSync(data, { recursive: true, force: true });
+			} catch (e) {
+				note += ` its data ${data} was not removed (${(e as Error).message.split("\n")[0]}) — let devDown clear it, or remove it by hand.`;
+			}
+		delete state.devPort;
+		delete state.reviewDeploy;
+	}
 	return note;
+}
+
+/** per-flow: reserve a review instance for this flow — the one it already holds, else the first free port of
+ *  `port` … `port + maxInstances - 1` — and take that port's deploy lock. Every instance busy (or the machine
+ *  short of the RAM/disk one needs): wait up to `devLockWait`, polling — a holder frees its instance on its
+ *  Verified? answer. Never replaces another flow's instance: each is somebody's review. */
+export async function claimInstance(o: GateCtx, state: FlowState, pollMs = DEV_LOCK_POLL_MS): Promise<{ key: string; note: string } | RunResult> {
+	const { root, cfg } = o;
+	if (cfg.devPort === undefined) return { text: "verify gate FAILED:\n- devInstance = per-flow needs a `port` in the playbook's ## implement flow block — the first review instance's port; dev-flow exports each instance's to dev/health as $DEV_FLOW_PORT", isError: true };
+	const max = cfg.maxInstances ?? 2;
+	const start = Date.now();
+	for (;;) {
+		const reg = readDevPorts(root);
+		const mine = Object.entries(reg).find(([k, v]) => v.slug === state.slug && /^\d+$/.test(k))?.[0];
+		const ports = [...new Set([...(mine ? [Number(mine)] : []), ...Array.from({ length: max }, (_, i) => cfg.devPort! + i)])];
+		const busy: string[] = [];
+		let room: string | null = null;
+		for (const p of ports) {
+			const key = slotKey(p);
+			const holder = reg[key];
+			if (holder && holder.slug !== state.slug) {
+				busy.push(`${holder.slug} on port ${p} (${holder.deploying ? "deploying" : `up since ${ago(holder.at)}`})`);
+				continue;
+			}
+			const ours = holder?.slug === state.slug;
+			if (!ours) {
+				if (!(await portFree(p))) {
+					busy.push(`port ${p} (in use outside dev-flow)`);
+					continue;
+				}
+				if (room === null) {
+					const side = sideBySide({ cfg: { ...cfg, parallelDev: true }, nextPort: p, memAvail: memAvailable(), diskFree: diskFreeAt(root) });
+					room = side.ok ? "" : side.why.join("; ");
+				}
+				if (room) continue;
+			}
+			const got = tryDevLock(root, key, state.slug);
+			if (!got.ok) {
+				busy.push(`${got.heldBy.slug} deploying on port ${p}`);
+				continue;
+			}
+			state.devPort = p;
+			writeState(root, state);
+			const waited = Date.now() - start > pollMs ? `, after waiting ${Math.round((Date.now() - start) / 1000)}s for a free one` : "";
+			return { key, note: ours ? `dev: this flow's own instance on port ${p}${waited}` : `dev: reserved port ${p} for this flow's own instance (devInstance = per-flow${waited})` };
+		}
+		if (Date.now() - start >= cfg.devLockWait * 1000)
+			return {
+				text: `verify gate FAILED:\n- no review instance is free after ${cfg.devLockWait}s (devLockWait, maxInstances ${max}): ${[...busy, ...(room ? [`no room for another: ${room}`] : [])].join("; ")} — nothing of this flow was built or deployed. Each holder frees its instance on its own Verified? answer: rerun flow verify then (flow status shows them), or ask the operator whether one can be stopped.`,
+				isError: true,
+			};
+		await sleep(pollMs);
+	}
 }
 
 export function readDevPorts(root: string): Record<string, DevSlot> {
@@ -355,7 +454,7 @@ export async function catchUp(root: string, state: FlowState, cfg: Config, confi
  * `health` is left to the post-deploy probe when there is a deploy to prove: probing twice only waits twice. */
 export function pendingChecks(state: FlowState, cfg: Config): StageCheck[] {
 	if (skipsChecks(state)) return [];
-	return cfg.checkList.filter((c) => !state.checks[c.name]?.ok && !(c.name === "health" && healthRerunsAfterDeploy(cfg)));
+	return tierOneChecks(cfg).filter((c) => !state.checks[c.name]?.ok && !(c.name === "health" && healthRerunsAfterDeploy(cfg)));
 }
 
 /** Run tier-1 checks in the feature cwd and record each result (health seeds first, as `flow health` does). */

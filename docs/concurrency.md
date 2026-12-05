@@ -58,6 +58,11 @@ instance fits. Otherwise it waits for the first deploy to finish, for up to `dev
 Finished and aborted flows hold no port. `flow finish` stops an extra-port instance with `devDown`.
 Playbook setup is in [playbook → Dev port](playbook.md#dev-port-and-parallel-flows).
 
+With `devInstance = per-flow` there is no shared stack to ask about: each verify reserves its own
+instance from `port … port + maxInstances - 1`, holds it through the Verified? answer and brings it down
+on that answer (`devDown`, then its `$DEV_FLOW_DATA` is removed). When every instance is taken, verify
+waits for one to free, up to `devLockWait`. See [playbook → One instance per flow](playbook.md#one-instance-per-flow).
+
 ## Reviewing what will ship
 
 Parallel flows release while others are still working. So `flow verify` rebases a branch that fell

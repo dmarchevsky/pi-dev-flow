@@ -43,7 +43,9 @@ const KEYMAP: Record<string, Record<string, string>> = {
 		"versioning.file": "versioning.file",
 		"versioning.pattern": "versioning.pattern",
 	},
-	plan: {},
+	plan: {
+		verifySteps: "verifySteps", // required | optional (default) — must a code plan carry a flow-verify block?
+	},
 	implement: {
 		setup: "commands.setup",
 		test: "commands.test",
@@ -54,11 +56,17 @@ const KEYMAP: Record<string, Record<string, string>> = {
 		dev: "commands.dev",
 		healthWait: "healthWait", // seconds the post-deploy probe may keep retrying (#42)
 		devLockWait: "devLockWait", // seconds a verify waits for another flow's deploy on its port to finish
+		devTimeout: "devTimeout", // seconds the dev / devFull deploy may run before it is killed (default 900)
 		port: "devPort", // the dev deploy's default port — exported to dev/health as $DEV_FLOW_PORT
 		parallelDev: "parallelDev", // yes | no — can two dev instances run side by side?
 		instanceMem: "instanceMem", // what one dev instance needs, e.g. 2G — the side-by-side check
 		instanceDisk: "instanceDisk",
-		devDown: "commands.devDown", // stops a flow's non-default-port instance at finish
+		devDown: "commands.devDown", // stops a flow's non-default-port instance at finish (per-flow: after Verified?)
+		devFull: "commands.devFull", // the full rebuild/redeploy, run instead of dev when the change reaches fullDeployPaths
+		devInstance: "devInstance", // shared (default) | per-flow — every verify on its own instance, brought down after Verified?
+		maxInstances: "maxInstances", // per-flow: how many review instances may run at once (ports port … port+N-1)
+		noDeployPaths: "noDeployPaths", // globs a change may touch and need no deploy at verify (default: docs and tests)
+		fullDeployPaths: "fullDeployPaths", // globs whose change needs devFull instead of dev
 		servedBuild: "commands.servedBuild", // prints the commit the deployed app serves — verify proves it is HEAD
 	},
 	release: {
@@ -302,6 +310,7 @@ export function mdToConfig(p: ParsedMd): Config {
 	// playbook values arrive as strings: normalize the boolean and list keys
 	if (typeof raw.mainHook === "string") raw.mainHook = /^(yes|true)$/i.test(raw.mainHook);
 	if (typeof raw.mockupGlobs === "string") raw.mockupGlobs = String(raw.mockupGlobs).split(",").map((s) => s.trim()).filter(Boolean);
+	for (const k of ["noDeployPaths", "fullDeployPaths"]) if (typeof raw[k] === "string") raw[k] = String(raw[k]).split(/[\s,]+/).filter(Boolean);
 	// flow keys were mapped to dot paths (commands.x, versioning.y, release.z) — rebuild nested
 	const nested: Record<string, unknown> = {};
 	for (const [k, v] of Object.entries(raw)) applyAnswer(nested, k, v as string);
@@ -352,6 +361,8 @@ function mergeInto(c: Config, r: Record<string, unknown>): void {
 	if (wait !== undefined) c.healthWait = wait;
 	const lockWait = toSeconds(r.devLockWait);
 	if (lockWait !== undefined) c.devLockWait = lockWait;
+	const devTimeout = toSeconds(r.devTimeout);
+	if (devTimeout !== undefined && devTimeout > 0) c.devTimeout = devTimeout;
 	const port = toSeconds(r.devPort);
 	if (port !== undefined && port > 0 && port < 65536) c.devPort = port;
 	if (typeof r.parallelDev === "string") c.parallelDev = /^(yes|true)$/i.test(r.parallelDev) ? true : /^(no|false)$/i.test(r.parallelDev) ? false : undefined;
@@ -359,6 +370,12 @@ function mergeInto(c: Config, r: Record<string, unknown>): void {
 	if (mem !== undefined) c.instanceMem = mem;
 	const disk = parseSize(r.instanceDisk);
 	if (disk !== undefined) c.instanceDisk = disk;
+	if (r.devInstance === "per-flow" || r.devInstance === "shared") c.devInstance = r.devInstance;
+	const max = toSeconds(r.maxInstances);
+	if (max !== undefined && max >= 1) c.maxInstances = Math.floor(max);
+	if (Array.isArray(r.noDeployPaths)) c.noDeployPaths = r.noDeployPaths.map(String);
+	if (Array.isArray(r.fullDeployPaths)) c.fullDeployPaths = r.fullDeployPaths.map(String);
+	if (r.verifySteps === "required" || r.verifySteps === "optional") c.verifySteps = r.verifySteps;
 }
 
 /**
@@ -635,6 +652,11 @@ export function doctorFindings(root: string, cfg: Config, md: ParsedMd | null): 
 	}
 	if (md) f.push(...md.hard.map((h) => `project.md: ${h}`), ...md.warn.map((w) => `project.md: ${w}`));
 	if (cfg.commands.run && !cfg.checkList.some((c) => c.name === "health")) f.push('run command configured but no tier-1 health check — add commands.health or a flow-check so "running and healthy" is enforced');
+	if (cfg.devInstance === "per-flow" && cfg.commands.dev) {
+		if (cfg.devPort === undefined) f.push("devInstance = per-flow but no `port` — verify cannot place a flow's own instance: set the first review instance's port");
+		if (!cfg.commands.devDown) f.push("devInstance = per-flow but no devDown — every verified flow would leave its instance running: add devDown");
+		if (!/DEV_FLOW_SUFFIX/.test(cfg.commands.dev)) f.push("devInstance = per-flow but dev does not use $DEV_FLOW_SUFFIX — every flow's instance would land in one project");
+	}
 	if (cfg.commands.dev && !healthProbe(cfg)) f.push("dev deploy configured but no health check — flow verify cannot prove the deploy came back serving this build: add commands.health or a flow-check health block");
 	if (!cfg.checkList.length) f.push("implement tier-1 gates nothing — no test, no health, no flow-check block: 'flow check' would pass vacuously");
 	for (const g of emptyFeatureDirs(root)) f.push(`${g} is an empty feature dir — no state.json, no plan/, no file at all (a hand cleanup that stopped at the directory); flow init removes it`);

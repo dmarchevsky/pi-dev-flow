@@ -1,7 +1,7 @@
 /** dev-flow runtime — The gate runner and the gates that do not ship anything. Moved out of extensions/dev-flow.ts as is (exports added). */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { type ReflectFinding, type ReflectOpenCheck, ALLOW_REWRITE, forcePushInvocation, guardBash, guardPath, foldCallError, skipsChecks, approveGate, versionArg, playbookVersionChoice, releaseCallQuestion, describeVersionChoice, applicableItems, appendRoadmapItem, checklistHash, claimBlocks, doneItemCount, detectForge, gateHelpJson, healthProbe, parseMergeStyle, investigationBrief, pluginVersion, reflectProtocol, reflectUnfiledCount, reflectionNudges, reflectionRoutes, listFiles, needsOperator, newState, nextHint, openChecklistItems, releaseGate, roadmapDone, roadmapDrop, roadmapOpenCount, roadmapOpenRows, roadmapBriefFor, roadmapPick, roadmapTidy, statusJson, subst, sq, featureTmpDir, foreignWorktreeLinks, validSlug, verifyGate, STAGE_EMOJI, type ReflectTarget, type Config, type FlowState, parseRowIds, DF_GITIGNORE } from "../core.ts";
+import { type ReflectFinding, type ReflectOpenCheck, ALLOW_REWRITE, forcePushInvocation, guardBash, guardPath, foldCallError, skipsChecks, perFlowDev, tierOneChecks, approveGate, versionArg, playbookVersionChoice, releaseCallQuestion, describeVersionChoice, applicableItems, appendRoadmapItem, checklistHash, claimBlocks, doneItemCount, detectForge, gateHelpJson, healthProbe, parseMergeStyle, investigationBrief, pluginVersion, reflectProtocol, reflectUnfiledCount, reflectionNudges, reflectionRoutes, listFiles, needsOperator, newState, nextHint, openChecklistItems, releaseGate, roadmapDone, roadmapDrop, roadmapOpenCount, roadmapOpenRows, roadmapBriefFor, roadmapPick, roadmapTidy, statusJson, subst, sq, featureTmpDir, foreignWorktreeLinks, validSlug, verifyGate, STAGE_EMOJI, type ReflectTarget, type Config, type FlowState, parseRowIds, DF_GITIGNORE } from "../core.ts";
 import { applyAnswers, buildDraft, doctorFindings, emptyFeatureDirs, ghostFeatureDirs, ghostInfo, lineDiff, loadProject, mdDigest, parseAnswers, parseProjectMd } from "../projectmd.ts";
 import { linkedTag } from "../fold.ts";
 import { namesReleaseCall } from "./grants.ts";
@@ -878,9 +878,10 @@ export async function gateCheck(o: GateCtx): Promise<RunResult> {
 	if (skipsChecks(state!)) return { text: "docs mode: project commands skipped — a docs flow runs no tier-1 checks (CI on the tag and the artifact proof still do)" };
 	const docsNote = state!.docs ? `docs flow, but its diff reaches code (${state!.docsCode!.slice(0, 6).join(", ")}${state!.docsCode!.length > 6 ? ` +${state!.docsCode!.length - 6}` : ""}) — the tier-1 checks run as on any flow\n` : "";
 	if (!cfg.checkList.length) return { text: 'no tier-1 checks configured — add ```flow blocks / flow-check blocks to ## implement in project.md', isError: true };
-	const ran = await runChecks(root, state!, cfg, cfg.checkList);
+	const ran = await runChecks(root, state!, cfg, tierOneChecks(cfg));
 	const behind = await behindNote(root, state!, cfg);
-	return { text: `${docsNote}tier-1 checks:\n${ran.lines.join("\n")}${behind ? `\n${behind}` : ""}`, isError: ran.failed };
+	const perNote = perFlowDev(cfg) && healthProbe(cfg) ? "\nhealth: not run here — each flow's own instance is up only between flow verify and the Verified? answer; verify probes it after its deploy" : "";
+	return { text: `${docsNote}tier-1 checks:\n${ran.lines.join("\n")}${perNote}${behind ? `\n${behind}` : ""}`, isError: ran.failed };
 }
 
 export async function gateHealth(o: GateCtx): Promise<RunResult> {

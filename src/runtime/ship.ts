@@ -1,11 +1,11 @@
 /** dev-flow runtime — The gates that ship: verify, release, release-done, finish. Moved out of extensions/dev-flow.ts as is (exports added). */
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { foldCallError, nonBehaviourPath, skipsChecks, applicableItems, changelogVersionsBetween, normalizeReleaseBody, pendingEntryLines, pickReleaseNotes, checklistHash, checklistPending, cmpVersions, freshenChecks, healthProbe, mergeShapeProof, preReleaseGate, reflectionNudges, conflictMarkerLines, isReleaseOnly, looksLikeShellError, needsOperator, newestTaggedVersion, nextHint, releaseGate, parseVersion, roadmapDoneForSlug, sq, tagNotesCommand, verifyGate, versionTagGate, servedBuildMatches, prepFiles, versionArg, playbookVersionChoice, describeVersionChoice, majorBump, releaseCallQuestion, releaseCallProof, cmpRelease, versionCore, resolvedDevEnv, reviewOwed, localDefaultAhead, failTail, operatorDirt } from "../core.ts";
+import { foldCallError, nonBehaviourPath, skipsChecks, applicableItems, changelogVersionsBetween, normalizeReleaseBody, pendingEntryLines, pickReleaseNotes, checklistHash, checklistPending, cmpVersions, freshenChecks, healthProbe, mergeShapeProof, preReleaseGate, reflectionNudges, conflictMarkerLines, isReleaseOnly, looksLikeShellError, needsOperator, newestTaggedVersion, nextHint, releaseGate, parseVersion, roadmapDoneForSlug, sq, tagNotesCommand, verifyGate, versionTagGate, servedBuildMatches, prepFiles, versionArg, playbookVersionChoice, describeVersionChoice, majorBump, releaseCallQuestion, releaseCallProof, cmpRelease, versionCore, resolvedDevEnv, reviewOwed, localDefaultAhead, failTail, operatorDirt, deployScope, noDeployPath, perFlowDev, tierOneChecks, type DeployScope } from "../core.ts";
 import type { Config, FlowState } from "../core.ts";
 import { AGENT_MARK } from "../present.ts";
 import { manifestAt, recordReleaseCall, refreshDocsCode, buildSkew, copyWarning, currentBranch, featDir, flagValue, forgeMergeStyle, forgeOf, gateCwd, mergeBase, needState, now, originUrl, readReflectionsText, readRoadmap, readState, releaseTags, roadmapFile, sh, tail, worktreeAbs, writeState } from "./base.ts";
-import { type RunResult, acquireDevLock, ago, releaseDevLock, releaseDevSlot, updateDevPorts, keepThroughPrep, branchState, catchUp, describeBranchState, devEnv, devPortOf, devSlotCheck, healthRerunsAfterDeploy, pendingChecks, probeHealth, readDevPorts, runChecks, slotKey, triedNote, unreleasedOnMain, worktreeFingerprint } from "./checks.ts";
+import { type RunResult, acquireDevLock, changedPaths, claimInstance, readPlanVerify, ago, releaseDevLock, releaseDevSlot, updateDevPorts, keepThroughPrep, branchState, catchUp, describeBranchState, devEnv, devPortOf, devSlotCheck, healthRerunsAfterDeploy, pendingChecks, probeHealth, readDevPorts, runChecks, slotKey, triedNote, unreleasedOnMain, worktreeFingerprint } from "./checks.ts";
 import { type GateCtx, markPendingAsk } from "./gates.ts";
 import { applyReflectFindings, closeLinkedReflections } from "./reflect.ts";
 import { gatePublishes, prBodyOwed, publishRelease } from "./publish.ts";
@@ -85,12 +85,45 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 		const owed = reviewOwed(state!, cfg);
 		if (owed) return { text: `verify gate FAILED:\n- the review comes before Verified?, so the operator's word covers the reviewed tree and review fixes never re-ask it — ${owed}\n${branchLine}`, isError: true };
 	}
+	// A review covers the tree it read: behaviour committed after `flow review done` (a feature added mid-verify,
+	// a fix the operator's look asked for) reached the operator unreviewed — lettuce LET-4's timeout field did.
+	// Only the branch's own files count: a rebase that brought main's changes in is not new behaviour of this flow.
+	const cwd = gateCwd(root, state!);
+	const rv = state!.review;
+	if (state!.stage === "implement" && cfg.release.review && rv && rv.by !== "skipped" && rv.head && !state!.docs) {
+		const mb = await mergeBase(cwd, cfg.defaultBranch);
+		const own = mb ? await changedPaths(cwd, mb, false) : null;
+		const since = own ? await changedPaths(cwd, rv.head, false) : null;
+		const behaviour = own && since ? since.filter((f) => own.includes(f) && !noDeployPath(cfg, f)) : [];
+		if (behaviour.length)
+			return { text: `verify gate FAILED:\n- commits since the review (${rv.head.slice(0, 7)}) change ${behaviour.slice(0, 5).join(", ")}${behaviour.length > 5 ? ` +${behaviour.length - 5}` : ""} — the review covers the tree it read: run the review step (${cfg.release.review}) over what changed since, fix what it finds and record it again (flow review done "<verdict>"); to go on without one, ask the operator and on their word: flow review --skip --confirmed\n${branchLine}`, isError: true };
+	}
+	// How much this verify deploys, from what changed: since the Verified? word on a re-verify, else the branch.
+	// A docs or test change is not put up again (lettuce redeployed the whole stack for a host-script change, and a
+	// pin bump could not record Verified? without a deploy nobody needed); a change to what the full rebuild
+	// builds runs devFull. The plan's flow-verify block may raise the scope, never lower it.
+	const planV = readPlanVerify(root, state!.slug);
+	let scope: { scope: DeployScope; why: string } | null = null;
+	if (cfg.commands.dev && !state!.docs) {
+		const base = state!.stage === "pre-release" && state!.verifiedHead ? state!.verifiedHead : await mergeBase(cwd, cfg.defaultBranch);
+		const changed = base ? await changedPaths(cwd, base) : null;
+		if (changed) scope = deployScope(cfg, changed, planV?.deploy);
+	}
+	const noDeploy = !!state!.docs || scope?.scope === "none";
+	const devCmd = scope?.scope === "full" && cfg.commands.devFull ? cfg.commands.devFull : cfg.commands.dev;
 	// a stack another flow is reviewing or releasing on is not this gate's to take — ask before deploying
 	// two verifies on one machine must not build and deploy the same stack at once: hold the port's lock from
 	// this check until the deploy is proven and recorded (the holder check and the record were minutes apart)
 	const locked: string[] = [];
 	let slotNote = "";
-	if (cfg.commands.dev && !state!.docs) {
+	if (cfg.commands.dev && !noDeploy && perFlowDev(cfg)) {
+		// per-flow: the flow's own instance — reserved here, held through the Verified? answer, brought down on it
+		const got = await claimInstance(o, state!);
+		if ("text" in got) return got;
+		hold.key = got.key;
+		hold.slug = state!.slug;
+		if (got.note) slotNote = got.note;
+	} else if (cfg.commands.dev && !noDeploy) {
 		for (;;) {
 			const got = await acquireDevLock(o, state!);
 			if ("text" in got) return got;
@@ -113,6 +146,7 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 	did.push(...locked);
 	if (slotNote) did.push(slotNote);
 	if (gateRun) did.push(`checks ran at the gate (${pending.map((c) => c.name).join(", ")})`);
+	if (scope) did.push(`deploy scope: ${scope.scope} — ${scope.why}${scope.scope === "full" && !cfg.commands.devFull ? " (the playbook has no devFull: dev runs instead)" : ""}`);
 	if (staleAtGate.length) did.push(`stale record(s) rerun after a worktree change: ${staleAtGate.join(", ")}`);
 	// The operator's answer arrives over the deploy `flow verify` just put up for them. When the tree is the
 	// one that was deployed and this flow still holds the slot, building and deploying it again proves nothing
@@ -122,7 +156,7 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 	let standing = false;
 	// a check that just ran at this gate may have rewritten the tree (a formatter, codegen): compare what is there now
 	const fpNow = rd && flag("confirmed") && gateRun ? await worktreeFingerprint(gateCwd(root, state!)) : fpAtGate;
-	if (!state!.docs && flag("confirmed") && rd && fpNow && rd.wt === fpNow && rd.slot === slotKey(devPortOf(state!, cfg))) {
+	if (!noDeploy && flag("confirmed") && rd && fpNow && rd.wt === fpNow && rd.slot === slotKey(devPortOf(state!, cfg))) {
 		standing = !cfg.commands.dev || readDevPorts(root)[rd.slot]?.slug === state!.slug;
 		const liveProbe = standing ? healthProbe(cfg) : undefined;
 		if (liveProbe) {
@@ -139,6 +173,8 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 	if (state!.docs) {
 		// docs mode's contract: no tier-1 work happens, so a docs flow neither builds, deploys nor probes (#43 #49)
 		did.push("docs mode: project commands skipped (build/dev/health)");
+	} else if (noDeploy) {
+		did.push("nothing to deploy for this change: build/dev/health skipped — the operator checks it without a running app");
 	} else if (!standing) {
 		if (cfg.commands.build) {
 			const res = await sh(cfg.commands.build, gateCwd(root, state!), undefined, devEnv(root, state!, cfg));
@@ -149,20 +185,21 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 		}
 		// deploy to dev before asking — the operator reviews the running dev app, not a promise
 		const probe = healthProbe(cfg);
-		if (cfg.commands.dev) {
+		if (devCmd) {
 			// reserve the stack in the registry now: flow status names who is deploying, not who deployed last
 			const headNow = (await sh("git rev-parse HEAD", gateCwd(root, state!))).out.trim();
 			await updateDevPorts(root, (reg) => {
 				reg[slotKey(devPortOf(state!, cfg))] = { slug: state!.slug, head: headNow, at: now(), deploying: true };
 			});
 			const env = devEnv(root, state!, cfg);
-			const res = await sh(cfg.commands.dev, gateCwd(root, state!), undefined, env);
+			if (env.DEV_FLOW_DATA) mkdirSync(env.DEV_FLOW_DATA, { recursive: true });
+			const res = await sh(devCmd, gateCwd(root, state!), cfg.devTimeout !== undefined ? cfg.devTimeout * 1000 : undefined, env);
 			state!.checks.dev = { ok: res.ok, at: now() };
 			writeState(root, state!);
 			// gh#204: the command prints as the playbook wrote it — say what its $DEV_FLOW_* and compose project resolved to
-			const resolved = resolvedDevEnv(cfg.commands.dev, env);
-			if (!res.ok) return { text: `dev deploy FAILED (${cfg.commands.dev})${resolved ? ` — ${resolved}` : ""}:\n${tail(res.out)}`, isError: true };
-			did.push(`dev ran (${cfg.commands.dev})${devPortOf(state!, cfg) !== undefined ? ` on port ${devPortOf(state!, cfg)}` : ""}${resolved ? ` — ${resolved}` : ""}`);
+			const resolved = resolvedDevEnv(devCmd, env);
+			if (!res.ok) return { text: `dev deploy FAILED (${devCmd})${resolved ? ` — ${resolved}` : ""}:\n${tail(res.out)}`, isError: true };
+			did.push(`${devCmd === cfg.commands.dev ? "dev" : "devFull"} ran (${devCmd})${devPortOf(state!, cfg) !== undefined ? ` on port ${devPortOf(state!, cfg)}` : ""}${resolved ? ` — ${resolved}` : ""}`);
 			// the deploy is what must be proven, not just run: a container that came back unhealthy, or
 			// still serves the previous build, must not pass on a health PASS recorded before it was
 			// recreated. What "the expected version" means is the project's business — the probe runs in
@@ -186,7 +223,7 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 			did.push(`health: live re-probe PASS (${probe}${triedNote(probed.attempts)})`);
 		}
 	}
-	if (!state!.docs && cfg.commands.servedBuild) {
+	if (!noDeploy && cfg.commands.servedBuild) {
 		// "something answers" is not "this branch answers": the served commit must be the worktree's HEAD
 		const head = (await sh("git rev-parse HEAD", gateCwd(root, state!))).out.trim();
 		const sb = await sh(cfg.commands.servedBuild, gateCwd(root, state!), 60_000, devEnv(root, state!, cfg));
@@ -194,7 +231,7 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 			return { text: `served-build check FAILED (${cfg.commands.servedBuild}) — the app is up but does not serve this branch's HEAD ${head.slice(0, 12)}:\n${tail(sb.out)}`, isError: true };
 		did.push(`serves ${head.slice(0, 7)} (HEAD)`);
 	}
-	if (!state!.docs && cfg.commands.dev && !standing) {
+	if (!noDeploy && cfg.commands.dev && !standing) {
 		const head = (await sh("git rev-parse HEAD", gateCwd(root, state!))).out.trim();
 		await updateDevPorts(root, (reg) => {
 			reg[slotKey(devPortOf(state!, cfg))] = { slug: state!.slug, head, at: now() };
@@ -213,7 +250,7 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 	const askPending = !flag("confirmed") && (!state!.yolo || reverify);
 	if (askPending) {
 		// what the operator is about to look at: the tree as the deploy left it (build output included)
-		const fpDeployed = state!.docs ? null : await worktreeFingerprint(gateCwd(root, state!));
+		const fpDeployed = noDeploy ? null : await worktreeFingerprint(gateCwd(root, state!));
 		if (fpDeployed) state!.reviewDeploy = { wt: fpDeployed, slot: slotKey(devPortOf(state!, cfg)), at: now() };
 		else delete state!.reviewDeploy;
 		// a re-verify the gate asked for holds the release until it is answered: the operator's "verified" in chat
@@ -226,9 +263,19 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 		if (!ui.hasUI) {
 			const port = devPortOf(state!, cfg);
 			// gh#229: say what actually ran — with no dev deploy and no health probe nothing was deployed or probed
-			const what = state!.docs ? "ready for review" : cfg.commands.dev ? `deployed for review${port !== undefined ? ` on port ${port}` : ""}` : healthProbe(cfg) ? "live app re-probed for review" : "ready for review — no dev deploy or health probe is configured, so nothing was deployed or probed: the operator checks the change as it runs for them";
+			const what = state!.docs ? "ready for review" : noDeploy ? "ready for review — nothing was deployed: this change needs no running app (deploy scope none)" : cfg.commands.dev ? `deployed for review${port !== undefined ? ` on port ${port}` : ""}${perFlowDev(cfg) ? " (this flow's own instance)" : ""}` : healthProbe(cfg) ? "live app re-probed for review" : "ready for review — no dev deploy or health probe is configured, so nothing was deployed or probed: the operator checks the change as it runs for them";
 			const vq = versionQuestion(root, state!, cfg);
-			return { text: `${needsOperator(`${what}${reverify ? ` — a re-verify over the review fixes since ${state!.verifiedHead?.slice(0, 7) ?? "the last Verified?"}` : ""} — the app stays up until you answer${vq ? ` — ${vq.ask}` : ""}`, "Verified?", `look at the change in the running app yourself first (the playbook's self-check), then ask the operator Verified? in chat and run flow verify --confirmed${vq ? ` ${vq.flags}` : ""} once they answer. Keep it running until they answer.`)}\n${ran}` };
+			// what the operator checks was written into the plan, so every flow asks over the same list (the steps were
+			// improvised at Verified? time, and differed flow to flow); a re-verify also names what changed since
+			const steps = planV?.steps.length ? ` — the operator checks (plan's flow-verify): ${planV.steps.map((t, i) => `${i + 1}. ${t}`).join(" ")}` : "";
+			let since = "";
+			if (reverify && state!.verifiedHead) {
+				const log = await sh(`git log --oneline --no-decorate ${sq(state!.verifiedHead)}..HEAD`, cwd);
+				const lines = log.ok ? log.out.trim().split("\n").filter(Boolean) : [];
+				if (lines.length) since = ` — changed since Verified?: ${lines.slice(0, 8).join("; ")}${lines.length > 8 ? ` +${lines.length - 8}` : ""}`;
+			}
+			const stays = noDeploy ? "" : perFlowDev(cfg) ? " — the instance stays up until you answer, and is brought down on your answer" : " — the app stays up until you answer";
+			return { text: `${needsOperator(`${what}${reverify ? ` — a re-verify over the review fixes since ${state!.verifiedHead?.slice(0, 7) ?? "the last Verified?"}` : ""}${since}${steps}${stays}${vq ? ` — ${vq.ask}` : ""}`, "Verified?", `${noDeploy ? "check the change yourself first" : "look at the change in the running app yourself first (the playbook's self-check)"}${steps ? ", walking the plan's verify steps," : ""} then ask the operator Verified? in chat — show them the steps and where to look — and run flow verify --confirmed${vq ? ` ${vq.flags}` : ""} once they answer.${noDeploy ? "" : " Keep it running until they answer."}`)}\n${ran}` };
 		}
 		const ok = await ui.confirm("Operator verification", `Verified? All checks green${cfg.commands.dev && !state!.docs ? `; dev deploy is up for review (${cfg.commands.dev})` : ""} \u2014 does it work?`);
 		if (!ok) {
@@ -263,10 +310,13 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 	else delete state!.verifiedAtMessage;
 	delete state!.pendingAsk;
 	delete state!.reverifyAsked;
+	// per-flow: the answer is in — the review instance is nobody's to look at any more; a later re-verify puts it back up
+	const downNote = perFlowDev(cfg) ? (await releaseDevSlot(root, state!, cfg)).trim() : "";
 	writeState(root, state!);
+	const ranAll = downNote ? `${ran}; ${downNote}` : ran;
 	if (before === "pre-release")
-		return { text: `re-verified${audit} over ${state!.verifiedHead?.slice(0, 7) ?? "the current tree"} — the Verified? word now covers the review fixes; still in pre-release.${choiceNote}\n${ran}\n${AGENT_MARK}next: ${nextHint(state!, cfg)}` };
-	return { text: `verified${audit} — entering pre-release stage.${choiceNote}\n${ran}\n${AGENT_MARK}next: ${nextHint(state!, cfg)}` };
+		return { text: `re-verified${audit} over ${state!.verifiedHead?.slice(0, 7) ?? "the current tree"} — the Verified? word now covers the review fixes; still in pre-release.${choiceNote}\n${ranAll}\n${AGENT_MARK}next: ${nextHint(state!, cfg)}` };
+	return { text: `verified${audit} — entering pre-release stage.${choiceNote}\n${ranAll}\n${AGENT_MARK}next: ${nextHint(state!, cfg)}` };
 }
 
 /** The release stage, run by the gate: publish (push, PR, CI, merge, tag), then the release record's proofs.
@@ -405,7 +455,7 @@ export async function gateRelease(o: GateCtx): Promise<RunResult> {
 	// The checks this gate needs green are run by the gate, as verify does (#84) — after the cheap proofs, so a
 	// wrong version or a missing changelog entry is refused before minutes are spent on a suite.
 	await refreshDocsCode(root, state!, cfg);
-	const owed = skipsChecks(state!) ? [] : cfg.checkList.filter((c) => !state!.checks[c.name]?.ok);
+	const owed = skipsChecks(state!) ? [] : tierOneChecks(cfg).filter((c) => !state!.checks[c.name]?.ok);
 	const assumed = { ...state!.checks, ...Object.fromEntries(owed.map((c) => [c.name, { ok: true, at: now() }])) };
 	const gateState = (checks: FlowState["checks"]) => ({ ...state!, checks, noVersion, confirmations: { ...state!.confirmations, "pre-release": { hash: checklistHash(items), at: now() } } });
 	const cheap = preReleaseGate(gateState(assumed), cfg, prep);

@@ -37,6 +37,18 @@ note). Other sessions' worktrees are theirs.
    behind (a conflict aborts and hands it to you), runs build, the `dev`
    deploy and the health probe against what it deployed, and returns
    `NEEDS-OPERATOR Verified?`. It never opens a dialog.
+   - **`flow verify` is the only deploy for review.** Never rebuild or `up`
+     the review stack by hand: a hand deploy skips the reservation and the
+     served-build proof, and verify redoes it anyway.
+   - It deploys what the change needs (`deploy scope:` in its output):
+     nothing for docs/tests/`noDeployPaths` (Verified? is then asked and
+     recorded without a deploy), `devFull` when the diff reaches
+     `fullDeployPaths` or the plan's `flow-verify` says `deploy = full`, else
+     `dev`.
+   - `devInstance = per-flow`: the flow gets its own instance (its own port,
+     data under `.dev-flow/<slug>/dev-data`), reserved here and **brought
+     down on the Verified? answer**. All instances taken → it waits up to
+     `devLockWait`, then names the holders; never replaces one.
    - A flow past its Verified? holding the dev port is replaced without a
      question (the result says so). One still under review →
      `NEEDS-OPERATOR Dev port?` with free
@@ -45,9 +57,9 @@ note). Other sessions' worktrees are theirs.
      not a yes to replacing another flow's stack.
    - The health probe retries every 2s up to `healthWait` (default 30s); a
      service that needs a moment is not a broken deploy.
-2. Look at the change yourself, **keep the app running**, ask **Verified?**
-   — say what changed for the user and how to see it, not which modules
-   changed.
+2. Look at the change yourself — walk the plan's verify steps — **keep the
+   app running**, ask **Verified?** with those steps: what changed for the
+   user and how to see it (port, where to click), not which modules changed.
    Report opening: **🔨 implement · `<slug>`** (the gate's stage line).
    - The release call was made at Approve? and is not asked again. Only a flow
      approved by an older dev-flow, with no call on record, gets it asked here.
@@ -57,8 +69,9 @@ note). Other sessions' worktrees are theirs.
    deploy again when the tree is the one it deployed for review — it only
    probes that the app still answers. If the
    default branch moved since the review deploy it refuses: run `flow verify`
-   again first. Fixes → iterate and re-verify; that loop is free (a fix that
-   changes behaviour needs no new review unless it is large).
+   again first. Fixes → iterate and re-verify. Behaviour committed after
+   `flow review done` re-arms the review: verify names the files and refuses
+   until the review is recorded again over them (docs and tests do not).
 
 Verify lands the feature in **pre-release**. A `--docs` feature runs no
 project command and asks only the question.
