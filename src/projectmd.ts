@@ -655,7 +655,6 @@ export function doctorFindings(root: string, cfg: Config, md: ParsedMd | null): 
 	if (cfg.devInstance === "per-flow" && cfg.commands.dev) {
 		if (cfg.devPort === undefined) f.push("devInstance = per-flow but no `port` — verify cannot place a flow's own instance: set the first review instance's port");
 		if (!cfg.commands.devDown) f.push("devInstance = per-flow but no devDown — every verified flow would leave its instance running: add devDown");
-		if (!/DEV_FLOW_SUFFIX/.test(cfg.commands.dev)) f.push("devInstance = per-flow but dev does not use $DEV_FLOW_SUFFIX — every flow's instance would land in one project");
 	}
 	if (cfg.commands.dev && !healthProbe(cfg)) f.push("dev deploy configured but no health check — flow verify cannot prove the deploy came back serving this build: add commands.health or a flow-check health block");
 	if (!cfg.checkList.length) f.push("implement tier-1 gates nothing — no test, no health, no flow-check block: 'flow check' would pass vacuously");
