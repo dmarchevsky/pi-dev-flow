@@ -4,6 +4,8 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.104.1] - 2026-12-06
+
 ### Fixed
 - **A written plan always reaches Jira.** At the plan stage, a plan version the linked issue has not seen is posted with the agent's next closing message, as the Approve? ask with the reply watch armed, even when `mirror = asks` and the message ends without a question mark or the agent asked Approve? in chat before running `flow approve`. LET-13's plan stayed off Jira that way.
 
