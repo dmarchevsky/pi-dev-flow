@@ -671,8 +671,13 @@ export async function mirrorClosingMessage(root: string, cfg: Config, slug: stri
 	const st = readState(root, slug);
 	if (!cfg.jira || !st?.jira) return null;
 	const link = st.jira;
-	const asks = shouldMirror("asks", st.pendingAsk, text);
-	if (!shouldMirror(cfg.jira.mirror, st.pendingAsk, text)) return null;
+	// a plan version the issue has not seen goes up with whatever message closes the turn, as the Approve? ask:
+	// the agent often asks Approve? in chat before running the gate, in words that end without a "?"
+	const planDir = path.join(featDir(root, slug), "plan");
+	const digest0 = st.stage === "plan" && text.trim() && !isSeed(root, st, link) ? planDigest(planDir) : null;
+	const newPlan = !!digest0 && !(link.plans ?? []).some((p) => p.hash === digest0);
+	const asks = newPlan || shouldMirror("asks", st.pendingAsk, text);
+	if (!newPlan && !shouldMirror(cfg.jira.mirror, st.pendingAsk, text)) return null;
 	const digest = sha1(`${st.pendingAsk ?? ""}\0${text}`);
 	if (link.mirrored === digest) return null;
 	const c = jiraClient(cfg.jira);
@@ -690,7 +695,7 @@ export async function mirrorClosingMessage(root: string, cfg: Config, slug: stri
 			hashes.add(h);
 		} else failed.push(`${path.basename(f)} (${r.error})`);
 	}
-	const ask = asks ? (st.pendingAsk ?? "your answer") : undefined;
+	const ask = asks ? (st.pendingAsk ?? (newPlan ? "Approve?" : "your answer")) : undefined;
 	const answerStatus = answeringStatus(cfg.jira, link, st.pendingAsk);
 	// at plan, a message carries the plan as it stands: a new version in the comment itself, else a pointer to
 	// the version already on the issue when the message is about the plan — never the seed the issue itself gave

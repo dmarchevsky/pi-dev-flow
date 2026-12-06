@@ -484,6 +484,38 @@ test("flow jira init asks project, types, mapping — then writes the block; sta
 	}
 });
 
+test("a new plan version is posted as the Approve? ask even when the message asks nothing and the gate was not run", async () => {
+	const fake = fakeAtlassian();
+	const { repo, creds, cleanup } = makeRepo();
+	jiraSeams.fetch = fake.fetch;
+	jiraSeams.credsFile = creds;
+	jiraSeams.env = {};
+	resetJiraClients();
+	try {
+		const md = path.join(repo, ".dev-flow", "project.md");
+		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), CFG));
+		await runFlow(["start", "feat", "--jira=DEV-9"], repo, ui, sess());
+		const slug = "feat";
+		const cfg = loadProject(path.join(repo, ".dev-flow")).cfg;
+		assert.equal(await mirrorClosingMessage(repo, cfg, slug, "Reading the code."), null, "no plan yet: a message that asks nothing stays here");
+		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), MIN_PLAN);
+		const m = await mirrorClosingMessage(repo, cfg, slug, "Ready to approve.\n\n- Approve, patch\n- Change the plan\n\nor say what to do differently");
+		assert.ok(m?.posted && m.watch, JSON.stringify(m));
+		assert.match(fake.comments.at(-1)!.body, /waiting on: Approve\?[\s\S]*<h2>Plan v1/);
+		const st = JSON.parse(readFileSync(path.join(repo, ".dev-flow", slug, "state.json"), "utf8"));
+		assert.equal(st.jira.watch.ask, "Approve?", "the watch waits for the approval");
+		const n = fake.comments.length;
+		assert.equal(await mirrorClosingMessage(repo, cfg, slug, "Still working on the probes."), null, "the same plan again: nothing new to post");
+		assert.equal(fake.comments.length, n);
+	} finally {
+		delete jiraSeams.fetch;
+		delete jiraSeams.credsFile;
+		delete jiraSeams.env;
+		resetJiraClients();
+		cleanup();
+	}
+});
+
 test("a status move answers the pending question; the watch re-arms on schedule and relays it", async () => {
 	const fake = fakeAtlassian();
 	const { repo, creds, cleanup } = makeRepo();
