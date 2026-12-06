@@ -4,6 +4,9 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+### Fixed
+- **A plan with bold italics no longer loses its structure on Jira.** `***text***` rendered as mis-nested `<strong><em>…</strong></em>`, and Jira's HTML import then dropped every heading and paragraph after it, keeping only the lists. LET-13's plan reached Jira that way. Bold italics now nest correctly. Emphasis that still cannot nest cleanly is left as plain text instead of breaking the comment.
+
 ## [0.106.0] - 2026-12-06
 
 **Fill the OpenSpec baseline from the code you have, and plan thin tickets by asking first.**
