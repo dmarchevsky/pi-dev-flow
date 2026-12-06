@@ -7,10 +7,16 @@ import { test } from "node:test";
 import { buildConfig } from "./util/config.ts";
 import { mdToConfig, parseProjectMd } from "../src/projectmd.ts";
 import { commandish, splitLine } from "../src/present.ts";
+import { MIN_PLAN, spec } from "./helpers/spec.ts";
 import {
 	applyAnswer,
 	deployScope,
 	parsePlanVerify,
+	parseVerifyItem,
+	describeItem,
+	parseSpec,
+	specErrors,
+	specDrift,
 	pathGlob,
 	tierOneChecks,
 	appendReflection,
@@ -237,12 +243,12 @@ test("approveGate requires plan.md, rendered mockups when ui", () => {
 	assert.ok(approveGate(su, cfg, ["plan.md"]).length > 0, "ui feature without a render must not pass");
 	assert.ok(approveGate(su, cfg, ["plan.md", "mockups/screen.html"]).length > 0, "html source alone is not evidence of a render");
 	assert.equal(approveGate(su, cfg, ["plan.md", "mockups/screen-390.png"]).length, 0, "no planDoc passed → embed proofs stay back-compat skipped");
-	const doc = "# plan\n![screen — phone](mockups/screen-390.png)\n";
+	const doc = `${MIN_PLAN}\n![screen — phone](mockups/screen-390.png)\n`;
 	assert.equal(approveGate(su, cfg, ["plan.md", "mockups/screen-390.png"], doc).length, 0);
-	assert.ok(approveGate(su, cfg, ["plan.md", "mockups/screen-390.png"], "# plan\nno images here").some((e) => /screen-390\.png/.test(e)), "a render nobody embedded was never shown to the operator");
-	assert.ok(approveGate(su, cfg, ["plan.md", "mockups/screen-390.png"], "# plan\nno images here").some((e) => /delete the file if that screen\/variant was dropped/.test(e)), "a leftover render from a dropped option is deleted, not embedded back into the plan");
-	assert.equal(approveGate(su, cfg, ["plan.md", "mockups/screen-390.PNG"], '![s](mockups/screen-390.PNG "t")').length, 0, "case-insensitive glob and embed; an optional title is tolerated");
-	assert.ok(approveGate(su, cfg, ["plan.md", "mockups/screen.html", "mockups/other-390.png"], "![o](mockups/other-390.png)").some((e) => /screen\.html/.test(e)), "screen.html without a screen-* shot is an unrendered mockup");
+	assert.ok(approveGate(su, cfg, ["plan.md", "mockups/screen-390.png"], `${MIN_PLAN}\nno images here`).some((e) => /screen-390\.png/.test(e)), "a render nobody embedded was never shown to the operator");
+	assert.ok(approveGate(su, cfg, ["plan.md", "mockups/screen-390.png"], `${MIN_PLAN}\nno images here`).some((e) => /delete the file if that screen\/variant was dropped/.test(e)), "a leftover render from a dropped option is deleted, not embedded back into the plan");
+	assert.equal(approveGate(su, cfg, ["plan.md", "mockups/screen-390.PNG"], `${MIN_PLAN}\n![s](mockups/screen-390.PNG "t")`).length, 0, "case-insensitive glob and embed; an optional title is tolerated");
+	assert.ok(approveGate(su, cfg, ["plan.md", "mockups/screen.html", "mockups/other-390.png"], `${MIN_PLAN}\n![o](mockups/other-390.png)`).some((e) => /screen\.html/.test(e)), "screen.html without a screen-* shot is an unrendered mockup");
 	const doc2 = doc + "![screen — desktop](mockups/screen-1280.png)\n";
 	assert.equal(approveGate(su, cfg, ["plan.md", "mockups/screen.html", "mockups/screen-390.png", "mockups/screen-1280.png"], doc2).length, 0, "every screen rendered and embedded passes");
 	const htmlCfg = buildConfig({ mockupGlobs: ["*.html"] });
@@ -1464,9 +1470,9 @@ test("foreignWorktreeLinks: a mockup linking another feature's worktree is named
 		{ file: "mockups/d.html", html: `<style>@import url("file:///r/.dev-flow/other/worktree/x.css");</style><img src="https://x/y.png">` },
 	]);
 	assert.deepEqual(links, ["mockups/a.html: ../../../status-and-loading/worktree/web/src/styles.css", "mockups/d.html: file:///r/.dev-flow/other/worktree/x.css"]);
-	const errs = approveGate(newState("rail", false), cfg, ["plan.md"], "", links);
+	const errs = approveGate(newState("rail", false), cfg, ["plan.md"], MIN_PLAN, links);
 	assert.ok(errs.some((e) => /mockups link another feature's worktree — mockups\/a\.html/.test(e) && /link the main checkout's stylesheet/.test(e)));
-	assert.deepEqual(approveGate(newState("rail", false), cfg, ["plan.md"], ""), []);
+	assert.deepEqual(approveGate(newState("rail", false), cfg, ["plan.md"], MIN_PLAN), []);
 });
 
 test("approveGate: patch features skip the plan document, gates stay", () => {
@@ -2255,7 +2261,57 @@ test("staleScratch: only mktemp-shaped names untouched for an hour are swept (gh
 test("parsePlanVerify reads the plan's flow-verify block: deploy, profiles, steps; junk is named", () => {
 	assert.equal(parsePlanVerify("# plan\n"), null);
 	const v = parsePlanVerify("# plan\n\n```flow-verify\ndeploy = full # the app-server pin\nprofiles = google, search\n- [ ] open Settings\n- see issue #12 fixed\noops\n```\n");
-	assert.deepEqual(v, { deploy: "full", profiles: ["google", "search"], steps: ["open Settings", "see issue #12 fixed"], errors: ['"oops" is neither key = value (deploy, profiles) nor a - [ ] step'] });
+	assert.deepEqual(
+		{ ...v, items: undefined },
+		{ deploy: "full", profiles: ["google", "search"], steps: ["open Settings", "see issue #12 fixed"], items: undefined, errors: ['"oops" is neither key = value (deploy, profiles) nor a - [ ] step'] },
+	);
+	assert.deepEqual(v!.items[0], { kind: "look", typed: false, reqs: [], text: "open Settings" }, "a step without a kind (a plan from before kinds) reads as a look");
+});
+
+test("verify steps: a kind, the requirements they prove, an optional why", () => {
+	assert.deepEqual(parseVerifyItem("run R1: docker exec x codex --version | grep -q 0.174.0"), { kind: "run", typed: true, reqs: ["R1"], why: undefined, text: "docker exec x codex --version | grep -q 0.174.0" });
+	assert.deepEqual(parseVerifyItem("look R1, r3: Settings → About"), { kind: "look", typed: true, reqs: ["R1", "R3"], why: undefined, text: "Settings → About" });
+	assert.deepEqual(parseVerifyItem("defer R2 (needs your key): launch a worker"), { kind: "defer", typed: true, reqs: ["R2"], why: "needs your key", text: "launch a worker" });
+	assert.equal(parseVerifyItem("Test: nothing").kind, "test");
+	assert.equal(parseVerifyItem("running it by hand").typed, false, "a word that only starts like a kind is not one");
+	assert.equal(describeItem(parseVerifyItem("defer R2 (needs your key): launch a worker")), "defer R2 (needs your key): launch a worker");
+});
+
+test("parseSpec: sections and numbered requirements, outside code fences; duplicates named", () => {
+	const md = ["# t", "## Goal", "g", "## Requirements", "R1. one", "- **R2.** two (added mid-stage)", "R1: again", "```", "## Not a section", "R9. not a req", "```", "## Risks", "R3. not here"].join("\n");
+	const p = parseSpec(md);
+	assert.deepEqual(p.sections, ["Goal", "Requirements", "Risks"]);
+	assert.deepEqual(p.reqs.map((r) => [r.id, r.midStage]), [["R1", false], ["R2", true], ["R1", false]]);
+	assert.deepEqual(p.errors, ["R1 is numbered twice — every requirement has its own number"]);
+});
+
+test("specErrors: the skeleton, every requirement proven, every step typed and tied to a requirement", () => {
+	assert.deepEqual(specErrors(MIN_PLAN), { errors: [], warn: [specErrors(MIN_PLAN).warn[0]] });
+	assert.match(specErrors(MIN_PLAN).warn[0], /every verify step is a look or a defer/);
+	assert.deepEqual(specErrors(spec({ steps: ["run R1: true"] })), { errors: [], warn: [] });
+	assert.match(specErrors("# t\n## Goal\ng\n").errors[0], /lacks ## Requirements, ## Out of scope, ## Approach, ## Risks, ## Verify/);
+	assert.ok(specErrors(spec({ reqs: [] })).errors.some((e) => /## Requirements lists none/.test(e)));
+	assert.ok(specErrors(spec({ reqs: ["R1. a", "R2. b"] })).errors.some((e) => /^R2 has no verify step/.test(e)));
+	assert.ok(specErrors(spec({ steps: ["look R1: a", "look R7: b"] })).errors.some((e) => /name R7, which ## Requirements does not list/.test(e)));
+	assert.ok(specErrors(spec({ steps: ["open Settings"] })).errors.some((e) => /1 verify step\(s\) have no kind/.test(e)));
+	assert.ok(specErrors(spec({ steps: ["look: a"] })).errors.some((e) => /name no requirement/.test(e)));
+	assert.ok(specErrors(spec({ steps: ["defer R1: later"] })).errors.some((e) => /says not why/.test(e)));
+	assert.deepEqual(specErrors(spec({ steps: ["defer R1 (needs the operator's key): later"] })).errors, [], "a requirement only a defer step names is covered — and owed");
+	const noBlock = MIN_PLAN.replace(/```flow-verify[\s\S]*```\n/, "");
+	assert.ok(specErrors(noBlock).errors.some((e) => /no flow-verify block/.test(e)));
+});
+
+test("specDrift: requirements added, reworded or dropped since Approve?", () => {
+	const reqs = parseSpec(spec({ reqs: ["R1. one", "R2. two, reworded", "R4. four (added mid-stage)"], steps: ["look R1,R2,R4: x"] })).reqs;
+	assert.deepEqual(specDrift({ R1: "one", R2: "two", R3: "three" }, reqs), { added: ["R4"], changed: ["R2"], removed: ["R3"] });
+	assert.deepEqual(specDrift(undefined, reqs), { added: [], changed: [], removed: [] }, "an older flow approved without a record: nothing to compare");
+});
+
+test("approveGate holds code plans to the spec; patch, docs and fold flows carry none", () => {
+	const bare = "# plan\n\nDo it.\n";
+	assert.ok(approveGate(newState("f", false), cfg, ["plan.md"], bare).some((e) => /lacks ## Goal/.test(e)));
+	const fold = { ...newState("f", false), reflections: [{ id: 3, body: "x" }] };
+	assert.deepEqual(approveGate(fold, cfg, ["plan.md"], bare), []);
 });
 
 test("deployScope: docs need nothing, fullDeployPaths need devFull, the plan only raises", () => {

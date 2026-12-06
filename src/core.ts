@@ -72,6 +72,15 @@ export interface FlowState {
 	reflections?: { id: number; body: string; deferred?: string }[];
 	/** the Jira issue this flow syncs with (`flow start --jira=KEY`, project.md flow-jira) */
 	jira?: JiraLink;
+	/** the plan's requirements as the operator approved them, id → text: a requirement added, reworded or dropped
+	 *  after Approve? is named at Verified?, so nobody verifies against a spec they never saw */
+	approvedReqs?: Record<string, string>;
+	/** what the last Verified? stands on, step by step: `pass` — the gate ran or found it; `looked` — the operator's
+	 *  word; `owed` — a look a yolo answered without anyone looking; `deferred` — a defer step, checked nowhere yet.
+	 *  Owed and deferred steps are named at Release?, in the PR body, on Jira and at finish. */
+	verifyChecks?: { kind: StepKind; reqs: string[]; text: string; why?: string; result: "pass" | "looked" | "owed" | "deferred" }[];
+	/** the worktree fingerprint the plan's run and test steps last passed over — a confirm over the same tree does not rerun them */
+	stepsPassed?: string;
 	verifiedHead?: string; // HEAD the operator's Verified? was given over — release names commits after it, so the word is not recorded as the verdict for a tree nobody looked at (#162)
 	reflectedAt?: string; // a reflect worker reported for this flow — finish runs one first while this is unset (only --no-reflect --confirmed skips it)
 	devPort?: number; // the port the operator chose for this flow's dev deploy when the default was held by another flow — finish stops it (devDown)
@@ -483,12 +492,7 @@ export function approveGate(state: FlowState, cfg: Config, planFiles: string[], 
 			});
 		if (unrendered.length) errs.push(`mockups without an embedded render — ${unrendered.join(", ")} (render each screen and name the shot after it: <screen>-<width>.png, or delete the html if that screen was dropped)`);
 	}
-	if (cfg.verifySteps === "required" && !state.patch && !state.docs && planDoc !== undefined) {
-		const v = parsePlanVerify(planDoc);
-		if (!v) errs.push(`plan.md has no flow-verify block — the plan says how the change is verified: a fenced \`\`\`flow-verify block with deploy = none|app|full and the operator's steps as - [ ] lines (playbook verifySteps = required)`);
-		else if (!v.steps.length) errs.push("the plan's flow-verify block lists no steps — one - [ ] line per thing the operator checks (for deploy = none: what they check instead of a running app)");
-		else if (v.errors.length) errs.push(`the plan's flow-verify block: ${v.errors.join("; ")}`);
-	}
+	if (specFlow(state) && planDoc !== undefined) errs.push(...specErrors(planDoc).errors);
 	if (foreignLinks.length)
 		errs.push(`mockups link another feature's worktree — ${foreignLinks.join(", ")}: that branch drifts and is removed at its finish; at plan link the main checkout's stylesheet (this feature's worktree does not exist until approve) and re-render`);
 	return errs;
@@ -872,23 +876,51 @@ export function nonBehaviourPath(f: string): boolean {
 export type DeployScope = "none" | "app" | "full";
 const SCOPE_RANK: Record<DeployScope, number> = { none: 0, app: 1, full: 2 };
 
+/** What a verify step is: `run` — a command the gate runs itself (exit 0 passes); `test` — an automated test the
+ *  gate finds in the tree (`flow check` runs it); `look` — the operator looks, at Verified?; `defer` — nobody in
+ *  this flow can check it (it needs the operator's own stack, a real key…): carried as owed to Release?, the PR
+ *  and Jira. */
+export type StepKind = "run" | "test" | "look" | "defer";
+export const STEP_KINDS: StepKind[] = ["run", "test", "look", "defer"];
+
+/** One `- [ ] <kind> R1,R2 (why): text` line of the flow-verify block. A step without a kind (a plan written before
+ *  kinds existed) reads as a look, `typed: false`. */
+export interface VerifyItem {
+	kind: StepKind;
+	typed: boolean;
+	reqs: string[];
+	why?: string;
+	text: string;
+}
+
+export function parseVerifyItem(step: string): VerifyItem {
+	const m = step.match(/^(run|test|look|defer)\b\s*((?:R\d+\s*,\s*)*R\d+)?\s*(?:\(([^)]*)\))?\s*:\s*([\s\S]*)$/i);
+	if (!m) return { kind: "look", typed: false, reqs: [], text: step };
+	return { kind: m[1].toLowerCase() as StepKind, typed: true, reqs: m[2] ? m[2].split(/\s*,\s*/).map((r) => r.toUpperCase()) : [], why: m[3]?.trim() || undefined, text: m[4].trim() };
+}
+
+/** How a step reads to a person: `look R1,R3: Settings → About shows 0.174.0`. */
+export const describeItem = (i: VerifyItem) => (i.typed ? `${i.kind}${i.reqs.length ? ` ${i.reqs.join(",")}` : ""}${i.why ? ` (${i.why})` : ""}: ${i.text}` : i.text);
+
 /** The plan's ```flow-verify block: how much the change needs deployed for the operator's look, the compose
- *  profiles it needs, and the steps the operator walks. null when the plan has none. */
+ *  profiles it needs, and its steps — `steps` as written, `items` parsed. null when the plan has none. */
 export interface PlanVerify {
 	deploy?: DeployScope;
 	profiles: string[];
 	steps: string[];
+	items: VerifyItem[];
 	errors: string[];
 }
 
 export function parsePlanVerify(md: string): PlanVerify | null {
 	const m = md.match(/^```flow-verify[^\n]*\n([\s\S]*?)^```/m);
 	if (!m) return null;
-	const v: PlanVerify = { profiles: [], steps: [], errors: [] };
+	const v: PlanVerify = { profiles: [], steps: [], items: [], errors: [] };
 	for (const raw of m[1].split("\n")) {
 		const step = raw.trim().match(/^-\s*(?:\[[ xX]\]\s*)?(.+)$/);
 		if (step) {
 			v.steps.push(step[1].trim());
+			v.items.push(parseVerifyItem(step[1].trim()));
 			continue;
 		}
 		const line = raw.replace(/(^|\s)#.*$/, "").trim(); // a key line may carry a # comment; a step keeps its #12
@@ -903,6 +935,116 @@ export function parsePlanVerify(md: string): PlanVerify | null {
 	}
 	return v;
 }
+
+/** The sections every code plan has, in this order — the gate checks they are there, not what they say. */
+export const SPEC_SECTIONS = ["Goal", "Requirements", "Out of scope", "Approach", "Risks", "Verify"] as const;
+
+/** One requirement of the plan: `R3. Saving Codex worker settings still works` under `## Requirements`. */
+export interface SpecReq {
+	id: string;
+	text: string;
+	/** written after Approve?, marked `(added mid-stage)` */
+	midStage: boolean;
+}
+
+/** plan.md as a spec: its `##` headings, its numbered requirements, and what is wrong with them. Headings and
+ *  lines inside fenced code do not count (a plan may quote the skeleton). */
+export function parseSpec(md: string): { sections: string[]; reqs: SpecReq[]; errors: string[] } {
+	const sections: string[] = [];
+	const reqs: SpecReq[] = [];
+	const errors: string[] = [];
+	let fence: string | null = null;
+	let inReqs = false;
+	for (const line of md.split("\n")) {
+		const f = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+		if (f) {
+			if (!fence) fence = f[1][0];
+			else if (f[1][0] === fence) fence = null;
+			continue;
+		}
+		if (fence) continue;
+		const h = line.match(/^##\s+(.+?)\s*#*\s*$/);
+		if (h) {
+			sections.push(h[1]);
+			inReqs = /^requirements\b/i.test(h[1]);
+			continue;
+		}
+		if (/^#\s/.test(line)) {
+			inReqs = false;
+			continue;
+		}
+		if (!inReqs) continue;
+		const r = line.match(/^\s*(?:[-*]\s+)?(?:\*\*)?(R\d+)[.:)](?:\*\*)?\s+(.+?)\s*$/);
+		if (r) reqs.push({ id: r[1], text: r[2], midStage: /\(added mid-stage\)/i.test(r[2]) });
+	}
+	const seen = new Set<string>();
+	for (const r of reqs) {
+		if (seen.has(r.id)) errors.push(`${r.id} is numbered twice — every requirement has its own number`);
+		seen.add(r.id);
+	}
+	return { sections, reqs, errors };
+}
+
+/** What a code plan lacks to be approved as a spec: the skeleton's sections, numbered requirements, and a
+ *  flow-verify block whose every step has a kind and names requirements that exist, so every requirement has a
+ *  step that proves it. `warn` is advice that does not refuse. */
+export function specErrors(md: string): { errors: string[]; warn: string[] } {
+	const errors: string[] = [];
+	const warn: string[] = [];
+	const spec = parseSpec(md);
+	const has = (name: string) => spec.sections.some((s) => s.toLowerCase().startsWith(name.toLowerCase()));
+	const missing = SPEC_SECTIONS.filter((n) => !has(n));
+	if (missing.length) errors.push(`plan.md lacks ${missing.map((n) => `## ${n}`).join(", ")} — every code plan has ${SPEC_SECTIONS.map((n) => `## ${n}`).join(", ")} (the plan stage guide has the skeleton)`);
+	if (has("Requirements") && !spec.reqs.length) errors.push("## Requirements lists none — one numbered line per outcome that must hold when this is done, written so it can be checked: R1. Settings → About shows Codex CLI 0.174.0");
+	errors.push(...spec.errors);
+	const v = parsePlanVerify(md);
+	if (!v) {
+		errors.push("plan.md has no flow-verify block — ## Verify holds a fenced ```flow-verify block: deploy = none|app|full and one - [ ] <kind> R<n>: … step per check");
+		return { errors, warn };
+	}
+	if (v.errors.length) errors.push(`the plan's flow-verify block: ${v.errors.join("; ")}`);
+	if (!v.items.length) {
+		errors.push("the plan's flow-verify block lists no steps — one - [ ] <kind> R<n>: … line per check");
+		return { errors, warn };
+	}
+	const untyped = v.items.filter((i) => !i.typed);
+	if (untyped.length)
+		errors.push(`${untyped.length} verify step(s) have no kind — start each with run, test, look or defer and the requirements it proves (- [ ] run R1: <command>, - [ ] look R2: <what the operator sees>): ${untyped.slice(0, 3).map((i) => `"${i.text.slice(0, 60)}"`).join(", ")}`);
+	const typed = v.items.filter((i) => i.typed);
+	const noReq = typed.filter((i) => !i.reqs.length);
+	if (noReq.length) errors.push(`verify step(s) name no requirement — ${noReq.slice(0, 3).map((i) => `"${describeItem(i).slice(0, 60)}"`).join(", ")}: write the ids after the kind (look R2,R3: …)`);
+	const ids = new Set(spec.reqs.map((r) => r.id));
+	const unknown = [...new Set(typed.flatMap((i) => i.reqs).filter((r) => !ids.has(r)))];
+	if (unknown.length && spec.reqs.length) errors.push(`verify steps name ${unknown.join(", ")}, which ## Requirements does not list`);
+	const covered = new Set(typed.flatMap((i) => i.reqs));
+	const uncovered = spec.reqs.filter((r) => !covered.has(r.id)).map((r) => r.id);
+	if (uncovered.length) errors.push(`${uncovered.join(", ")} ha${uncovered.length > 1 ? "ve" : "s"} no verify step — every requirement is proven by a run, test or look step, or named in a defer step that says why it cannot be checked here`);
+	for (const i of typed.filter((x) => x.kind === "defer" && !x.why)) errors.push(`defer step "${i.text.slice(0, 60)}" says not why — write it in brackets: defer R2 (needs your endpoint and key): …`);
+	for (const i of typed.filter((x) => (x.kind === "run" || x.kind === "test") && !x.text)) errors.push(`${i.kind} step for ${i.reqs.join(",")} has no ${i.kind === "run" ? "command" : "test"}`);
+	if (typed.length && typed.every((i) => i.kind === "look" || i.kind === "defer"))
+		warn.push("every verify step is a look or a defer — where a command or a test can prove a requirement, make it a run or test step: the gate checks those itself, every time");
+	return { errors, warn };
+}
+
+/** Requirements changed since the operator approved them: added, reworded, or dropped. */
+export function specDrift(approved: Record<string, string> | undefined, reqs: SpecReq[]): { added: string[]; changed: string[]; removed: string[] } {
+	if (!approved) return { added: [], changed: [], removed: [] };
+	const now = new Map(reqs.map((r) => [r.id, r.text]));
+	return {
+		added: reqs.filter((r) => !(r.id in approved)).map((r) => r.id),
+		changed: reqs.filter((r) => r.id in approved && approved[r.id] !== r.text).map((r) => r.id),
+		removed: Object.keys(approved).filter((id) => !now.has(id)),
+	};
+}
+
+/** The checks the operator's Verified? did not cover: looks a yolo answered unseen, and defer steps. */
+export function owedChecks(state: Pick<FlowState, "verifyChecks">): string[] {
+	return (state.verifyChecks ?? []).filter((c) => c.result === "owed" || c.result === "deferred").map((c) => `${c.result === "owed" ? "not looked at (yolo)" : `deferred${c.why ? ` — ${c.why}` : ""}`}: ${c.reqs.length ? `${c.reqs.join(",")} ` : ""}${c.text}`);
+}
+
+/** A plan held to the spec shape: a code flow — not a patch, docs or fold flow, which carry no written plan of
+ *  their own. */
+export const specFlow = (state: Pick<FlowState, "patch" | "docs" | "reflections">) => !state.patch && !state.docs && !state.reflections?.length;
 
 /** A playbook path glob: `**` crosses directories, `*` and `?` do not; a glob with no slash matches the basename. */
 export function pathGlob(glob: string, file: string): boolean {
@@ -3220,6 +3362,9 @@ export function buildWorkerBrief(o: WorkerBriefInput): string {
 					"## Contract",
 					`- Check, don't fix: read ${o.planFile ? "the plan" : "the task"}, the diff (\`git diff ${o.defaultBranch}...HEAD\`) and the code; run the checks not already green and any probe that proves a claim. Change no files, make no commits.`,
 					"- Look for correctness bugs, claims in docs/changelog the code does not back, missing tests for risky paths, and plan items not delivered.",
+					...(o.planFile
+						? ["- Requirement by requirement: for each `R<n>` under the plan's `## Requirements`, say where the diff delivers it and which flow-verify step proves it — one line each in a `requirements:` block of the REPORT. A requirement not delivered, or delivered with no step that would catch it breaking, is a finding."]
+						: []),
 					"- A project check you could not run (a missing variable, file or service) is not a pass: name it and why under `checks not run:` in the REPORT, and say in the verdict line that the review is read-only for it.",
 					"- Finish with a final message whose last section starts with a line `REPORT` followed by: `verdict: PASS` or `verdict: FAIL`, then findings (most severe first, each with file:line and how you proved it).",
 				];

@@ -15,8 +15,8 @@ and settle the scheme with the operator; never invent one.
    "<verdict>"`; `flow release` refuses until a review is on record.
    - A fix that changes behaviour → `flow verify` again: it redeploys (a
      per-flow instance is brought back up), then ask **Verified?** over the
-     fixed build — it lists the plan's steps and the commits since the last
-     Verified? — and run `flow verify --confirmed` on the answer, which brings
+     fixed build — the gate reruns the `run`/`test` steps and lists the
+     `look` steps and the commits since the last Verified? — and run `flow verify --confirmed` on the answer, which brings
      a per-flow instance down again (stays in pre-release; a standing yolo
      does not answer it).
      `flow release` refuses while that re-verify is unanswered.

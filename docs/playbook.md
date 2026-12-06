@@ -163,8 +163,9 @@ Verified? on a re-verify):
 
 Globs: `**` crosses folders, `*` doesn't, a glob with no `/` matches the file name anywhere, and `!glob`
 takes paths back out (`*.md !docker/agent-skills/**`: markdown an image ships is not docs). The
-plan's `flow-verify` block (`deploy = none|app|full`) can raise the scope, never lower it. With
-`verifySteps = required` in a `## plan` flow block, Approve? refuses a code plan without that block.
+plan's `flow-verify` block (`deploy = none|app|full`) can raise the scope, never lower it. Every
+code plan carries that block (see [gates → approve](gates.md#approve-approve)); the old
+`verifySteps` key no longer changes anything.
 
 ## Guard rules
 

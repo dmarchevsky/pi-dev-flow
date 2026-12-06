@@ -4,6 +4,12 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+### Changed
+- **Every code plan is a spec.** Approve? requires `## Goal`, `## Requirements`, `## Out of scope`, `## Approach`, `## Risks` and `## Verify`. Requirements are numbered outcomes someone can check (`R1. …`). Every flow-verify step names its kind and the requirements it proves: `run R1: <command>`, `test R1: <file> › <test>`, `look R2: <what you see>`, or `defer R3 (<why>): <what>`. A requirement with no step, a step with no kind, or a step naming an unknown requirement is refused. Patch, docs and fold flows are exempt. The `verifySteps` playbook key no longer changes anything. A plan approved under an older dev-flow still verifies: its steps are asked as looks.
+- **Verify runs what it can and keeps its own record.** `flow verify` runs the plan's `run` steps after the deploy and checks its `test` steps exist, refusing before Verified? when one fails. Results go to `.dev-flow/<slug>/verify.md`, which the gate writes, not plan.md. Verified? asks only the `look` steps, names the `defer` steps, and names any requirement added, reworded or dropped since Approve?. `flow verify --failed="R2: …"` records a failed look and keeps the flow in implement with its instance up.
+- **A yolo no longer counts as having looked.** A standing yolo answers Verified?, but its looks are recorded as owed, not done. Owed looks and `defer` steps are named in the Release? question, the release output, a `## Verification` section in the PR body, the Jira comment and the finish output.
+- **The review checks each requirement.** `/flow-review` and the `flow_stage` reviewer report, for each requirement, where the diff delivers it and which step proves it. A missing one is a finding.
+
 ## [0.103.0] - 2026-12-05
 
 **Jira gets the plan in the comment, mockups inline, instead of a PDF.**

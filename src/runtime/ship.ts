@@ -1,7 +1,7 @@
 /** dev-flow runtime — The gates that ship: verify, release, release-done, finish. Moved out of extensions/dev-flow.ts as is (exports added). */
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { foldCallError, nonBehaviourPath, skipsChecks, applicableItems, changelogVersionsBetween, normalizeReleaseBody, pendingEntryLines, pickReleaseNotes, checklistHash, checklistPending, cmpVersions, freshenChecks, healthProbe, mergeShapeProof, preReleaseGate, reflectionNudges, conflictMarkerLines, isReleaseOnly, looksLikeShellError, needsOperator, newestTaggedVersion, nextHint, releaseGate, parseVersion, roadmapDoneForSlug, sq, tagNotesCommand, verifyGate, versionTagGate, servedBuildMatches, prepFiles, versionArg, playbookVersionChoice, describeVersionChoice, majorBump, releaseCallQuestion, releaseCallProof, cmpRelease, versionCore, resolvedDevEnv, reviewOwed, localDefaultAhead, failTail, operatorDirt, deployScope, noDeployPath, perFlowDev, tierOneChecks, type DeployScope } from "../core.ts";
+import { foldCallError, nonBehaviourPath, skipsChecks, applicableItems, changelogVersionsBetween, normalizeReleaseBody, pendingEntryLines, pickReleaseNotes, checklistHash, checklistPending, cmpVersions, freshenChecks, healthProbe, mergeShapeProof, preReleaseGate, reflectionNudges, conflictMarkerLines, isReleaseOnly, looksLikeShellError, needsOperator, newestTaggedVersion, nextHint, releaseGate, parseVersion, roadmapDoneForSlug, sq, tagNotesCommand, verifyGate, versionTagGate, servedBuildMatches, prepFiles, versionArg, playbookVersionChoice, describeVersionChoice, majorBump, releaseCallQuestion, releaseCallProof, cmpRelease, versionCore, resolvedDevEnv, reviewOwed, localDefaultAhead, failTail, operatorDirt, deployScope, noDeployPath, perFlowDev, tierOneChecks, type DeployScope, describeItem, owedChecks, parseSpec, specDrift, type VerifyItem } from "../core.ts";
 import type { Config, FlowState } from "../core.ts";
 import { AGENT_MARK } from "../present.ts";
 import { manifestAt, recordReleaseCall, refreshDocsCode, buildSkew, copyWarning, currentBranch, featDir, flagValue, forgeMergeStyle, forgeOf, gateCwd, mergeBase, needState, now, originUrl, readReflectionsText, readRoadmap, readState, releaseTags, roadmapFile, sh, tail, worktreeAbs, writeState } from "./base.ts";
@@ -39,6 +39,68 @@ async function settleDevHold(root: string, hold: DevHold): Promise<void> {
 	delete hold.slug;
 }
 
+/** `.dev-flow/<slug>/verify.md`: the gate's own record of what each verify checked, appended per event — never
+ *  written by the agent, never part of plan.md. */
+export const verifyRecordFile = (root: string, slug: string) => path.join(featDir(root, slug), "verify.md");
+
+async function appendVerifyRecord(root: string, state: FlowState, event: string, lines: string[]): Promise<void> {
+	const file = verifyRecordFile(root, state.slug);
+	const head = (await sh("git rev-parse --short HEAD", gateCwd(root, state))).out.trim() || "?";
+	const top = existsSync(file) ? "" : `# Verification record — ${state.slug}\n\nWritten by flow verify: what each verify checked, and over which commit.\n`;
+	try {
+		mkdirSync(path.dirname(file), { recursive: true });
+		writeFileSync(file, `${existsSync(file) ? readFileSync(file, "utf8").trimEnd() : top.trimEnd()}\n\n## ${now().slice(0, 16).replace("T", " ")} UTC · ${head} · ${event}\n\n${lines.join("\n")}\n`);
+	} catch {
+		/* the record is evidence for people; a write that fails never fails the gate */
+	}
+}
+
+/** The requirements changed since Approve?, for the Verified? question — "" when none (or none were recorded). */
+function driftLine(root: string, state: FlowState): string {
+	if (!state.approvedReqs) return "";
+	let md = "";
+	try {
+		md = readFileSync(path.join(featDir(root, state.slug), "plan", "plan.md"), "utf8");
+	} catch {
+		return "";
+	}
+	const d = specDrift(state.approvedReqs, parseSpec(md).reqs);
+	const parts = [d.added.length ? `added ${d.added.join(", ")}` : "", d.changed.length ? `reworded ${d.changed.join(", ")}` : "", d.removed.length ? `dropped ${d.removed.join(", ")}` : ""].filter(Boolean);
+	return parts.length ? ` — requirements changed since Approve? (${parts.join("; ")}): show the operator what changed, so the word covers the spec as it is now` : "";
+}
+
+/** A test step's `file › test name` (also `::` or `>`): the test file must exist in the tree and name the test. */
+function testStepProblem(cwd: string, text: string): string | null {
+	const [file, ...rest] = text.split(/\s+(?:›|::|>)\s+/);
+	const name = rest.join(" › ").replace(/^["'`]|["'`]$/g, "").trim();
+	const abs = path.resolve(cwd, file.replace(/^`|`$/g, "").trim());
+	if (!abs.startsWith(cwd + path.sep) || !existsSync(abs)) return `${file.trim()} is not in the tree`;
+	if (name && !readFileSync(abs, "utf8").includes(name)) return `${file.trim()} has no test named "${name}"`;
+	return null;
+}
+
+/** Run the plan's run steps and look for its test steps, in the worktree with the dev environment. */
+async function runPlanSteps(root: string, state: FlowState, cfg: Config, items: VerifyItem[]): Promise<{ failed: string | null; lines: string[]; passed: number }> {
+	const cwd = gateCwd(root, state);
+	const lines: string[] = [];
+	let passed = 0;
+	for (const i of items) {
+		if (i.kind === "run") {
+			const r = await sh(i.text, cwd, cfg.devTimeout !== undefined ? cfg.devTimeout * 1000 : 10 * 60_000, devEnv(root, state, cfg));
+			const out = tail(r.out).split("\n").filter(Boolean).slice(-6);
+			lines.push(`- [${r.ok ? "x" : " "}] ${describeItem(i)} — ${r.ok ? "pass" : "FAILED"}${out.length ? `\n${out.map((l) => `      > ${l}`).join("\n")}` : ""}`);
+			if (!r.ok) return { failed: `plan step failed — ${describeItem(i)}:\n${failTail(r.out)}`, lines, passed };
+			passed++;
+		} else if (i.kind === "test") {
+			const why = testStepProblem(cwd, i.text);
+			lines.push(`- [${why ? " " : "x"}] ${describeItem(i)} — ${why ? `FAILED: ${why}` : "found (flow check ran it)"}`);
+			if (why) return { failed: `plan step failed — ${describeItem(i)}: ${why}`, lines, passed };
+			passed++;
+		}
+	}
+	return { failed: null, lines, passed };
+}
+
 export async function gateVerify(o: GateCtx): Promise<RunResult> {
 	const hold: DevHold = {};
 	try {
@@ -52,6 +114,16 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 	const { root, ui, sess, cfg, flag, slugArg, takeYoloWord } = o;
 	const { state, err } = needState(root, sess, slugArg);
 	if (err) return err;
+	// the operator's look failed: record what they saw, keep the instance up for the fix, ask again after it
+	const failedWord = flagValue(o.rest, "failed");
+	if (failedWord !== null) {
+		if (state!.stage !== "implement" && state!.stage !== "pre-release") return { text: `verify gate FAILED:\n- --failed answers Verified?, which is asked in implement or pre-release — this flow is in ${state!.stage}`, isError: true };
+		await appendVerifyRecord(root, state!, "the operator's look FAILED", [`- [ ] ${failedWord.trim()} — failed (operator)`]);
+		delete state!.pendingAsk;
+		delete state!.reverifyAsked;
+		writeState(root, state!);
+		return { text: `recorded in .dev-flow/${state!.slug}/verify.md: the operator's look failed — ${failedWord.trim()}. Still in ${state!.stage}${perFlowDev(cfg) ? "; this flow's instance stays up" : ""}.\n${AGENT_MARK}next: fix what failed, flow check, then flow verify again (behaviour committed after the review re-arms it)` };
+	}
 	const items = applicableItems(cfg, state!, "implement");
 	// the release call is made at Approve?; a --version/--no-version on the Verified? answer changes it (or makes it, for an older flow)
 	const verArg = versionArg(flagValue(o.rest, "version"), flag("no-version"));
@@ -239,6 +311,27 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 	}
 	// proven and recorded: the next verify may look at this stack (and ask before replacing it)
 	await settleDevHold(root, hold);
+	// the plan's own checks, run by the gate before anyone is asked: a command proves a requirement every time, a
+	// person's look only once (lettuce LET-9's two `docker exec … --version` steps were left to the operator)
+	const planItems = state!.docs ? [] : (planV?.items ?? []);
+	const gateSteps = planItems.filter((i) => i.kind === "run" || i.kind === "test");
+	let stepLines: string[] = [];
+	if (gateSteps.length) {
+		const fpSteps = await worktreeFingerprint(cwd);
+		if (fpSteps && state!.stepsPassed === fpSteps && (standing || noDeploy)) did.push(`plan steps: ${gateSteps.length} run/test step(s) passed over this tree already — not rerun`);
+		else {
+			const r = await runPlanSteps(root, state!, cfg, gateSteps);
+			stepLines = r.lines;
+			if (r.failed) {
+				await appendVerifyRecord(root, state!, "plan steps FAILED — Verified? not asked", r.lines);
+				return { text: `verify gate FAILED — ${r.failed}\n${[branchLine, ...did].join("; ")}`, isError: true };
+			}
+			if (fpSteps) state!.stepsPassed = fpSteps;
+			did.push(`plan steps: ${r.passed} run/test step(s) pass (record: .dev-flow/${state!.slug}/verify.md)`);
+		}
+	}
+	const looks = planItems.filter((i) => i.kind === "look");
+	const defers = planItems.filter((i) => i.kind === "defer");
 	const ran = [branchLine, ...did].join("; ");
 	// yolo is the operator's word at Verified? — answers this question and pre-confirms the later ones.
 	// A re-verify at pre-release (gh#187) exists to put the new tree in front of the operator: a yolo given
@@ -258,6 +351,7 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 		// under the older word with a warning nobody acted on
 		if (reverify) state!.reverifyAsked = now();
 		markPendingAsk(root, state!, "Verified?"); // pending however it is asked — a chat question or a dialog
+		if (planItems.length) await appendVerifyRecord(root, state!, "Verified? asked", [...stepLines, ...looks.map((i) => `- [ ] ${describeItem(i)} — asked`), ...defers.map((i) => `- [ ] ${describeItem(i)} — deferred`)]);
 		// the agent's call never opens a dialog (#181): this is the review deploy — the app is up for the
 		// operator, and the answer comes back in chat as flow verify --confirmed
 		if (!ui.hasUI) {
@@ -267,7 +361,9 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 			const vq = versionQuestion(root, state!, cfg);
 			// what the operator checks was written into the plan, so every flow asks over the same list (the steps were
 			// improvised at Verified? time, and differed flow to flow); a re-verify also names what changed since
-			const steps = planV?.steps.length ? ` — the operator checks (plan's flow-verify): ${planV.steps.map((t, i) => `${i + 1}. ${t}`).join(" ")}` : "";
+			const steps = looks.length ? ` — the operator checks (plan's flow-verify): ${looks.map((t, i) => `${i + 1}. ${describeItem(t)}`).join(" ")}` : "";
+			const deferNote = defers.length ? ` — not checked here (carried to Release? as owed): ${defers.map(describeItem).join("; ")}` : "";
+			const drift = driftLine(root, state!);
 			let since = "";
 			if (reverify && state!.verifiedHead) {
 				const log = await sh(`git log --oneline --no-decorate ${sq(state!.verifiedHead)}..HEAD`, cwd);
@@ -275,7 +371,7 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 				if (lines.length) since = ` — changed since Verified?: ${lines.slice(0, 8).join("; ")}${lines.length > 8 ? ` +${lines.length - 8}` : ""}`;
 			}
 			const stays = noDeploy ? "" : perFlowDev(cfg) ? " — the instance stays up until you answer, and is brought down on your answer" : " — the app stays up until you answer";
-			return { text: `${needsOperator(`${what}${reverify ? ` — a re-verify over the review fixes since ${state!.verifiedHead?.slice(0, 7) ?? "the last Verified?"}` : ""}${since}${steps}${stays}${vq ? ` — ${vq.ask}` : ""}`, "Verified?", `${noDeploy ? "check the change yourself first" : "look at the change in the running app yourself first (the playbook's self-check)"}${steps ? ", walking the plan's verify steps," : ""} then ask the operator Verified? in chat — show them the steps and where to look — and run flow verify --confirmed${vq ? ` ${vq.flags}` : ""} once they answer.${noDeploy ? "" : " Keep it running until they answer."}`)}\n${ran}` };
+			return { text: `${needsOperator(`${what}${reverify ? ` — a re-verify over the review fixes since ${state!.verifiedHead?.slice(0, 7) ?? "the last Verified?"}` : ""}${since}${drift}${steps}${deferNote}${stays}${vq ? ` — ${vq.ask}` : ""}`, "Verified?", `${noDeploy ? "check the change yourself first" : "look at the change in the running app yourself first (the playbook's self-check)"}${steps ? ", walking the plan's verify steps," : ""} then ask the operator Verified? in chat — show them the steps and where to look — and run flow verify --confirmed${vq ? ` ${vq.flags}` : ""} once they answer.${noDeploy ? "" : " Keep it running until they answer."}`)}\n${ran}` };
 		}
 		const ok = await ui.confirm("Operator verification", `Verified? All checks green${cfg.commands.dev && !state!.docs ? `; dev deploy is up for review (${cfg.commands.dev})` : ""} \u2014 does it work?`);
 		if (!ok) {
@@ -290,6 +386,15 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 	const final = verifyGate(state!, cfg, branch);
 	if (final.length) return { text: `verify gate FAILED:\n- ${final.join("\n- ")}`, isError: true };
 	state!.approvals.verify = now();
+	// what the word stands on, step by step: a yolo answers the question, it does not look — its looks are owed
+	const yoloAnswered = !askPending && !flag("confirmed");
+	let owedNote = "";
+	if (planItems.length) {
+		state!.verifyChecks = planItems.map((i) => ({ kind: i.kind, reqs: i.reqs, text: i.text, ...(i.why ? { why: i.why } : {}), result: i.kind === "run" || i.kind === "test" ? "pass" : i.kind === "defer" ? "deferred" : yoloAnswered ? "owed" : "looked" }));
+		await appendVerifyRecord(root, state!, `Verified${audit}`, state!.verifyChecks.map((c) => `- [${c.result === "pass" || c.result === "looked" ? "x" : " "}] ${describeItem({ ...c, typed: true })} — ${c.result === "owed" ? "owed: nobody looked (yolo)" : c.result}`));
+		const owed = owedChecks(state!);
+		if (owed.length) owedNote = `\nowed checks (named at Release?, in the PR and at finish): ${owed.join("; ")}`;
+	} else delete state!.verifyChecks;
 	if (isReleaseOnly(cfg, branch)) state!.releaseOnly = true;
 	else delete state!.releaseOnly;
 	// the tree the word was given over (#162) — a git that cannot answer leaves it unset, never a refusal
@@ -315,8 +420,8 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 	writeState(root, state!);
 	const ranAll = downNote ? `${ran}; ${downNote}` : ran;
 	if (before === "pre-release")
-		return { text: `re-verified${audit} over ${state!.verifiedHead?.slice(0, 7) ?? "the current tree"} — the Verified? word now covers the review fixes; still in pre-release.${choiceNote}\n${ranAll}\n${AGENT_MARK}next: ${nextHint(state!, cfg)}` };
-	return { text: `verified${audit} — entering pre-release stage.${choiceNote}\n${ranAll}\n${AGENT_MARK}next: ${nextHint(state!, cfg)}` };
+		return { text: `re-verified${audit} over ${state!.verifiedHead?.slice(0, 7) ?? "the current tree"} — the Verified? word now covers the review fixes; still in pre-release.${choiceNote}${owedNote}\n${ranAll}\n${AGENT_MARK}next: ${nextHint(state!, cfg)}` };
+	return { text: `verified${audit} — entering pre-release stage.${choiceNote}${owedNote}\n${ranAll}\n${AGENT_MARK}next: ${nextHint(state!, cfg)}` };
 }
 
 /** The release stage, run by the gate: publish (push, PR, CI, merge, tag), then the release record's proofs.
@@ -598,7 +703,8 @@ export async function gateRelease(o: GateCtx): Promise<RunResult> {
 			const oneQuestion = unverifiedChange && cfg.release.ask !== "always" && !callAsk
 				? "ask ONE question, not both: if these commits change behaviour, run flow verify now and ask Verified? over the new deploy — Release? then answers itself (release.ask = on-change); only if they do not, ask 'Release?' with them named and "
 				: "";
-			return { text: needsOperator(`ready to publish${yoloHeld ? ` (${yoloHeld})` : ""}${askWhy ? ` (asked: ${askWhy})` : ""}${postVerify ? ` — ${postVerify}` : ""}${callAsk}`, "Release?", `${oneQuestion}re-run with --confirmed once the operator answered 'Release?' in chat${callAsk ? " (add --version=patch|minor|major or --no-version for their release call)" : ""}`), isError: true };
+			const owedAsk = owedChecks(state!);
+			return { text: needsOperator(`ready to publish${yoloHeld ? ` (${yoloHeld})` : ""}${askWhy ? ` (asked: ${askWhy})` : ""}${postVerify ? ` — ${postVerify}` : ""}${owedAsk.length ? ` — owed checks nobody made in this flow (name them; they ship unchecked unless someone checks them first): ${owedAsk.join("; ")}` : ""}${callAsk}`, "Release?", `${oneQuestion}re-run with --confirmed once the operator answered 'Release?' in chat${callAsk ? " (add --version=patch|minor|major or --no-version for their release call)" : ""}`), isError: true };
 		}
 		const ok = await ui.confirm("Enter release", `Release ${state!.slug}${manifestVer ? ` v${manifestVer}` : ""}${noVersion ? " (unversioned — merge + changelog entry only: no bump, no tag for this flow)" : ""}? Publishing starts: PR, merge${noVersion ? "" : ", tag"} — release-done afterwards needs no further answer.${staleNote ? `\n\n${staleNote}` : ""}${postVerify ? `\n\n${postVerify}` : ""}${yoloHeld ? `\n\n(${yoloHeld})` : ""}`);
 		if (!ok) {
@@ -634,7 +740,9 @@ export async function gateRelease(o: GateCtx): Promise<RunResult> {
 	if (selfPublish) state!.publish = {};
 	else delete state!.publish;
 	writeState(root, state!);
-	const approved = `release approved${audit}${state!.noVersion ? " — unversioned: no bump or tag; your changelog entry rides under Unreleased until the next versioned release folds it" : ""} — entering release stage.${manifestVer ? ` Version ${manifestVer}.` : ""}${checksNote}${foldNote}${staleNote ? ` ${staleNote}.` : ""}${postVerify ? ` Warning: ${postVerify}.` : ""}${quietAfterVerify ? ` ${quietAfterVerify}.` : ""}\n${describeBranchState(branchProof, cfg.defaultBranch)}`;
+	const owedRel = owedChecks(state!);
+	const owedRelNote = owedRel.length ? ` Owed checks, shipping unchecked: ${owedRel.join("; ")}.` : "";
+	const approved = `release approved${audit}${owedRelNote}${state!.noVersion ? " — unversioned: no bump or tag; your changelog entry rides under Unreleased until the next versioned release folds it" : ""} — entering release stage.${manifestVer ? ` Version ${manifestVer}.` : ""}${checksNote}${foldNote}${staleNote ? ` ${staleNote}.` : ""}${postVerify ? ` Warning: ${postVerify}.` : ""}${quietAfterVerify ? ` ${quietAfterVerify}.` : ""}\n${describeBranchState(branchProof, cfg.defaultBranch)}`;
 	if (selfPublish) return publishAndRecord(o, state!, approved);
 	return { text: `${approved}\n${AGENT_MARK}next: ${nextHint(state!, cfg)}` };
 }
@@ -1099,5 +1207,7 @@ export async function gateFinishCore(o: GateCtx): Promise<RunResult> {
 	// finish is the moment between flows: name the fix / tidy suggestion when a rule fires, nothing otherwise
 	const nudge = reflectionNudges(readReflectionsText(root), now().slice(0, 10), { between: true });
 	const nudgeNote = [nudge.fix, nudge.tidy].filter(Boolean).map((n) => ` ${n} — offer it to the operator.`).join("");
-	return { text: `feature ${state!.slug} done — ${closeNote}${remoteNote}; .dev-flow/${state!.slug}/ removed.${devDownNote}${roadmapNote}${reflNote}${forgeSkipNote}${reflectSkipNote}${quietNote}${releaseChecksNote}${autoNote}${syncNote}${nudgeNote}${appliedLines.length ? `\n${appliedLines.join("\n")}\n` : ""} Re-read flow status before reporting open flows — a sibling feature may have finished while this session ran.` };
+	const owedFin = owedChecks(state!);
+	const owedFinNote = owedFin.length ? ` Still owed — checks nobody made before it shipped: ${owedFin.join("; ")}.` : "";
+	return { text: `feature ${state!.slug} done — ${closeNote}${owedFinNote}${remoteNote}; .dev-flow/${state!.slug}/ removed.${devDownNote}${roadmapNote}${reflNote}${forgeSkipNote}${reflectSkipNote}${quietNote}${releaseChecksNote}${autoNote}${syncNote}${nudgeNote}${appliedLines.length ? `\n${appliedLines.join("\n")}\n` : ""} Re-read flow status before reporting open flows — a sibling feature may have finished while this session ran.` };
 }

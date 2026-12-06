@@ -15,6 +15,8 @@ import { tagNotesCommand } from "../src/core.ts";
 import { publishWait } from "../src/runtime/publish.ts";
 import { bindings } from "../src/runtime/base.ts";
 import { commandish, viewHeader, type GateView } from "../src/present.ts";
+import { MIN_PLAN, spec } from "./helpers/spec.ts";
+import { verificationSection } from "../src/runtime/publish.ts";
 
 type Handler = (event: { toolName?: string; input?: Record<string, unknown> }, ctx: unknown) => Promise<{ block?: boolean; reason?: string } | undefined>;
 
@@ -215,7 +217,7 @@ test("init → start → guards → gate ordering, end to end", async () => {
 	assert.ok(ctx.notices.at(-1)?.includes("plan gate FAILED"), "approve refuses without a plan file");
 
 	mkdirSync(path.join(repo, ".dev-flow", "demo-feature", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "demo-feature", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "demo-feature", "plan", "plan.md"), MIN_PLAN);
 	await pi.cmds.flow.handler("approve", ctx);
 	assert.ok(ctx.notices.at(-1)?.includes("waiting for your approval"), "approve without an operator answer refuses");
 	assert.match(ctx.notices.at(-1) ?? "", /NEEDS-OPERATOR Approve\? — the plan is waiting for your approval/, "no-UI refusal carries the machine marker before the prose");
@@ -246,7 +248,7 @@ test("worktree isolation: commit guards follow the command's directory", async (
 	await pi.cmds.flow.handler("init", ctx);
 	await pi.cmds.flow.handler("start wt-feature", ctx);
 	mkdirSync(path.join(repo, ".dev-flow", "wt-feature", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "wt-feature", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "wt-feature", "plan", "plan.md"), MIN_PLAN);
 	await pi.cmds.flow.handler("approve", ctx); // creates the worktree (branch feat/wt-feature)
 	const guard = pi.handlers.tool_call[0];
 	// commit at the session root (main checkout on main) stays blocked
@@ -366,7 +368,7 @@ test("verify names the commands it ran, and says when dev is not configured (#38
 		await flow(["init", "--write", md(body)]);
 		await flow(["start", slug]);
 		mkdirSync(path.join(repo, ".dev-flow", slug, "plan"), { recursive: true });
-		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), "# plan\n");
+		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), MIN_PLAN);
 		await flow(["approve", "--confirmed"]);
 		await flow(["check"]);
 		commitWt(repo, slug);
@@ -397,7 +399,7 @@ test("verify runs the checks it gates on instead of asking for them (#84)", asyn
 		await flow(["init", "--write", md(body)]);
 		await flow(["start", slug]);
 		mkdirSync(path.join(repo, ".dev-flow", slug, "plan"), { recursive: true });
-		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), "# plan\n");
+		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), MIN_PLAN);
 		await flow(["approve", "--confirmed"]);
 		commitWt(repo, slug);
 	};
@@ -425,7 +427,7 @@ test("a worktree change after flow check makes the green stale — the gate reru
 	await flow(["init", "--write", "# dev-flow\n\n## implement\n\n```flow\ntest = grep -q ok flag.txt\n```\n\n## release\n\n```flow\nmerge = merge\n```\n"]);
 	await flow(["start", "moved"]);
 	mkdirSync(path.join(repo, ".dev-flow", "moved", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "moved", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "moved", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	const wt = path.join(repo, ".dev-flow", "moved", "worktree");
 	writeFileSync(path.join(wt, "flag.txt"), "ok\n");
@@ -449,7 +451,7 @@ test("verify refuses a branch with nothing committed, and names what a passing v
 	await flow(["init", "--write", "# dev-flow\n\n## implement\n\n```flow\ntest = node --version\n```\n\n## release\n\n```flow\nmerge = merge\n```\n"]);
 	await flow(["start", "uncommitted"]);
 	mkdirSync(path.join(repo, ".dev-flow", "uncommitted", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "uncommitted", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "uncommitted", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	writeFileSync(path.join(repo, ".dev-flow", "uncommitted", "worktree", "f.txt"), "the whole change, uncommitted\n");
 	await flow(["check"]);
@@ -472,7 +474,7 @@ test("verify re-probes health after the dev deploy — a stale pre-deploy PASS c
 		await flow(["init", "--write", md(body)]);
 		await flow(["start", slug]);
 		mkdirSync(path.join(repo, ".dev-flow", slug, "plan"), { recursive: true });
-		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), "# plan\n");
+		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), MIN_PLAN);
 		await flow(["approve", "--confirmed"]);
 		await flow(["check"]);
 		commitWt(repo, slug);
@@ -504,7 +506,7 @@ test("without a dev deploy, verify live-probes the app — a killed server canno
 	await flow(["init", "--write", md(`test = node --version\nhealth = test ! -e ${dead}\nhealthWait = 0\n`)]);
 	await flow(["start", "deadapp"]); // the operator's "test server" case: health set, dev unset
 	mkdirSync(path.join(repo, ".dev-flow", "deadapp", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "deadapp", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "deadapp", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	commitWt(repo, "deadapp"); // commit before the check so the gate's fingerprint stays stable: the live probe, not a stale-rerun, is the proof
 	await flow(["check"]); // the app is up: health goes green
@@ -531,7 +533,7 @@ test("the health probe waits for a service that lags its deploy; healthWait 0 ke
 		await flow(["init", "--write", md(body)]);
 		await flow(["start", slug]);
 		mkdirSync(path.join(repo, ".dev-flow", slug, "plan"), { recursive: true });
-		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), "# plan\n");
+		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), MIN_PLAN);
 		await flow(["approve", "--confirmed"]);
 		writeFileSync(path.join(repo, ".dev-flow", slug, "worktree", "boot-count"), "5"); // the app is up before the redeploy, so the pre-verify check passes
 		await flow(["check"]);
@@ -637,7 +639,7 @@ test("a failed setup runs again on the next approve — re-approve is not a no-o
 	await flow(["init", "--write", md("setup = exit 1\ntest = node --version\n")]);
 	await flow(["start", "retry"]);
 	mkdirSync(path.join(repo, ".dev-flow", "retry", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "retry", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "retry", "plan", "plan.md"), MIN_PLAN);
 	const first = await flow(["approve", "--confirmed"]);
 	assert.ok(first.isError && /setup failed in /.test(first.content[0].text), "setup still fails the gate");
 	assert.ok(existsSync(path.join(repo, ".dev-flow", "retry", "worktree")), "the worktree is kept for the retry");
@@ -1133,7 +1135,7 @@ test("checkpoint contract: --confirmed walks every gate with zero dialogs", asyn
 	trackPlaybook(repo);
 	await flow(["start", "ck"]);
 	mkdirSync(path.join(repo, ".dev-flow", "ck", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "ck", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "ck", "plan", "plan.md"), MIN_PLAN);
 	assert.match((await flow(["approve", "--confirmed"])).content[0].text, /plan approved \(confirmed by operator instruction\)/);
 	await flow(["check"]);
 	commitWt(repo, "ck");
@@ -1170,7 +1172,7 @@ test("release with a stale session build: a note, never a question or a block; s
 	await flow(["init", "--write", TEST_MD]);
 	await flow(["start", "stale"]);
 	mkdirSync(path.join(repo, ".dev-flow", "stale", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "stale", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "stale", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	await flow(["check"]);
 	commitWt(repo, "stale");
@@ -1202,7 +1204,7 @@ test("release-done skew warning is self-contained: version pair and second regis
 	await flow(["init", "--write", TEST_MD]);
 	await flow(["start", "skew"]);
 	mkdirSync(path.join(repo, ".dev-flow", "skew", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "skew", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "skew", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	await flow(["check"]);
 	commitWt(repo, "skew");
@@ -1256,7 +1258,7 @@ test("guard: a scratch file outside the checkout is stage-free while the worktre
 	await flow(["init", "--write", TEST_MD]);
 	await flow(["start", "scratch"]);
 	mkdirSync(path.join(repo, ".dev-flow", "scratch", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "scratch", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "scratch", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	assert.match((await write(path.join(repo, "junk.ts")))?.reason ?? "", /edit its worktree/, "the checkout stays confined to the worktree");
 	// gh#258's shape: an edit of a tracked file by its main-checkout path, relative to the session's cwd
@@ -1276,7 +1278,7 @@ test("release tail: a dirty worktree fails the release gate; finish refuses and 
 	trackPlaybook(repo); // keep the main checkout clean — finish's first wall is the main-checkout dirty check
 	await flow(["start", "dirt"]);
 	mkdirSync(path.join(repo, ".dev-flow", "dirt", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "dirt", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "dirt", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	await flow(["check"]);
 	commitWt(repo, "dirt");
@@ -1305,7 +1307,7 @@ test("guard attribution: the claim on disk binds a session the in-memory map nev
 	trackPlaybook(repo);
 	await flow(["start", "ga"]);
 	mkdirSync(path.join(repo, ".dev-flow", "ga", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "ga", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "ga", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	await flow(["check"]);
 	commitWt(repo, "ga");
@@ -1353,7 +1355,7 @@ test("the newest dev-flow copy judges the guards alone — a stale duplicate goe
 	await flow(["init", "--write", "# dev-flow\n\n## release\n\n```flow\nmerge = merge\n```\n"]);
 	await flow(["start", "election"]);
 	mkdirSync(path.join(repo, ".dev-flow", "election", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "election", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "election", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	const guard = () => pi.handlers.tool_call[0]({ toolName: "bash", input: { command: "git commit -m x", timeout: 60 } }, ctx) as Promise<{ block?: boolean } | undefined>;
 	assert.ok(await guard(), "as the newest copy, this one blocks a main-checkout commit");
@@ -1430,7 +1432,7 @@ test("flow finish fast-forwards a main checkout that trails origin", async () =>
 	execFileSync("git", ["-C", repo, "push", "-q", "origin", "main"]); // HEAD must stay on origin for finish
 	await flow(["start", "ff"]);
 	mkdirSync(path.join(repo, ".dev-flow", "ff", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "ff", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "ff", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	await flow(["check"]);
 	commitWt(repo, "ff");
@@ -1561,7 +1563,7 @@ test("finish closes a released feature only: refuses early, then removes worktre
 	await flow(["roadmap", "pick", "1", "fin"]);
 	await flow(["start", "fin"]);
 	mkdirSync(path.join(repo, ".dev-flow", "fin", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "fin", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "fin", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	await flow(["check"]);
 	commitWt(repo, "fin");
@@ -1633,7 +1635,7 @@ test("finish reflection: a failed worker removes nothing, yolo never skips it, o
 	trackPlaybook(repo);
 	await flow(["start", "nr"]);
 	mkdirSync(path.join(repo, ".dev-flow", "nr", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "nr", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "nr", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	await flow(["check"]);
 	commitWt(repo, "nr");
@@ -1670,7 +1672,7 @@ test("finish: a reflection worker that throws or returns nothing is a readable r
 	trackPlaybook(repo);
 	await flow(["start", "dead"]);
 	mkdirSync(path.join(repo, ".dev-flow", "dead", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "dead", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "dead", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	commitWt(repo, "dead");
 	await flow(["verify", "--yolo", "--confirmed"]);
@@ -1704,7 +1706,7 @@ test("finish skips the closing reflection on a flow with no friction, unless the
 		trackPlaybook(repo);
 		await flow(["start", "quiet"]);
 		mkdirSync(path.join(repo, ".dev-flow", "quiet", "plan"), { recursive: true });
-		writeFileSync(path.join(repo, ".dev-flow", "quiet", "plan", "plan.md"), "# plan\n");
+		writeFileSync(path.join(repo, ".dev-flow", "quiet", "plan", "plan.md"), MIN_PLAN);
 		await flow(["approve", "--confirmed"]);
 		await flow(["check"]);
 		commitWt(repo, "quiet");
@@ -1739,7 +1741,7 @@ test("finish records an unrecorded release itself — release-done asks nothing,
 	trackPlaybook(repo);
 	await flow(["start", "fold-in"]);
 	mkdirSync(path.join(repo, ".dev-flow", "fold-in", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "fold-in", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "fold-in", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	await flow(["check"]);
 	commitWt(repo, "fold-in");
@@ -1762,7 +1764,7 @@ test("a refused gate counts as friction on the bound feature", async () => {
 	const friction = () => JSON.parse(readFileSync(path.join(repo, ".dev-flow", "rub", "state.json"), "utf8")).friction ?? 0;
 	assert.equal(friction(), 0);
 	mkdirSync(path.join(repo, ".dev-flow", "rub", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "rub", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "rub", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve"]); // a question for the operator, not a refusal
 	assert.equal(friction(), 0, "NEEDS-OPERATOR is not friction");
 	await flow(["verify", "--confirmed"]); // wrong stage: a real refusal
@@ -1793,7 +1795,7 @@ test("a code commit after Verified? counts as friction; the release-prep commit 
 		trackPlaybook(repo);
 		await flow(["start", "late"]);
 		mkdirSync(path.join(repo, ".dev-flow", "late", "plan"), { recursive: true });
-		writeFileSync(path.join(repo, ".dev-flow", "late", "plan", "plan.md"), "# plan\n");
+		writeFileSync(path.join(repo, ".dev-flow", "late", "plan", "plan.md"), MIN_PLAN);
 		await flow(["approve", "--confirmed"]);
 		await flow(["check"]);
 		commitWt(repo, "late");
@@ -1824,7 +1826,7 @@ test("release gate (#97): the entry is prepared on the branch and pending lines 
 	trackPlaybook(repo);
 	await flow(["start", "fold"]);
 	mkdirSync(path.join(repo, ".dev-flow", "fold", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "fold", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "fold", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed", "--version=minor"]);
 	await flow(["check"]);
 	commitWt(repo, "fold");
@@ -1857,7 +1859,7 @@ test("release opt-out: per-release flag and per-project config skip forge releas
 		trackPlaybook(repo); // finish demands a clean main checkout — the self-ignoring .dev-flow/ needs its playbook tracked
 		await flow(["start", slug]);
 		mkdirSync(path.join(repo, ".dev-flow", slug, "plan"), { recursive: true });
-		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), "# plan\n");
+		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), MIN_PLAN);
 		await flow(["approve", "--confirmed", "--version=patch"]);
 		await flow(["check"]);
 		commitWt(repo, slug);
@@ -1912,7 +1914,7 @@ test("release-teeth: tag must reach origin; release.artifact verifies the publis
 	await flow(["init", "--write", "# dev-flow\n\n## release\n\n\`\`\`flow\nversionFile = package.json\nversionTag = v{version}\nartifact = test -f published.txt\n\`\`\`\n\n## release\n\n```flow\nmerge = merge\n```\n"]);
 	await flow(["start", "teeth"]);
 	mkdirSync(path.join(repo, ".dev-flow", "teeth", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "teeth", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "teeth", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed", "--version=patch"]);
 	await flow(["check"]);
 	commitWt(repo, "teeth");
@@ -1946,7 +1948,7 @@ test("a release gate refuses to guess when origin cannot be asked (offline)", as
 	await flow(["init", "--write", "# dev-flow\n\n## release\n\n```flow\nmerge = merge\nversionFile = package.json\nversionTag = v{version}\n```\n"]);
 	await flow(["start", "offline"]);
 	mkdirSync(path.join(repo, ".dev-flow", "offline", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "offline", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "offline", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed", "--version=patch"]);
 	commitWt(repo, "offline");
 	await flow(["verify", "--confirmed"]);
@@ -1969,7 +1971,7 @@ test("abort at plan stage drops the feature; approved features keep recoverable 
 	assert.ok(!existsSync(path.join(repo, ".dev-flow", "ghost")), "plan-stage abort leaves no ghost behind");
 	await flow(["start", "keeper"]);
 	mkdirSync(path.join(repo, ".dev-flow", "keeper", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "keeper", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "keeper", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	const ab = await flow(["abort", "keeper"]);
 	assert.match(ab.content[0].text, /state stays at .dev-flow\/keeper/);
@@ -2011,14 +2013,14 @@ test("pending checkpoint: 💬 rides the footer until the word arrives, and is n
 	await flow(["init", "--write", "# dev-flow\n\n## release\n\n```flow\nmerge = merge\n```\n"]);
 	trackPlaybook(repo);
 	await flow(["start", "plan-gate"]);
-	writeFileSync(path.join(repo, ".dev-flow", "plan-gate", "plan", "plan.md"), "# plan\n\n- do it\n");
+	writeFileSync(path.join(repo, ".dev-flow", "plan-gate", "plan", "plan.md"), MIN_PLAN);
 	assert.match((await flow(["approve"])).content[0].text, /NEEDS-OPERATOR Approve\?/, "without the word the gate refuses and goes pending");
 	assert.equal((await flow(["status"])).content[0].text.includes("💬 waiting on you: Approve?"), true, "flow status names the pending checkpoint");
 	await (pi.handlers.turn_end[0] as unknown as (e: unknown, c: unknown) => Promise<void>)({}, uiCtx);
 	assert.equal(seen.at(-1), "📝💬plan-gate", "the pi-web chip carries the checkpoint glyph up front on a bound flow");
 	await flow(["abort", "plan-gate", "--confirmed"]);
 	await flow(["start", "other"]);
-	writeFileSync(path.join(repo, ".dev-flow", "other", "plan", "plan.md"), "# plan\n\n- do it\n");
+	writeFileSync(path.join(repo, ".dev-flow", "other", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve"]);
 	await flow(["use", "other"]);
 	assert.equal((await flow(["status"])).content[0].text.includes("💬"), false, "a takeover does not inherit the previous session's pending question");
@@ -2163,14 +2165,14 @@ test("approve runs commands.setup in the fresh worktree; a failing setup fails t
 	await flow(["init", "--write", "# dev-flow\n\n## implement\n\n```flow\nsetup = touch setup-ran\ntest = node --version\n```\n\n## release\n\n```flow\nmerge = merge\n```\n"]);
 	await flow(["start", "su"]);
 	mkdirSync(path.join(repo, ".dev-flow", "su", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "su", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "su", "plan", "plan.md"), MIN_PLAN);
 	assert.match((await flow(["approve", "--confirmed"])).content[0].text, /setup ran in the worktree/);
 	assert.ok(existsSync(path.join(repo, ".dev-flow", "su", "worktree", "setup-ran")), "setup ran inside the worktree, not the checkout");
 
 	await flow(["init", "--write", "# dev-flow\n\n## implement\n\n```flow\nsetup = exit 1\ntest = node --version\n```\n\n## release\n\n```flow\nmerge = merge\n```\n"]);
 	await flow(["start", "sub"]);
 	mkdirSync(path.join(repo, ".dev-flow", "sub", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "sub", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "sub", "plan", "plan.md"), MIN_PLAN);
 	const bad = await flow(["approve", "--confirmed"]);
 	assert.ok(bad.isError && bad.content[0].text.includes("setup failed"), "a broken worktree must not be approved as ready");
 });
@@ -2244,7 +2246,7 @@ test("flow doctor: a feature's own branch (checked out in its worktree) is not a
 	await flow(["init", "--write", TEST_MD]);
 	await flow(["start", "orphan-bait"]);
 	mkdirSync(path.join(repo, ".dev-flow", "orphan-bait", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "orphan-bait", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "orphan-bait", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve"]); // worktree + branch feat/orphan-bait; git branch --list marks it "+ " — the marker must be stripped
 	const d = await flow(["doctor"]);
 	assert.ok(!/orphan branch/.test(d.content[0].text), `the active feature's own branch must not be flagged:\n${d.content[0].text}`);
@@ -2331,7 +2333,7 @@ test("pre-release stage: verify lands there, release gate has teeth, finish asks
 	trackPlaybook(repo);
 	await flow(["start", "rel"]);
 	mkdirSync(path.join(repo, ".dev-flow", "rel", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "rel", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "rel", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	assert.equal(stage(), "implement");
 	await flow(["check"]);
@@ -2375,7 +2377,7 @@ test("release gate: runs the checks it is owed after a code commit, refuses on a
 		trackPlaybook(repo);
 		await flow(["start", slug]);
 		mkdirSync(path.join(repo, ".dev-flow", slug, "plan"), { recursive: true });
-		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), "# plan\n");
+		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), MIN_PLAN);
 		await flow(["approve", "--confirmed"]);
 		commitWt(repo, slug);
 		await flow(["verify", "--confirmed"]);
@@ -2494,7 +2496,7 @@ test("finish deletes merged feature branches on origin and keeps unverifiable on
 	const cycle = async (slug: string) => {
 		await flow(["start", slug]);
 		mkdirSync(path.join(repo, ".dev-flow", slug, "plan"), { recursive: true });
-		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), "# plan\n");
+		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), MIN_PLAN);
 		await flow(["approve", "--confirmed"]);
 		await flow(["check"]);
 		commitWt(repo, slug);
@@ -2563,7 +2565,7 @@ test("yolo: approve --yolo pre-confirms every later gate question, checks still 
 	trackPlaybook(repo);
 	await flow(["start", "yo"]);
 	mkdirSync(path.join(repo, ".dev-flow", "yo", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "yo", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "yo", "plan", "plan.md"), MIN_PLAN);
 	assert.match((await flow(["approve", "--yolo", "--confirmed"])).content[0].text, /yolo: later gate questions pre-confirmed/);
 	// a failing check still blocks verify — yolo pre-confirms questions, not checks
 	await flow(["check"]);
@@ -2591,7 +2593,7 @@ test("yolo stops short of Release? when commits landed after Verified?, or when 
 		trackPlaybook(repo);
 		await flow(["start", slug]);
 		mkdirSync(path.join(repo, ".dev-flow", slug, "plan"), { recursive: true });
-		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), "# plan\n");
+		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), MIN_PLAN);
 		await flow(["approve", "--yolo", "--confirmed"]); // the word given at plan, before any commit existed
 		await flow(["check"]);
 		commitWt(repo, slug);
@@ -2636,7 +2638,7 @@ test("until-release: the operator's word after Verified? stands even as --yolo -
 		trackPlaybook(repo);
 		await flow(["start", slug]);
 		mkdirSync(path.join(repo, ".dev-flow", slug, "plan"), { recursive: true });
-		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), "# plan\n");
+		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), MIN_PLAN);
 		branch.push({ type: "message", message: { role: "user" } }); // "yolo"
 		await flow(["approve", "--yolo", "--confirmed"]);
 		await flow(["check"]);
@@ -2680,7 +2682,7 @@ test("a clone that lost .dev-flow/.gitignore: the next gate restores it, finish 
 	assert.match((await flow(["doctor"])).content[0].text, /\.dev-flow\/\.gitignore is not tracked in git — a fresh clone loses it/);
 	await flow(["start", "lost"]);
 	mkdirSync(path.join(repo, ".dev-flow", "lost", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "lost", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "lost", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	commitWt(repo, "lost");
 	await flow(["verify", "--confirmed"]);
@@ -2713,7 +2715,7 @@ test("Finish? answers itself on a clean flow; finish = always asks, an open rele
 		trackPlaybook(repo);
 		await flow(["start", slug]);
 		mkdirSync(path.join(repo, ".dev-flow", slug, "plan"), { recursive: true });
-		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), "# plan\n");
+		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), MIN_PLAN);
 		await flow(["approve", "--confirmed"]);
 		commitWt(repo, slug);
 		await flow(["verify", "--confirmed"]);
@@ -2804,7 +2806,7 @@ test("yolo at any gate: verify --yolo answers that question and pre-confirms the
 	trackPlaybook(repo);
 	await flow(["start", "late"]);
 	mkdirSync(path.join(repo, ".dev-flow", "late", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "late", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "late", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	await flow(["check"]);
 	commitWt(repo, "late");
@@ -2828,7 +2830,7 @@ test("unversioned release: --no-version ships merge + changelog and skips the bu
 	await flow(["init", "--write", "# dev-flow\n\n## release\n\n```flow\nmerge = merge\nversionFile = package.json\nversionTag = v{version}\n```\n"]);
 	await flow(["start", "nv"]);
 	mkdirSync(path.join(repo, ".dev-flow", "nv", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "nv", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "nv", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed", "--version=patch"]);
 	await flow(["check"]);
 	commitWt(repo, "nv");
@@ -2987,7 +2989,7 @@ test("release-done publishes the version that shipped, and nothing goes behind o
 	const ship = async (slug: string, ver: string) => {
 		await flow(["start", slug]);
 		mkdirSync(path.join(repo, ".dev-flow", slug, "plan"), { recursive: true });
-		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), "# plan\n");
+		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), MIN_PLAN);
 		await flow(["approve", "--confirmed", "--version=patch"]);
 		commitWt(repo, slug);
 		await flow(["verify", "--confirmed"]);
@@ -3050,7 +3052,7 @@ test("release-done proves the forge release exists instead of trusting the attem
 	const ship = async (slug: string, ver: string) => {
 		await flow(["start", slug]);
 		mkdirSync(path.join(repo, ".dev-flow", slug, "plan"), { recursive: true });
-		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), "# plan\n");
+		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), MIN_PLAN);
 		await flow(["approve", "--confirmed", "--version=patch"]);
 		commitWt(repo, slug);
 		await flow(["verify", "--confirmed"]);
@@ -3290,7 +3292,7 @@ test("release-done refuses to record a release whose merge shape contradicts the
 	git("push", "-q", "origin", "main");
 	await flow(["start", "sq"]);
 	mkdirSync(path.join(repo, ".dev-flow", "sq", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "sq", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "sq", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	await flow(["check"]);
 	commitWt(repo, "sq");
@@ -3377,7 +3379,7 @@ test("the flow tool row renders the operator view: header, stage line, facts, th
 	trackPlaybook(repo);
 	await flow(["start", "rendered"]);
 	mkdirSync(path.join(repo, ".dev-flow", "rendered", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "rendered", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "rendered", "plan", "plan.md"), MIN_PLAN);
 	const r = await flow(["approve"]);
 	const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
 	const collapsed = tool.renderResult(r, { expanded: false, isPartial: false }, theme).render(200).map((l) => l.trimEnd()).join("\n");
@@ -3459,7 +3461,7 @@ test("a session inside a feature worktree is judged by the main checkout's flow 
 	trackPlaybook(repo);
 	await flow(["start", "wtguard"]);
 	mkdirSync(path.join(repo, ".dev-flow", "wtguard", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "wtguard", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "wtguard", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	const wt = path.join(repo, ".dev-flow", "wtguard", "worktree");
 	const session = (id: string) => ({ ...makeCtx(wt), sessionManager: { getSessionId: () => id, getBranch: () => [] } });
@@ -3479,7 +3481,7 @@ test("a feature worktree stays on its own branch, and a bound feature ships only
 	trackPlaybook(repo);
 	await flow(["start", "shipord"]);
 	mkdirSync(path.join(repo, ".dev-flow", "shipord", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "shipord", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "shipord", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	const wt = path.join(repo, ".dev-flow", "shipord", "worktree");
 	const bash = (command: string) => pi.handlers.tool_call[0]({ toolName: "bash", input: { command, timeout: 60 } }, ctx) as Promise<{ block?: boolean; reason?: string } | undefined>;
@@ -3628,7 +3630,7 @@ test("flow_stage implement: the brief carries the facts, a prose-ending worker i
 	const stage = (params: Record<string, unknown>) => pi.tools.flow_stage.execute("id", params, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean; details?: { verdict?: string | null; commits?: number } }>;
 	assert.match((await stage({ op: "implement", note: "x" })).content[0].text, /runs at implement — the feature is at plan/, "no worker while the plan is open");
 	mkdirSync(path.join(repo, ".dev-flow", "wrk", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "wrk", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "wrk", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	const wt = path.join(repo, ".dev-flow", "wrk", "worktree");
 	const worker = fakeWorker([
@@ -3672,7 +3674,7 @@ test("flow_stage review: advisory verdict, read-only toolset; the only state it 
 	trackPlaybook(repo);
 	await flow(["start", "rev"]);
 	mkdirSync(path.join(repo, ".dev-flow", "rev", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "rev", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "rev", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	const stateFile = path.join(repo, ".dev-flow", "rev", "state.json");
 	const before = readFileSync(stateFile, "utf8");
@@ -3706,7 +3708,7 @@ test("flow_stage: a worker whose model errors is reported as a dead model, not n
 	trackPlaybook(repo);
 	await flow(["start", "dead"]);
 	mkdirSync(path.join(repo, ".dev-flow", "dead", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "dead", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "dead", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	const base = fakeWorker([]);
 	// what pi leaves behind after its own auto-retry gave up: error turns, no text, no tool calls
@@ -3910,7 +3912,7 @@ test("flow_stage workers stamp pi-web subagent entries — visible in the Agents
 	trackPlaybook(repo);
 	await flow(["start", "ags"]);
 	mkdirSync(path.join(repo, ".dev-flow", "ags", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "ags", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "ags", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	const stage = (params: Record<string, unknown>, signal?: AbortSignal) => pi.tools.flow_stage.execute("id", params, signal, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
 	const orig = stageWorkerSpawn.run;
@@ -3992,7 +3994,7 @@ test("a pi-web worker holds a live run-map slot while it runs — the Agents row
 	trackPlaybook(repo);
 	await flow(["start", "live"]);
 	mkdirSync(path.join(repo, ".dev-flow", "live", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "live", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "live", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	const stage = (params: Record<string, unknown>) => pi.tools.flow_stage.execute("id", params, undefined, undefined, ctx) as Promise<{ isError?: boolean }>;
 	const orig = stageWorkerSpawn.run;
@@ -4065,7 +4067,7 @@ test("release.preflight runs at flow release and a failure refuses the gate befo
 	trackPlaybook(repo);
 	await flow(["start", "pf"]);
 	mkdirSync(path.join(repo, ".dev-flow", "pf", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "pf", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "pf", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	commitWt(repo, "pf");
 	await flow(["check"]);
@@ -4091,7 +4093,7 @@ test("a refused checkpoint persists nothing the operator did not answer: approve
 	trackPlaybook(repo);
 	await flow(["start", "ask"]);
 	mkdirSync(path.join(repo, ".dev-flow", "ask", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "ask", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "ask", "plan", "plan.md"), MIN_PLAN);
 	const st = () => JSON.parse(readFileSync(path.join(repo, ".dev-flow", "ask", "state.json"), "utf8")) as { yolo?: boolean; noVersion?: boolean; pendingAsk?: string };
 	const yo = await flow(["approve", "--yolo"]);
 	assert.ok(yo.isError && /NEEDS-OPERATOR Approve\?/.test(yo.content[0].text));
@@ -4115,7 +4117,7 @@ test("a session opened inside a feature worktree drives the main checkout's flow
 	trackPlaybook(repo);
 	await flow(ctx, ["start", "inwt"]);
 	mkdirSync(path.join(repo, ".dev-flow", "inwt", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "inwt", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "inwt", "plan", "plan.md"), MIN_PLAN);
 	await flow(ctx, ["approve", "--confirmed"]);
 	const wt = path.join(repo, ".dev-flow", "inwt", "worktree");
 	const inWt = { ...makeCtx(wt), sessionManager: { getSessionId: () => "wt-session", getBranch: () => [] } };
@@ -4136,7 +4138,7 @@ test("flow health runs a flow-check health block, retried within healthWait", as
 	trackPlaybook(repo);
 	await flow(["start", "hp"]);
 	mkdirSync(path.join(repo, ".dev-flow", "hp", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "hp", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "hp", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	const h = await flow(["health"]);
 	assert.match(h.content[0].text, /health: PASS \(.*, 2 attempts\)/, h.content[0].text);
@@ -4152,7 +4154,7 @@ test("aborting a plan-stage feature with a written plan needs the operator's wor
 	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
 	await flow(["init", "--write", TEST_MD]);
 	await flow(["start", "drafted"]);
-	writeFileSync(path.join(repo, ".dev-flow", "drafted", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "drafted", "plan", "plan.md"), MIN_PLAN);
 	const refused = await flow(["abort", "drafted"]);
 	assert.ok(refused.isError && /NEEDS-OPERATOR Drop plan\?/.test(refused.content[0].text), refused.content[0].text);
 	assert.ok(existsSync(path.join(repo, ".dev-flow", "drafted", "plan", "plan.md")), "the plan survives a refused abort");
@@ -4183,7 +4185,7 @@ test("a bound feature's processes get TMPDIR in .dev-flow/<slug>/tmp/ — finish
 	assert.ok(blocked.res?.block, "a refused call is still refused");
 	assert.equal(blocked.command, "echo x > .dev-flow/scratch/state.json", "and never prefixed");
 	mkdirSync(path.join(repo, ".dev-flow", "scratch", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "scratch", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "scratch", "plan", "plan.md"), MIN_PLAN);
 	await flow(["approve", "--confirmed"]);
 	rmSync(tmp, { recursive: true, force: true });
 	const t = await flow(["test"]);
@@ -4204,7 +4206,7 @@ function commitMain(repo: string, file: string, text: string, msg: string) {
 async function walkToImplement(flow: (a: string[]) => Promise<{ content: [{ text: string }]; isError?: boolean }>, repo: string, slug: string, file = "work.txt", text = `${slug}\n`, call: string[] = []) {
 	await flow(["start", slug]);
 	mkdirSync(path.join(repo, ".dev-flow", slug, "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), MIN_PLAN);
 	const approved = await flow(["approve", "--confirmed", ...call]);
 	assert.ok(!approved.isError, approved.content[0].text);
 	await flow(["check"]);
@@ -4284,7 +4286,7 @@ test("the agent's flow call never opens a dialog; the /flow command does and say
 	trackPlaybook(repo);
 	await flow(["start", "nd"]);
 	mkdirSync(path.join(repo, ".dev-flow", "nd", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "nd", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "nd", "plan", "plan.md"), MIN_PLAN);
 	const ask = await flow(["approve"]);
 	assert.ok(ask.isError && /^NEEDS-OPERATOR Approve\?/.test(ask.content[0].text), "a UI host's tool call gets the chat question, not a dialog");
 	assert.equal(dialogs, 0);
@@ -4591,7 +4593,7 @@ test("an Approve? answer that names no kind records the agent's call as a propos
 	for (const [slug, word, proposed] of [["pa", "approve", true], ["pb", "approve, minor", false]] as const) {
 		await flow(["start", slug]);
 		mkdirSync(path.join(repo, ".dev-flow", slug, "plan"), { recursive: true });
-		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), "# plan\n");
+		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), MIN_PLAN);
 		assert.match((await flow(["approve", slug])).content[0].text, /NEEDS-OPERATOR Approve\?/);
 		said.push({ type: "message", message: { role: "user", content: word } });
 		const ok = await flow(["approve", slug, "--confirmed", "--version=minor"]);
@@ -4616,7 +4618,7 @@ test("Approve? carries the release call — a kind of step, never a number — a
 	trackPlaybook(repo);
 	await flow(["start", "vc"]);
 	mkdirSync(path.join(repo, ".dev-flow", "vc", "plan"), { recursive: true });
-	writeFileSync(path.join(repo, ".dev-flow", "vc", "plan", "plan.md"), "# plan\n");
+	writeFileSync(path.join(repo, ".dev-flow", "vc", "plan", "plan.md"), MIN_PLAN);
 	const state = () => JSON.parse(readFileSync(path.join(repo, ".dev-flow", "vc", "state.json"), "utf8"));
 	assert.match((await flow(["status", "--json"])).content[0].text, /ask Approve\? together with the release call/, "the plan hint says the call rides on Approve?");
 	const asked = await flow(["approve"]);
@@ -5322,23 +5324,131 @@ test("verify deploys what the change needs: nothing for docs, devFull for fullDe
 	assert.match(p.content[0].text, /deploy scope: full — the plan's flow-verify says deploy = full/);
 });
 
-test("verifySteps = required: Approve? refuses a code plan without a flow-verify block", async () => {
+test("every code plan is a spec: Approve? refuses a plan without its sections, requirements or typed verify steps", async () => {
 	const pi = makePi();
 	const repo = makeRepo();
 	const ctx = makeCtx(repo);
 	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
-	await flow(["init", "--write", "# dev-flow\n\n## plan\n\n```flow\nverifySteps = required\n```\n\n## implement\n\n```flow\ntest = node --version\n```\n\n## release\n\n```flow\nmerge = merge\n```\n"]);
+	await flow(["init", "--write", "# dev-flow\n\n## implement\n\n```flow\ntest = node --version\n```\n\n## release\n\n```flow\nmerge = merge\n```\n"]);
 	await flow(["start", "vs"]);
 	const planMd = path.join(repo, ".dev-flow", "vs", "plan", "plan.md");
 	mkdirSync(path.dirname(planMd), { recursive: true });
-	writeFileSync(planMd, "# plan\n");
-	const no = await flow(["approve", "--confirmed"]);
-	assert.ok(no.isError && /plan\.md has no flow-verify block/.test(no.content[0].text), no.content[0].text);
-	writeFileSync(planMd, "# plan\n\n```flow-verify\ndeploy = sometimes\n- [ ] look\n```\n");
+	writeFileSync(planMd, "# plan\n\nDo it.\n");
+	const bare = await flow(["approve", "--confirmed"]);
+	assert.ok(bare.isError && /plan\.md lacks ## Goal, ## Requirements/.test(bare.content[0].text), bare.content[0].text);
+	writeFileSync(planMd, MIN_PLAN.replace(/```flow-verify[\s\S]*```\n/, ""));
+	assert.match((await flow(["approve", "--confirmed"])).content[0].text, /plan\.md has no flow-verify block/);
+	writeFileSync(planMd, spec({ deploy: "sometimes" }));
 	assert.match((await flow(["approve", "--confirmed"])).content[0].text, /deploy = sometimes is not none, app or full/);
-	writeFileSync(planMd, "# plan\n\n```flow-verify\ndeploy = app\n- [ ] the new button shows on Settings\n```\n");
+	writeFileSync(planMd, spec({ reqs: ["R1. the new button shows on Settings", "R2. old chats still open"], steps: ["look R1: the new button shows on Settings"] }));
+	assert.match((await flow(["approve", "--confirmed"])).content[0].text, /R2 has no verify step/);
+	writeFileSync(planMd, spec({ reqs: ["R1. the new button shows on Settings", "R2. old chats still open"], steps: ["look R1: the new button shows on Settings", "look R2: an old chat opens"] }));
 	const ok = await flow(["approve", "--confirmed"]);
 	assert.ok(!ok.isError, ok.content[0].text);
+	assert.match(ok.content[0].text, /every verify step is a look or a defer/, "advice, not a refusal");
+	const st = JSON.parse(readFileSync(path.join(repo, ".dev-flow", "vs", "state.json"), "utf8"));
+	assert.deepEqual(st.approvedReqs, { R1: "the new button shows on Settings", R2: "old chats still open" });
+});
+
+/** start → a spec plan with these steps → approved → one commit → reviewed: a flow ready for flow verify. */
+async function walkSpec(flow: (a: string[]) => Promise<{ content: [{ text: string }]; isError?: boolean }>, repo: string, slug: string, plan: string, call: string[] = []) {
+	await flow(["start", slug]);
+	mkdirSync(path.join(repo, ".dev-flow", slug, "plan"), { recursive: true });
+	writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), plan);
+	const ap = await flow(["approve", "--confirmed", ...call]);
+	assert.ok(!ap.isError, ap.content[0].text);
+	await flow(["check"]);
+	writeFileSync(path.join(repo, ".dev-flow", slug, "worktree", "work.txt"), `${slug}\n`);
+	commitWt(repo, slug);
+	await flow(["review", "done", "PASS"]);
+}
+
+test("verify runs the plan's run and test steps itself, records them in verify.md, and asks Verified? only over the looks", async () => {
+	const pi = makePi({ review: false });
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	await flow(["init", "--write", TEST_MD]);
+	trackPlaybook(repo);
+	const plan = spec({ reqs: ["R1. work.txt names the flow", "R2. it shows in the app", "R3. it works on the operator's stack"], steps: ["run R1: grep -q sv work.txt && echo found it", "test R1: work.txt › sv", "look R2: the app shows it", "defer R3 (needs the operator's stack): it shows there too"] });
+	await walkSpec(flow, repo, "sv", plan);
+	const ask = await flow(["verify"]);
+	const t = ask.content[0].text;
+	assert.match(t, /NEEDS-OPERATOR Verified\?/, t);
+	assert.match(t, /the operator checks \(plan's flow-verify\): 1\. look R2: the app shows it —/);
+	assert.doesNotMatch(t, /1\. run R1/, "a step the gate ran is not the operator's");
+	assert.match(t, /not checked here \(carried to Release\? as owed\): defer R3 \(needs the operator's stack\): it shows there too/);
+	assert.match(t, /plan steps: 2 run\/test step\(s\) pass/);
+	const rec = readFileSync(path.join(repo, ".dev-flow", "sv", "verify.md"), "utf8");
+	assert.match(rec, /Verified\? asked\n\n- \[x\] run R1: grep -q sv work\.txt && echo found it — pass\n {6}> found it\n- \[x\] test R1: work\.txt › sv — found \(flow check ran it\)\n- \[ \] look R2: the app shows it — asked\n- \[ \] defer R3 \(needs the operator's stack\): it shows there too — deferred/);
+	const ok = await flow(["verify", "--confirmed"]);
+	assert.ok(!ok.isError, ok.content[0].text);
+	assert.match(ok.content[0].text, /owed checks \(named at Release\?, in the PR and at finish\): deferred — needs the operator's stack: R3 it shows there too/);
+	assert.match(ok.content[0].text, /plan steps: 2 run\/test step\(s\) passed over this tree already — not rerun/);
+	const st = JSON.parse(readFileSync(path.join(repo, ".dev-flow", "sv", "state.json"), "utf8"));
+	assert.deepEqual(st.verifyChecks.map((c: { result: string }) => c.result), ["pass", "pass", "looked", "deferred"]);
+	assert.match(readFileSync(path.join(repo, ".dev-flow", "sv", "verify.md"), "utf8"), /Verified \(confirmed by operator instruction\)\n\n[\s\S]*- \[x\] look R2: the app shows it — looked/);
+	const rel = await flow(["release"]);
+	assert.match(rel.content[0].text, /owed checks nobody made in this flow[^:]*: deferred — needs the operator's stack: R3 it shows there too|Owed checks, shipping unchecked: deferred — needs the operator's stack: R3 it shows there too/, rel.content[0].text);
+});
+
+test("a failing run step or a missing test refuses before Verified? is asked; --failed records the operator's no and keeps the flow in implement", async () => {
+	const pi = makePi({ review: false });
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	await flow(["init", "--write", TEST_MD]);
+	trackPlaybook(repo);
+	await walkSpec(flow, repo, "sf", spec({ reqs: ["R1. a", "R2. b"], steps: ["run R1: echo nope; exit 3", "test R2: test/missing.test.ts › b", "look R1,R2: see it"] }));
+	const bad = await flow(["verify"]);
+	assert.ok(bad.isError);
+	assert.match(bad.content[0].text, /verify gate FAILED — plan step failed — run R1: echo nope; exit 3:[\s\S]*nope/);
+	assert.doesNotMatch(bad.content[0].text, /NEEDS-OPERATOR/);
+	assert.match(readFileSync(path.join(repo, ".dev-flow", "sf", "verify.md"), "utf8"), /plan steps FAILED — Verified\? not asked\n\n- \[ \] run R1: echo nope; exit 3 — FAILED/);
+	const planMd = path.join(repo, ".dev-flow", "sf", "plan", "plan.md");
+	writeFileSync(planMd, readFileSync(planMd, "utf8").replace("echo nope; exit 3", "true"));
+	assert.match((await flow(["verify"])).content[0].text, /plan step failed — test R2: test\/missing\.test\.ts › b: test\/missing\.test\.ts is not in the tree/);
+	writeFileSync(planMd, readFileSync(planMd, "utf8").replace("test R2: test/missing.test.ts › b", "test R2: work.txt › sf"));
+	assert.match((await flow(["verify"])).content[0].text, /NEEDS-OPERATOR Verified\?/);
+	const no = await flow(["verify", "--failed=R2: nothing shows"]);
+	assert.ok(!no.isError, no.content[0].text);
+	assert.match(no.content[0].text, /the operator's look failed — R2: nothing shows\. Still in implement/);
+	const st = JSON.parse(readFileSync(path.join(repo, ".dev-flow", "sf", "state.json"), "utf8"));
+	assert.equal(st.stage, "implement");
+	assert.equal(st.pendingAsk, undefined);
+	assert.match(readFileSync(path.join(repo, ".dev-flow", "sf", "verify.md"), "utf8"), /the operator's look FAILED\n\n- \[ \] R2: nothing shows — failed \(operator\)/);
+});
+
+test("a yolo answers Verified? without looking: the looks are owed, and Release? and the PR body name them", async () => {
+	const pi = makePi({ review: false });
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	await flow(["init", "--write", TEST_MD]);
+	trackPlaybook(repo);
+	await walkSpec(flow, repo, "sy", spec({ steps: ["look R1: Settings shows it"] }), ["--yolo"]);
+	const v = await flow(["verify"]);
+	assert.ok(!v.isError, v.content[0].text);
+	assert.match(v.content[0].text, /verified \(yolo: pre-confirmed\)[\s\S]*owed checks \(named at Release\?, in the PR and at finish\): not looked at \(yolo\): R1 Settings shows it/);
+	const st = JSON.parse(readFileSync(path.join(repo, ".dev-flow", "sy", "state.json"), "utf8"));
+	assert.deepEqual(st.verifyChecks, [{ kind: "look", reqs: ["R1"], text: "Settings shows it", result: "owed" }]);
+	assert.match(verificationSection(st), /## Verification\n\n- \[ \] look R1: Settings shows it — \*\*owed\*\* — nobody looked \(yolo\)/);
+	assert.match(readFileSync(path.join(repo, ".dev-flow", "sy", "verify.md"), "utf8"), /- \[ \] look R1: Settings shows it — owed: nobody looked \(yolo\)/);
+});
+
+test("requirements changed after Approve? are named at Verified?; a flow approved before kinds existed still verifies", async () => {
+	const pi = makePi({ review: false });
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	await flow(["init", "--write", TEST_MD]);
+	trackPlaybook(repo);
+	await walkSpec(flow, repo, "sd", spec({ reqs: ["R1. one", "R2. two"], steps: ["look R1,R2: see both"] }));
+	const planMd = path.join(repo, ".dev-flow", "sd", "plan", "plan.md");
+	writeFileSync(planMd, spec({ reqs: ["R1. one, and more", "R3. three (added mid-stage)"], steps: ["look R1,R3: see them", "open the old screen"] }));
+	const t = (await flow(["verify"])).content[0].text;
+	assert.match(t, /requirements changed since Approve\? \(added R3; reworded R1; dropped R2\)/, t);
+	assert.match(t, /1\. look R1,R3: see them 2\. open the old screen/, "an untyped step from an older plan is asked as a look");
 });
 
 test("behaviour committed after the review re-arms it before Verified?; docs after it do not", async () => {
