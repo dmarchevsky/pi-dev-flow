@@ -12,26 +12,50 @@ No code edits before approval. Reads are always allowed.
    obvious approach → skip this round: write plan.md and go to Approve?,
    which is the operator's chance to redirect. File-by-file detail belongs
    in plan.md, not chat.
-3. **Write `.dev-flow/<slug>/plan/plan.md`** — problem, approach, files to
-   touch, test strategy, risks, and **how it is verified**. Reviewable, not
-   exhaustive.
-   - The verification is planned, not improvised at Verified?: a `## Verify`
-     section with a fenced `flow-verify` block —
-     ````
-     ```flow-verify
-     deploy = app          # none | app | full
-     profiles = google     # optional: compose profiles the check needs
-     - [ ] open Settings → Image, pick sd-cpp, Save — the next draw goes to it
-     - [ ] an old chat still opens
-     ```
-     ````
-     One `- [ ]` line per thing the operator checks, in the words they will
-     see. `deploy` is how much the look needs: `none` (docs, a host script, a
-     pin checked by a read-only `--version` — say what they check instead),
-     `app` (the playbook's `dev`), `full` (`devFull`: every image rebuilt).
-     `flow verify` deploys what the diff needs and the block can only raise
-     it; Verified? lists these steps. With `verifySteps = required` in the
-     playbook's `## plan` block, Approve? refuses a code plan without it.
+3. **Write `.dev-flow/<slug>/plan/plan.md` — a spec, in this shape**
+   (patch, docs and fold flows have none). Free prose inside each section;
+   the gate checks the headings, the numbering and the step coverage:
+   ````
+   # <title>
+   ## Goal           — the problem and the outcome, a few lines
+   ## Requirements   — numbered, each one an outcome someone can check:
+   R1. Settings → About shows Codex CLI 0.174.0
+   R2. A Codex worker still starts and finishes a turn
+   R3. Saving Codex worker settings still works
+   ## Out of scope   — what this deliberately leaves alone
+   ## Approach       — design, files to touch, evidence gathered at plan
+   ## Risks
+   ## Verify
+   ```flow-verify
+   deploy = full          # none | app | full
+   profiles = codex       # optional: compose profiles the check needs
+   - [ ] run R1: docker exec lettuce$DEV_FLOW_SUFFIX-app-server-1 codex --version | grep -q 0.174.0
+   - [ ] test R1: test/version-pin.test.ts › codex pin matches the image
+   - [ ] look R1,R3: Settings → About says 0.174.0; Settings → Codex workers saves
+   - [ ] defer R2 (needs your endpoint and key): launch a Codex worker; it finishes a turn
+   ```
+   ````
+   - **Requirements** say *what* must hold, not how: one observable outcome
+     per line, numbered once (`R1.`). A requirement nobody could check is a
+     wish — rewrite it until a command, a test or a look can decide it.
+   - **Every verify step has a kind and the requirements it proves**, and
+     every requirement has at least one step:
+     - `run` — a command the gate runs in the worktree after the deploy,
+       with `$DEV_FLOW_PORT`, `$DEV_FLOW_SUFFIX`… set; exit 0 passes. Prefer
+       it wherever a command can decide: the gate reruns it every verify.
+     - `test` — `<file> › <test name>`: an automated test `flow check` runs;
+       the gate checks it exists.
+     - `look` — what the operator checks at Verified?, in the words they
+       will see. Only what needs a person.
+     - `defer` — nobody can check it in this flow; the brackets say why. It
+       is carried as owed to Release?, the PR and Jira, never dropped.
+   - `deploy` is how much the look needs: `none` (docs, a host script, a pin
+     checked by a read-only `--version`), `app` (the playbook's `dev`), `full`
+     (`devFull`: every image rebuilt). `flow verify` deploys what the diff
+     needs and the block can only raise it.
+   - Probes you ran at plan time go under `## Approach` as evidence. What
+     verify finds is the gate's to record (`.dev-flow/<slug>/verify.md`):
+     never append a verification record to plan.md.
    - Create it as soon as the direction is confirmed and keep it current: chat
      is lost at compaction, the gate reads the file.
    - The name is the proof: `plan.md`. A preliminary direction goes inside it

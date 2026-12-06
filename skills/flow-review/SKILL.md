@@ -33,6 +33,10 @@ asked for: give it in full. Change no files, mutate no git state.
   exists, read it. Judge the diff against the plan: missing planned parts and
   unexplained deviations are findings; if the plan itself is what is wrong,
   say so — that is the operator's call, not the branch's defect.
+  Go requirement by requirement: for each `R<n>` under `## Requirements`,
+  one line — where the diff delivers it, and which flow-verify step proves
+  it. A requirement not delivered, or with no step that would catch it
+  breaking, is a finding.
 - Trace the real flow: where data enters, what is stored, what leaves.
 - Find the expected load (README, deploy config): one person on a script, or
   many users at once. Judge scale against that; name the load you assumed.

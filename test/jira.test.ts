@@ -15,6 +15,7 @@ import { runFlow } from "../src/runtime/gates.ts";
 import { checkReplies, jiraSeams, mirrorClosingMessage, resetJiraClients } from "../src/runtime/jira.ts";
 import { JiraWatch } from "../src/runtime/jira-watch.ts";
 import type { JiraConfig, JiraLink } from "../src/core.ts";
+import { MIN_PLAN, spec } from "./helpers/spec.ts";
 
 const CFG: JiraConfig = {
 	site: "acme.atlassian.net",
@@ -440,7 +441,7 @@ test("flow jira init asks project, types, mapping — then writes the block; sta
 		assert.equal(fake.status, "To Do", "already at the plan status: no move");
 
 		// the agent closes on Approve?: the plan is attached and the question posted; the watch is armed
-		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), "# plan\n\nDo it.\n");
+		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), MIN_PLAN);
 		mkdirSync(path.join(repo, ".dev-flow", slug, "plan", "mockups"));
 		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "mockups", "login.png"), "png");
 		const ask = await run(["approve"]);
@@ -450,7 +451,7 @@ test("flow jira init asks project, types, mapping — then writes the block; sta
 		assert.deepEqual(fake.attachments, [], "the plan is in the comment, not attached");
 		const c1 = fake.comments.at(-1)!;
 		assert.equal(c1.format, "html");
-		assert.match(c1.body, /waiting on: Approve\?[\s\S]*<h2>Plan v1 — plan<\/h2>[\s\S]*<p>Do it\.<\/p>[\s\S]*<h2>Mockups<\/h2>\n<figure data-type="media-single"[^>]*><div data-type="media" data-media-type="file" data-id="m1" data-collection="c1" data-alt="login\.png">[\s\S]*move the issue to <strong>In Progress<\/strong>/, "a mockup plan.md does not embed is shown after it");
+		assert.match(c1.body, /waiting on: Approve\?[\s\S]*<h2>Plan v1 — plan<\/h2>[\s\S]*<p>Do it\.<\/p>[\s\S]*<pre><code class="language-flow-verify">[\s\S]*<h2>Mockups<\/h2>\n<figure data-type="media-single"[^>]*><div data-type="media" data-media-type="file" data-id="m1" data-collection="c1" data-alt="login\.png">[\s\S]*move the issue to <strong>In Progress<\/strong>/, "a mockup plan.md does not embed is shown after it");
 		assert.equal(await mirrorClosingMessage(repo, cfg, slug, "Plan is ready — see plan.md. Approve?"), null, "the same message is not posted twice");
 
 		// a teammate comments, then the operator approves in Jira
@@ -697,7 +698,7 @@ test("extension: a settled question is mirrored with the plan, the pi-web lease 
 		const st = await flow(["start", "--jira=DEV-3"]);
 		assert.ok(!st.isError, st.content[0].text);
 		const slug = "dev-3-add-login-page";
-		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), "# plan\n");
+		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), MIN_PLAN);
 		await flow(["approve"]);
 		branch = [{ type: "message", message: { role: "user", content: "go" } }, { type: "message", message: { role: "assistant", content: [{ type: "text", text: "The plan is ready. Approve?" }] } }];
 		await fire("agent_settled");
@@ -895,19 +896,19 @@ test("the approved plan reaches the issue when the approval came in chat with th
 		const run = (args: string[]) => runFlow(args, repo, ui, s);
 		// start, write the plan, ask Approve? and "create an issue?" in one message (no link yet, so nothing mirrored)
 		await run(["start", "wizard"]);
-		writeFileSync(path.join(repo, ".dev-flow", "wizard", "plan", "plan.md"), "# Setup wizard\n\nAsk five questions, write docker/.env.\n");
+		writeFileSync(path.join(repo, ".dev-flow", "wizard", "plan", "plan.md"), spec({ title: "Setup wizard", body: "Ask five questions, write docker/.env." }));
 		// the operator: "approve minor, yes to Jira" — create + link, then approve, back to back
 		await run(["jira", "create", "--summary=Setup wizard", "--confirmed"]);
 		const ap = await run(["approve", "--confirmed"]);
 		assert.ok(!ap.isError, ap.text);
 		assert.match(ap.text, /Jira DEV-100 → In Progress[\s\S]*approved plan posted as plan v1/);
 		const last = fake.comments.at(-1)!.body;
-		assert.match(last, /<strong>Plan approved<\/strong> — implementation starts\.[\s\S]*<h2>Plan v1 \(approved\) — Setup wizard<\/h2>\n<p><em>First version\.<\/em><\/p>\n<p>Ask five questions/);
+		assert.match(last, /<strong>Plan approved<\/strong> — implementation starts\.[\s\S]*<h2>Plan v1 \(approved\) — Setup wizard<\/h2>\n<p><em>First version\.<\/em><\/p>\n<h2>Goal<\/h2>[\s\S]*<p>Ask five questions/);
 
 		// a flow linked only after approval gets the plan too
 		const s2 = sess();
 		await runFlow(["start", "later"], repo, ui, s2);
-		writeFileSync(path.join(repo, ".dev-flow", "later", "plan", "plan.md"), "# Later\n\nDo it later.\n");
+		writeFileSync(path.join(repo, ".dev-flow", "later", "plan", "plan.md"), spec({ title: "Later", body: "Do it later." }));
 		await runFlow(["approve", "--confirmed"], repo, ui, s2);
 		const linked = await runFlow(["jira", "link", "DEV-9"], repo, ui, s2);
 		assert.match(linked.text, /linked to Jira DEV-9[\s\S]*approved plan posted as plan v1/, linked.text);
@@ -939,6 +940,7 @@ test("plan iterations: each round is its own comment with the mockups inline; an
 		const plan = path.join(repo, ".dev-flow", slug, "plan");
 		const last = () => fake.comments.at(-1)!;
 		const ids = (body: string) => [...body.matchAll(/data-id="([^"]+)"/g)].map((m) => m[1]);
+		const login = (approach: string) => spec({ title: "Login page", body: `${approach}\n\n![login — phone](mockups/login-390.png)`, steps: ["look R1: sign in"] });
 
 		// a clarifying question while plan.md is still the issue's brief: no plan to show yet
 		assert.ok((await mirrorClosingMessage(repo, cfg, slug, "Email or username for login?"))?.posted);
@@ -948,19 +950,19 @@ test("plan iterations: each round is its own comment with the mockups inline; an
 		// round 1: a plan with a mockup, at Approve?
 		mkdirSync(path.join(plan, "mockups"));
 		writeFileSync(path.join(plan, "mockups", "login-390.png"), "png-1");
-		writeFileSync(path.join(plan, "plan.md"), "# Login page\n\n## Approach\n\nEmail + password.\n\n![login — phone](mockups/login-390.png)\n\n## Verify\n\n- [ ] sign in\n");
+		writeFileSync(path.join(plan, "plan.md"), login("Email + password."));
 		await run(["approve"]);
 		const m1 = await mirrorClosingMessage(repo, cfg, slug, "The plan is ready — see plan.md. Approve?");
 		assert.match(m1!.note, /posted to Jira DEV-7 and plan v1 \(1 image inline\)/);
 		assert.equal(last().format, "html");
-		assert.match(last().body, /<h2>Plan v1 — Login page<\/h2>\n<p><em>First version\.<\/em><\/p>\n<h2>Approach<\/h2>[\s\S]*<figure[^>]*><div[^>]*data-id="m1"[^>]*data-alt="login — phone"><\/div><figcaption>login — phone<\/figcaption><\/figure>[\s\S]*<ul data-type="task-list">/);
+		assert.match(last().body, /<h2>Plan v1 — Login page<\/h2>\n<p><em>First version\.<\/em><\/p>\n<h2>Goal<\/h2>[\s\S]*<h2>Approach<\/h2>[\s\S]*<figure[^>]*><div[^>]*data-id="m1"[^>]*data-alt="login — phone"><\/div><figcaption>login — phone<\/figcaption><\/figure>[\s\S]*<pre><code class="language-flow-verify">/);
 		assert.doesNotMatch(last().body, /<h1>/, "the title is in the heading, not repeated");
 		assert.deepEqual([...fake.media.values()], ["login-390.png"]);
 		assert.deepEqual(fake.attachments, [], "inline images are uploaded, not attached (no phase 2)");
 		const v1 = last();
 
 		// round 2: the text changes, the image does not — shown again from its upload
-		writeFileSync(path.join(plan, "plan.md"), "# Login page\n\n## Approach\n\nEmail + password, plus a magic link.\n\n![login — phone](mockups/login-390.png)\n\n## Verify\n\n- [ ] sign in\n");
+		writeFileSync(path.join(plan, "plan.md"), login("Email + password, plus a magic link."));
 		const m2 = await mirrorClosingMessage(repo, cfg, slug, "Added the magic link to the plan. Approve?");
 		assert.match(m2!.note, /plan v2 \(1 image inline, 1 reused\)/);
 		assert.match(last().body, /<h2>Plan v2 — Login page<\/h2>\n<p><em>Supersedes v1 — changed: Approach\.<\/em><\/p>/);
@@ -987,7 +989,7 @@ test("plan iterations: each round is its own comment with the mockups inline; an
 		writeFileSync(path.join(plan, "mockups", "login-390.png"), "png-1");
 		await mirrorClosingMessage(repo, cfg, slug, "Back to the first layout. Approve?");
 		assert.match(last().body, /Plan v2 — unchanged/, "the same text and image as v2: that version again");
-		writeFileSync(path.join(plan, "plan.md"), "# Login page\n\n## Approach\n\nEmail + password, plus a magic link (15 min).\n\n![login — phone](mockups/login-390.png)\n\n## Verify\n\n- [ ] sign in\n");
+		writeFileSync(path.join(plan, "plan.md"), login("Email + password, plus a magic link (15 min)."));
 		await mirrorClosingMessage(repo, cfg, slug, "Back to the first layout, link lifetime set. Approve?");
 		assert.deepEqual(ids(last().body), ["m1"]);
 		assert.match(last().body, /<figcaption>login — phone — changed in v4 — as in v1<\/figcaption>/);
@@ -1072,14 +1074,14 @@ test("a site that refuses HTML comments: the plan goes as markdown, its images a
 		const plan = path.join(repo, ".dev-flow", slug, "plan");
 		mkdirSync(path.join(plan, "mockups"));
 		writeFileSync(path.join(plan, "mockups", "login.png"), "png");
-		writeFileSync(path.join(plan, "plan.md"), "# plan\n\nShow it.\n\n![login](mockups/login.png)\n");
+		writeFileSync(path.join(plan, "plan.md"), spec({ body: "Show it.\n\n![login](mockups/login.png)" }));
 		await runFlow(["approve"], repo, ui, s);
 		const m = await mirrorClosingMessage(repo, cfg, slug, "Approve?");
 		assert.match(m!.note, /plan v1; the plan went as markdown — the HTML comment was refused[\s\S]*with login\.png/);
 		assert.equal(fake.comments.at(-1)!.format, "markdown");
-		assert.match(fake.comments.at(-1)!.body, /\*\*Plan v1 — plan\*\*\n\n_First version\._\n\nShow it\.\n\n\[image: login — login\.png, attached\]/);
+		assert.match(fake.comments.at(-1)!.body, /\*\*Plan v1 — plan\*\*\n\n_First version\._\n\n## Goal[\s\S]*Show it\.\n\n\[image: login — login\.png, attached\]/);
 		assert.deepEqual(fake.attachments, ["login.png"]);
-		writeFileSync(path.join(plan, "plan.md"), "# plan\n\nShow it, larger.\n\n![login](mockups/login.png)\n");
+		writeFileSync(path.join(plan, "plan.md"), spec({ body: "Show it, larger.\n\n![login](mockups/login.png)" }));
 		const calls = fake.calls.length;
 		const m2 = await mirrorClosingMessage(repo, cfg, slug, "Changed. Approve?");
 		assert.match(m2!.note, /plan v2; the plan went as markdown \(this site takes no HTML comments\)/);
@@ -1096,3 +1098,34 @@ test("a site that refuses HTML comments: the plan goes as markdown, its images a
 	}
 });
 
+
+test("a mirrored Verified? carries the plan's checklist; a mirrored Release? names the checks still owed", async () => {
+	const fake = fakeAtlassian();
+	const { repo, creds, cleanup } = makeRepo();
+	jiraSeams.fetch = fake.fetch;
+	jiraSeams.credsFile = creds;
+	jiraSeams.env = {};
+	resetJiraClients();
+	try {
+		const md = path.join(repo, ".dev-flow", "project.md");
+		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), CFG));
+		const cfg = loadProject(path.join(repo, ".dev-flow")).cfg;
+		await runFlow(["start", "--jira=DEV-7"], repo, ui, sess());
+		const slug = "dev-7-add-login-page";
+		writeFileSync(path.join(repo, ".dev-flow", slug, "plan", "plan.md"), spec({ reqs: ["R1. a", "R2. b", "R3. c"], steps: ["run R1: true", "look R2: see b", "defer R3 (needs your key): c"] }));
+		const stFile = path.join(repo, ".dev-flow", slug, "state.json");
+		const st = JSON.parse(readFileSync(stFile, "utf8"));
+		writeFileSync(stFile, JSON.stringify({ ...st, stage: "implement", pendingAsk: "Verified?" }));
+		await mirrorClosingMessage(repo, cfg, slug, "Deployed on 8091. Verified?");
+		assert.match(fake.comments.at(-1)!.body, /Verified\?\n\n\*\*Verify checklist\*\*\n- \[x\] run R1: true — checked by flow verify\n- \[ \] look R2: see b\n- \[ \] defer R3 \(needs your key\): c — not checked here/);
+		writeFileSync(stFile, JSON.stringify({ ...JSON.parse(readFileSync(stFile, "utf8")), stage: "pre-release", pendingAsk: "Release?", verifyChecks: [{ kind: "look", reqs: ["R2"], text: "see b", result: "owed" }] }));
+		await mirrorClosingMessage(repo, cfg, slug, "Ready to publish. Release?");
+		assert.match(fake.comments.at(-1)!.body, /\*\*Owed checks — nobody made these in this flow\*\*\n- \[ \] not looked at \(yolo\): R2 see b/);
+	} finally {
+		delete jiraSeams.fetch;
+		delete jiraSeams.credsFile;
+		delete jiraSeams.env;
+		resetJiraClients();
+		cleanup();
+	}
+});

@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { type Config, type FlowState, type JiraConfig, type JiraLink, type JiraStage, needsOperator, sq, parseRowIds, roadmapBriefFor, roadmapItemAt, roadmapItemTitle, roadmapJiraKey, roadmapStampJira } from "../core.ts";
+import { type Config, type FlowState, type JiraConfig, type JiraLink, type JiraStage, describeItem, needsOperator, owedChecks, parsePlanVerify, sq, parseRowIds, roadmapBriefFor, roadmapItemAt, roadmapItemTitle, roadmapJiraKey, roadmapStampJira } from "../core.ts";
 import { parseProjectMd } from "../projectmd.ts";
 import { JIRA_STAGES, setJiraBlock, statusForStage, suggestMapping, renderJiraBlock, DEFAULT_WATCH, DEFAULT_WATCH_CAP } from "../jira/config.ts";
 import { type JiraCreds, credsPath, loadCreds, normSite } from "../jira/creds.ts";
@@ -638,6 +638,32 @@ function isSeed(root: string, st: FlowState, link: JiraLink): boolean {
 	return !!link.seeded && planDigest(planDir) === link.seeded;
 }
 
+/** The verification checklist a Verified? or Release? comment carries: at Verified?, what the operator checks
+ *  and what nobody can check here (from the plan's flow-verify block); at Release?, the checks still owed. */
+function checklistFor(root: string, st: FlowState): string {
+	if (st.pendingAsk === "Verified?") {
+		const v = readPlanVerifyOf(root, st.slug);
+		const looks = v?.items.filter((i) => i.kind === "look") ?? [];
+		const gate = v?.items.filter((i) => i.kind === "run" || i.kind === "test") ?? [];
+		const defers = v?.items.filter((i) => i.kind === "defer") ?? [];
+		if (!looks.length && !defers.length && !gate.length) return "";
+		return `\n\n**Verify checklist**\n${[...gate.map((i) => `- [x] ${describeItem(i)} — checked by flow verify`), ...looks.map((i) => `- [ ] ${describeItem(i)}`), ...defers.map((i) => `- [ ] ${describeItem(i)} — not checked here`)].join("\n")}`;
+	}
+	if (st.pendingAsk === "Release?") {
+		const owed = owedChecks(st);
+		return owed.length ? `\n\n**Owed checks — nobody made these in this flow**\n${owed.map((o) => `- [ ] ${o}`).join("\n")}` : "";
+	}
+	return "";
+}
+
+function readPlanVerifyOf(root: string, slug: string) {
+	try {
+		return parsePlanVerify(readFileSync(path.join(featDir(root, slug), "plan", "plan.md"), "utf8"));
+	} catch {
+		return null;
+	}
+}
+
 /** Mirror the agent's closing message to the linked issue when the playbook's `mirror` says so. Arms the watch
  *  when it asks something. At the plan stage a new version of the plan goes with it, in the same comment.
  *  Returns what happened (for a display note), or null when nothing was posted. */
@@ -684,7 +710,7 @@ export async function mirrorClosingMessage(root: string, cfg: Config, slug: stri
 		else if (p.error) failed.push(p.error);
 	} else {
 		const planLine = d?.unchanged && (st.pendingAsk === "Approve?" || /\bplan\b/i.test(text)) ? unchangedLine(d.unchanged) : "";
-		const r = await c.client.comment(link.key, formatComment({ slug, ask, text, plan: planLine, attachments: attached, answerStatus }));
+		const r = await c.client.comment(link.key, formatComment({ slug, ask, text: `${text.trim()}${checklistFor(root, st)}`, plan: planLine, attachments: attached, answerStatus }));
 		if (r.ok) ids = r.value ? [r.value] : [];
 		else error = r.error;
 	}

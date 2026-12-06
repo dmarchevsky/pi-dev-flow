@@ -1,7 +1,7 @@
 /** dev-flow runtime — The gate runner and the gates that do not ship anything. Moved out of extensions/dev-flow.ts as is (exports added). */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { type ReflectFinding, type ReflectOpenCheck, ALLOW_REWRITE, forcePushInvocation, guardBash, guardPath, foldCallError, skipsChecks, perFlowDev, tierOneChecks, approveGate, versionArg, playbookVersionChoice, releaseCallQuestion, describeVersionChoice, applicableItems, appendRoadmapItem, checklistHash, claimBlocks, doneItemCount, detectForge, gateHelpJson, healthProbe, parseMergeStyle, investigationBrief, pluginVersion, reflectProtocol, reflectUnfiledCount, reflectionNudges, reflectionRoutes, listFiles, needsOperator, newState, nextHint, openChecklistItems, releaseGate, roadmapDone, roadmapDrop, roadmapOpenCount, roadmapOpenRows, roadmapBriefFor, roadmapPick, roadmapTidy, statusJson, subst, sq, featureTmpDir, foreignWorktreeLinks, validSlug, verifyGate, STAGE_EMOJI, type ReflectTarget, type Config, type FlowState, parseRowIds, DF_GITIGNORE } from "../core.ts";
+import { type ReflectFinding, parseSpec, specErrors, specFlow, type ReflectOpenCheck, ALLOW_REWRITE, forcePushInvocation, guardBash, guardPath, foldCallError, skipsChecks, perFlowDev, tierOneChecks, approveGate, versionArg, playbookVersionChoice, releaseCallQuestion, describeVersionChoice, applicableItems, appendRoadmapItem, checklistHash, claimBlocks, doneItemCount, detectForge, gateHelpJson, healthProbe, parseMergeStyle, investigationBrief, pluginVersion, reflectProtocol, reflectUnfiledCount, reflectionNudges, reflectionRoutes, listFiles, needsOperator, newState, nextHint, openChecklistItems, releaseGate, roadmapDone, roadmapDrop, roadmapOpenCount, roadmapOpenRows, roadmapBriefFor, roadmapPick, roadmapTidy, statusJson, subst, sq, featureTmpDir, foreignWorktreeLinks, validSlug, verifyGate, STAGE_EMOJI, type ReflectTarget, type Config, type FlowState, parseRowIds, DF_GITIGNORE } from "../core.ts";
 import { applyAnswers, buildDraft, doctorFindings, emptyFeatureDirs, ghostFeatureDirs, ghostInfo, lineDiff, loadProject, mdDigest, parseAnswers, parseProjectMd } from "../projectmd.ts";
 import { linkedTag } from "../fold.ts";
 import { namesReleaseCall } from "./grants.ts";
@@ -492,8 +492,11 @@ export async function gateApprove(o: GateCtx): Promise<RunResult> {
 	const planMd = path.join(planDir, "plan.md");
 	const planFiles = listFiles(planDir);
 	const mockupHtml = planFiles.filter((f) => /^mockups\/.+\.html?$/i.test(f)).map((f) => ({ file: f, html: readFileSync(path.join(planDir, f), "utf8") }));
-	const errs = approveGate(state!, cfg, planFiles, existsSync(planMd) ? readFileSync(planMd, "utf8") : undefined, foreignWorktreeLinks(dfDir(root), state!.slug, mockupHtml));
+	const planDoc = existsSync(planMd) ? readFileSync(planMd, "utf8") : undefined;
+	const errs = approveGate(state!, cfg, planFiles, planDoc, foreignWorktreeLinks(dfDir(root), state!.slug, mockupHtml));
 	if (errs.length) return { text: `plan gate FAILED:\n- ${errs.join("\n- ")}`, isError: true };
+	const specWarn = specFlow(state!) && planDoc !== undefined ? specErrors(planDoc).warn : [];
+	const warnNote = specWarn.length ? `\n${AGENT_MARK}${specWarn.join("\n" + AGENT_MARK)}` : "";
 	const planItems = applicableItems(cfg, state!, "plan");
 	// the release call is made here, with the plan: only the kind of step is recorded, never a number
 	const relArg = versionArg(flagValue(o.rest, "version"), flag("no-version"));
@@ -519,7 +522,7 @@ export async function gateApprove(o: GateCtx): Promise<RunResult> {
 			: state!.docs
 				? "this is proposed as a docs flow — no written plan and no build checks; your answer grants that"
 				: "the plan is waiting for your approval";
-		return { text: needsOperator(`${what}${callQ ? ` — ${callQ.ask}` : ""}`, "Approve?", `${state!.patch || state!.docs ? "say the mode and the one-line change when you ask; " : ""}re-run with --confirmed${callQ ? ` ${callQ.flags}` : ""} once the operator answered in chat`), isError: true };
+		return { text: `${needsOperator(`${what}${callQ ? ` — ${callQ.ask}` : ""}`, "Approve?", `${state!.patch || state!.docs ? "say the mode and the one-line change when you ask; " : ""}re-run with --confirmed${callQ ? ` ${callQ.flags}` : ""} once the operator answered in chat`)}${warnNote}`, isError: true };
 		}
 		const ok = await ui.confirm("Approve plan", `Approve ${state!.slug}${state!.ui ? " (UI)" : ""}${state!.patch ? " (patch)" : state!.docs ? " (docs)" : ""}? Creates the worktree.${flag("yolo") ? " YOLO: all later gate questions (Verified?/Release?/Finish?) are pre-confirmed — checks and guardrails stay in place." : ""}`);
 		if (!ok) {
@@ -558,6 +561,8 @@ export async function gateApprove(o: GateCtx): Promise<RunResult> {
 	state!.worktree = wtRel;
 	state!.stage = "implement";
 	state!.approvals.plan = now();
+	// the requirements as the operator approved them: a change after this point is named at Verified?
+	if (specFlow(state!) && planDoc !== undefined) state!.approvedReqs = Object.fromEntries(parseSpec(planDoc).reqs.map((r) => [r.id, r.text]));
 	if (call) recordReleaseCall(root, state!, cfg, call);
 	// gh#299: an operator answer that names no kind accepts the plan, not the agent's proposed call — kept, marked
 	const proposed = flag("confirmed") && !!relArg.choice && !namesReleaseCall(sess.operatorText ?? null, relArg.choice);
@@ -566,7 +571,7 @@ export async function gateApprove(o: GateCtx): Promise<RunResult> {
 	delete state!.pendingAsk;
 	writeState(root, state!);
 	const proposedNote = proposed ? ` — recorded as YOUR PROPOSAL: the operator's answer named no kind, so the call is not theirs yet. Verified? shows it to them; their answer, or flow bump <kind> --confirmed, settles it` : "";
-	return { text: `plan approved${audit}${state!.yolo ? " — yolo: later gate questions pre-confirmed" : ""}; worktree ${wtRel} on branch ${branch}.${call ? `\nrelease call: ${describeVersionChoice(call, state!.versionFrom)}${proposedNote} — the number is counted from the newest tag at release; the operator can change the call on any gate call (or flow bump <kind>) until the tag` : ""}${setupNote}\n${AGENT_MARK}next: ${nextHint(state!, cfg)}` };
+	return { text: `plan approved${audit}${state!.yolo ? " — yolo: later gate questions pre-confirmed" : ""}; worktree ${wtRel} on branch ${branch}.${call ? `\nrelease call: ${describeVersionChoice(call, state!.versionFrom)}${proposedNote} — the number is counted from the newest tag at release; the operator can change the call on any gate call (or flow bump <kind>) until the tag` : ""}${setupNote}${warnNote}\n${AGENT_MARK}next: ${nextHint(state!, cfg)}` };
 }
 
 /** `flow bump <patch|minor|major|none> [slug]`: the operator changes the release call at any stage before the tag.

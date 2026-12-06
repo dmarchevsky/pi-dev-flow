@@ -202,6 +202,21 @@ async function prTitle(cwd: string, cfg: Config, slug: string): Promise<string> 
 /** Body for the PR: the authored .dev-flow/<slug>/pr-body.md (gh#240), else the changelog entry of the version
  *  being released, else the branch's commit subjects. */
 async function prBody(root: string, cwd: string, cfg: Config, state: FlowState): Promise<string> {
+	const body = await prBodyText(root, cwd, cfg, state);
+	// an authored body that already reports the verification (a template section) is left as written
+	return /^#{1,3}\s+Verification\b/m.test(body) ? body : `${body}${verificationSection(state)}`.trim();
+}
+
+/** What the Verified? word stood on, for the PR: the gate's own checks, the operator's looks, and what nobody
+ *  checked — looks a yolo answered unseen and defer steps — so an owed check ships named, not silently. */
+export function verificationSection(state: FlowState): string {
+	const c = state.verifyChecks ?? [];
+	if (!c.length) return "";
+	const mark = (r: string) => (r === "pass" ? "checked by flow verify" : r === "looked" ? "looked at by the operator" : r === "owed" ? "**owed** — nobody looked (yolo)" : "**deferred**");
+	return `\n\n## Verification\n\n${c.map((x) => `- [${x.result === "pass" || x.result === "looked" ? "x" : " "}] ${x.kind}${x.reqs.length ? ` ${x.reqs.join(",")}` : ""}: ${x.text}${x.why ? ` (${x.why})` : ""} — ${mark(x.result)}`).join("\n")}${state.verifiedHead ? `\n\nVerified over ${state.verifiedHead.slice(0, 12)}.` : ""}`;
+}
+
+async function prBodyText(root: string, cwd: string, cfg: Config, state: FlowState): Promise<string> {
 	const authored = prBodyFile(root, state.slug);
 	if (existsSync(authored)) return readFileSync(authored, "utf8").trim();
 	const file = cfg.release.changelog ? path.join(cwd, cfg.release.changelog) : "";

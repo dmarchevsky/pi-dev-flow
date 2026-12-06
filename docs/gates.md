@@ -56,6 +56,18 @@ the session. It also takes over a feature another session holds. Nothing binds a
 `flow approve [--yolo] [--version=patch|minor|major | --no-version]`
 
 - `plan/plan.md` must exist with exactly that name.
+- **A code plan is a spec** (patch, docs and fold flows are exempt). It needs these sections:
+  `## Goal`, `## Requirements`, `## Out of scope`, `## Approach`, `## Risks` and `## Verify`.
+  - **Requirements** are numbered lines, each a checkable outcome: `R1. Settings → About shows Codex CLI 0.174.0`.
+  - **Verify** holds a `flow-verify` block. Each step says what kind it is and which requirements it proves:
+    - `run R1: <command>` — the gate runs it;
+    - `test R1: <file> › <test name>` — an automated test;
+    - `look R2: <what you see>` — you check it at Verified?;
+    - `defer R3 (<why>): <what>` — nobody can check it in this flow.
+  - Approve? refuses when a requirement has no step, a step names an unknown requirement, or a step
+    has no kind. A plan whose steps are all looks gets advice to add a `run` or `test` step, not a
+    refusal.
+  - On yes, the requirements are recorded as approved.
 - For a `--ui` feature, every screenshot under `plan/` must be embedded in plan.md, every
   `mockups/<screen>.html` needs a `<screen>-<width>.png` render, and no mockup may link into another
   feature's worktree.
@@ -101,8 +113,24 @@ Run without `--confirmed`, it deploys for your review:
    when every changed path is in `noDeployPaths` (docs and tests by default), `devFull` when one is in
    `fullDeployPaths` or the plan's `flow-verify` block says `deploy = full`. See
    [playbook → What a change deploys](playbook.md#what-a-change-deploys).
-4. Asks **Verified?**, listing the steps of the plan's `flow-verify` block, and on a re-verify the
-   commits since the last Verified?.
+4. Runs the plan's `run` steps, in the worktree with the dev environment, and finds its `test`
+   steps in the tree. A failure refuses before anything is asked, naming the step and its output.
+   A confirm over the same tree doesn't run them again.
+5. Asks **Verified?**. The question lists:
+   - the plan's `look` steps;
+   - its `defer` steps, marked as not checked here;
+   - any requirement added, reworded or dropped since Approve?;
+   - on a re-verify, the commits since the last Verified?.
+
+Every step's result goes into `.dev-flow/<slug>/verify.md`, written by the gate and never part of
+plan.md. Your answer:
+- `--confirmed` records your looks as done.
+- `--failed="R2: nothing shows"` records what failed and keeps the flow in implement, with the
+  instance up for the fix.
+- A standing yolo answers Verified? without anyone looking, so its looks are recorded as **owed**.
+
+Owed looks and `defer` steps are named in the Release? question, the release output, the PR body's
+`## Verification` section, the Jira comment and the finish output.
 
 With `devInstance = per-flow`, step 2 reserves the flow's own instance instead, and `--confirmed`
 brings it down and frees it once the answer is recorded.

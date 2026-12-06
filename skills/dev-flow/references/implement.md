@@ -57,15 +57,26 @@ note). Other sessions' worktrees are theirs.
      not a yes to replacing another flow's stack.
    - The health probe retries every 2s up to `healthWait` (default 30s); a
      service that needs a moment is not a broken deploy.
-2. Look at the change yourself — walk the plan's verify steps — **keep the
+   - The gate runs the plan's `run` steps and finds its `test` steps first; a
+     failure refuses before anything is asked. Fix the code (or a wrong step
+     in plan.md), then `flow verify` again. Results land in
+     `.dev-flow/<slug>/verify.md`, the gate's record. Never write a
+     verification record into plan.md.
+2. Look at the change yourself — walk the plan's `look` steps — **keep the
    app running**, ask **Verified?** with those steps: what changed for the
    user and how to see it (port, where to click), not which modules changed.
+   Name the `defer` steps as not checked here, and any requirement the gate
+   says changed since Approve?.
    Report opening: **🔨 implement · `<slug>`** (the gate's stage line).
    - The release call was made at Approve? and is not asked again. Only a flow
      approved by an older dev-flow, with no call on record, gets it asked here.
      If the operator changes it now, pass `--version=<kind>` / `--no-version`
      with the answer.
-3. Answer → `flow verify --confirmed` (yolo → `--yolo --confirmed`). It does not
+3. Answer → `flow verify --confirmed` (yolo → `--yolo --confirmed`). A no →
+   `flow verify --failed="R2: <what they saw>"`: recorded, the flow stays in
+   implement with the instance up; fix, `flow check`, `flow verify` again.
+   A yolo records the looks as owed, not done: they are named at Release?,
+   in the PR and at finish. `flow verify --confirmed` does not
    deploy again when the tree is the one it deployed for review — it only
    probes that the app still answers. If the
    default branch moved since the review deploy it refuses: run `flow verify`
@@ -78,8 +89,10 @@ project command and asks only the question.
 
 ### The feature grew, or a new problem appeared
 
-- **Same feature, more scope** → stay here, append an `**Added mid-stage:**`
-  line to `plan.md`, implement, `flow check` again.
+- **Same feature, more scope** → stay here, add the new outcome as the next
+  `R<n>. … (added mid-stage)` line under `## Requirements` with a verify step
+  that proves it, implement, `flow check` again. Verified? names every
+  requirement added or changed since Approve?.
 - **Different problem** → once the operator agrees to split it, park it:
   `flow roadmap add "<title>" --slug=<new-slug> --brief=<notes>`; finish this
   feature, then `flow start <new-slug>` seeds its plan from the brief. Never
