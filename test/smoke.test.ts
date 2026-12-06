@@ -5445,10 +5445,10 @@ test("requirements changed after Approve? are named at Verified?; a flow approve
 	trackPlaybook(repo);
 	await walkSpec(flow, repo, "sd", spec({ reqs: ["R1. one", "R2. two"], steps: ["look R1,R2: see both"] }));
 	const planMd = path.join(repo, ".dev-flow", "sd", "plan", "plan.md");
-	writeFileSync(planMd, spec({ reqs: ["R1. one, and more", "R3. three (added mid-stage)"], steps: ["look R1,R3: see them", "open the old screen"] }));
+	writeFileSync(planMd, spec({ reqs: ["R1. one, and more", "R3. three (added mid-stage)"], steps: ["look R1,R3: see them in $DEV_FLOW_INSTANCE", "open the old screen"] }));
 	const t = (await flow(["verify"])).content[0].text;
 	assert.match(t, /requirements changed since Approve\? \(added R3; reworded R1; dropped R2\)/, t);
-	assert.match(t, /1\. look R1,R3: see them 2\. open the old screen/, "an untyped step from an older plan is asked as a look");
+	assert.match(t, /1\. look R1,R3: see them in sd 2\. open the old screen/, "an untyped step from an older plan is asked as a look; $DEV_FLOW_* reads as it resolved");
 });
 
 test("behaviour committed after the review re-arms it before Verified?; docs after it do not", async () => {

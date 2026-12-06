@@ -361,8 +361,11 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 			const vq = versionQuestion(root, state!, cfg);
 			// what the operator checks was written into the plan, so every flow asks over the same list (the steps were
 			// improvised at Verified? time, and differed flow to flow); a re-verify also names what changed since
-			const steps = looks.length ? ` — the operator checks (plan's flow-verify): ${looks.map((t, i) => `${i + 1}. ${describeItem(t)}`).join(" ")}` : "";
-			const deferNote = defers.length ? ` — not checked here (carried to Release? as owed): ${defers.map(describeItem).join("; ")}` : "";
+			// what the operator reads: $DEV_FLOW_PORT and friends as they resolved for this deploy (http://localhost:8091)
+			const env = devEnv(root, state!, cfg);
+			const shown = (i: VerifyItem) => describeItem({ ...i, text: i.text.replace(/\$\{?(DEV_FLOW_[A-Z_]+)\}?/g, (m, k: string) => env[k] ?? m) });
+			const steps = looks.length ? ` — the operator checks (plan's flow-verify): ${looks.map((t, i) => `${i + 1}. ${shown(t)}`).join(" ")}` : "";
+			const deferNote = defers.length ? ` — not checked here (carried to Release? as owed): ${defers.map(shown).join("; ")}` : "";
 			const drift = driftLine(root, state!);
 			let since = "";
 			if (reverify && state!.verifiedHead) {
