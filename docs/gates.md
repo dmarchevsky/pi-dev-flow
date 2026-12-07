@@ -74,6 +74,20 @@ the session. It also takes over a feature another session holds. Nothing binds a
 - On yes, it creates the worktree and the `feat/<slug>` branch, then runs `setup` there. If setup
   fails, the next `approve` retries it.
 
+**OpenSpec projects** (playbook `specs = openspec`, see [playbook](playbook.md#openspec)): the plan
+is an OpenSpec change in `plan/` instead of plan.md, and Approve? checks it instead:
+
+- `proposal.md` (`# <title>`, `## Why`, `## What Changes`, `## Out of scope`), `design.md`
+  (`## Decisions`, `## Risks`), `tasks.md` with the `flow-verify` block, and at least one delta spec
+  `specs/<capability>/spec.md`, unless `.openspec.yaml` sets `skip_specs: true`.
+- Verify steps name requirements by their `### Requirement:` name in quotes: `look "Theme
+  selection": …`. Every ADDED and MODIFIED requirement needs a step. Steps carry no `[ ]` box.
+- `openspec validate --strict` runs over the change against the main checkout's baseline, in a
+  scratch copy. Its findings refuse the gate. A CLI that cannot run refuses too.
+- Mockups are embedded in `design.md`.
+- Requirements are recorded as approved under `<capability>/<name>`, and a reworded block counts as
+  changed at Verified?.
+
 **The release call rides on Approve?** On a versioned project with `version = ask` (the default),
 the question also asks: *patch, minor or major release, or merge unreleased?* Your answer is recorded
 with `--version=<kind>` or `--no-version`; an Approve? answer without it is refused and nothing is
@@ -161,6 +175,18 @@ skipping it is your call (`flow review --skip`, asked as **Skip review?**). Beha
 probes on the current tree and asks Verified? again. A standing yolo never answers this, and
 `flow release` refuses until the answer is recorded with `flow verify --confirmed`.
 
+## spec: the OpenSpec baseline
+
+`flow spec [slug]` · `flow spec sync [slug]` — OpenSpec flows only.
+
+- `flow spec` says whether the change is folded into the baseline, and whether it moved since.
+- `flow spec sync` (implement or pre-release) restores the worktree's `openspec/specs/` from the
+  default branch, folds the change's deltas in with `openspec archive`, and commits the result as
+  `spec: fold <slug> into the OpenSpec baseline`. The change itself is never committed: the staged
+  and archived copies under `openspec/changes/` are removed.
+- Running it again is safe: it always folds from the default branch's baseline.
+- A commit touching only `openspec/specs/` counts as release prep, so it doesn't re-ask Release?.
+
 ## release: Release?
 
 `flow release [--yolo] [--version=<kind> | --no-version] [--no-fold-check] [--no-marker-check]`
@@ -172,6 +198,8 @@ Proves the branch is ready to ship:
   that carry more than x.y.z (a `v` prefix, a suffix such as `-letta_0.34.68`) are ordered and
   bumped by their x.y.z part.
 - **The version is new**: the manifest's version isn't tagged yet.
+- **The spec is folded** (OpenSpec flows with deltas): `flow spec sync` ran over the change as it
+  stands now.
 - **The changelog** has a heading for this version, this branch edited it, every entry that was
   pending under `Unreleased` is kept in the new section, and `Unreleased` is now empty.
 - **Merge unreleased** (`--no-version`): no bump, but the branch adds its own line under

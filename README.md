@@ -127,6 +127,12 @@ More detail, and what this deliberately is *not*, is in
     state.json          stage, approvals, checks (the agent can't write it)
 ```
 
+With `specs = openspec` in the playbook, `plan/` holds an
+[OpenSpec](https://github.com/Fission-AI/OpenSpec) change (proposal, delta specs, design, tasks)
+instead of `plan.md`. The committed baseline in `openspec/specs/` takes each feature's deltas at
+release, and the change itself is kept on the Jira issue when one is linked.
+[More](https://github.com/dmarchevsky/pi-dev-flow/blob/main/docs/playbook.md#openspec)
+
 ## Docs
 
 | Doc | What's in it |

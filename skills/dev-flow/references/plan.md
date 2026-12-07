@@ -70,6 +70,40 @@ No code edits before approval. Reads are always allowed.
      --brief=<notes>` — never a second `.dev-flow/<slug>/` by hand.
    - Run `git log origin/<default>..<default> --oneline` first: local-only
      default-branch commits fall out of the worktree's base (push or re-plan).
+   **OpenSpec project** (playbook `specs = openspec`; the stage line and
+   `flow status` say so): the plan is not plan.md but an OpenSpec change in
+   `.dev-flow/<slug>/plan/` (never in git; Jira holds a copy). Read the
+   baseline first: `openspec list --specs`, then `openspec show <cap> --type
+   spec` for each capability the change touches. Reuse a capability's exact
+   path; never edit `openspec/specs/` (refused: `flow spec sync` folds the
+   change in at pre-release). The files:
+   ````
+   .openspec.yaml        schema: spec-driven   (skip_specs: true = no behavior change, no delta)
+   proposal.md           # <title>, ## Why, ## What Changes, ## Capabilities, ## Impact, ## Out of scope
+   specs/<cap>/spec.md   ## Purpose (new capability only), then
+                         ## ADDED|MODIFIED|REMOVED|RENAMED Requirements
+                         ### Requirement: <name>   — one behavior, SHALL/MUST, ≤500 chars
+                         #### Scenario: <name>     — - **WHEN** … / - **THEN** …  (≥1 each)
+   design.md             ## Context, ## Decisions (= approach, evidence), ## Risks / Trade-offs, mockup embeds
+   tasks.md              ## 1. <group> / - [ ] 1.1 <task + how it is verified> …, then
+                         ## Verify
+                         ```flow-verify
+                         deploy = app
+                         - run "Theme selection": <command>
+                         - look "Theme selection", "Theme persistence": <what the operator sees>
+                         - defer "Theme sync" (needs your account): <what>
+                         ```
+   ````
+   - The same rules as plan.md, by requirement **name** instead of `R<n>`:
+     every ADDED and MODIFIED requirement has a step; a name two capabilities
+     share is written `"<cap>/<name>"`. Verify steps carry no `[ ]` box
+     (OpenSpec would count them as tasks).
+   - MODIFIED: copy the whole existing block from the baseline, then edit it.
+     REMOVED: `**Reason**` and `**Migration**`. RENAMED: `- FROM: ### Requirement: a`
+     / `- TO: ### Requirement: b`.
+   - Approve? runs dev-flow's checks and `openspec validate --strict` over the
+     change against the main checkout's baseline; fix what either names.
+   - Every revision rewrites, never appends — as for plan.md.
 4. **UI feature?** Mockups in `plan/mockups/`, one `<screen>.html` per
    screen/state, using the project's real stylesheet and class names.
    - No worktree exists yet: link the **main checkout's** stylesheet
@@ -79,7 +113,7 @@ No code edits before approval. Reads are always allowed.
      `~/.cache/ms-playwright/*/chrome-headless-shell-linux64/chrome-headless-shell`)
      at the project's widths (default 390 and 1280):
      `<binary> --no-sandbox --disable-gpu --hide-scrollbars --virtual-time-budget=5000 --window-size=<w>,<h> --screenshot=plan/mockups/<screen>-<w>.png file://<abs path>`
-   - Embed every render in plan.md as an image:
+   - Embed every render in plan.md (OpenSpec: design.md) as an image:
      `![<screen> — phone](mockups/<screen>-390.png)`. The gate refuses any
      render not embedded and any `.html` without a shot.
    - Revisions: a dropped screen or variant → delete its `.html`, its

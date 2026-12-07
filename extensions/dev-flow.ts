@@ -24,7 +24,7 @@ import path from "node:path";
 import { Type } from "typebox";
 import { compact, defineTool, isToolCallEventType, type AgentSession, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type ExtensionAPI, type ToolCallEvent, type ToolCallEventResult, type TurnEndEvent, type TurnEndEventResult } from "@earendil-works/pi-coding-agent";
-import { ALLOW_REWRITE, OPERATOR_CONFIRMED, confirmedPrefix, guardConfirmVerdict, type GuardAsk, applicableItems, openItemsNote, bashFlowGuard, checklistPending, checkoutInvocation, claimBlocks, featureBranchPrefix, FLOW_SHELL_HINT, flowShellInvocation, forcePushInvocation, freshenChecks, gitInvocation, guardBash, guardPath, mergeStyleInvocation, parsePushRefs, playbookTamper, playbookOnlyChange, pluginVersion, reflectionNudges, buildReflectBrief, parseReflectReport, renderReflectFindings, childSessionFiles, workerSteer, workerSteerAt, recoverReflectRows, assistantTexts, WORKER_SALVAGE, WORKER_SALVAGE_MS, WORKER_NUDGE_READONLY, stageReference, needsOperator, NEEDS_OPERATOR, nextHint, roadmapOpenCount, shouldTakeOverCompaction, stageGuidance, stateTamper, statusFor, sq, featureTmpDir, compactionStateBlock, withTmpDir, widgetLines, chipLabel, writeGuard, buildWorkerBrief, clampBudgetMin, parseWorkerReport, workerTurnError, hollowStop, hollowStopNote, workerOpError, WORKER_NUDGE, WORKER_NUDGES, releaseOrderInvocation, worktreeWorkGuard, flowArgsShapeError, type WorkerOp, type FlowState, type PushRef } from "../src/core.ts";
+import { openspecBashGuard, openspecWriteGuard, ALLOW_REWRITE, OPERATOR_CONFIRMED, confirmedPrefix, guardConfirmVerdict, type GuardAsk, applicableItems, openItemsNote, bashFlowGuard, checklistPending, checkoutInvocation, claimBlocks, featureBranchPrefix, FLOW_SHELL_HINT, flowShellInvocation, forcePushInvocation, freshenChecks, gitInvocation, guardBash, guardPath, mergeStyleInvocation, parsePushRefs, playbookTamper, playbookOnlyChange, pluginVersion, reflectionNudges, buildReflectBrief, parseReflectReport, renderReflectFindings, childSessionFiles, workerSteer, workerSteerAt, recoverReflectRows, assistantTexts, WORKER_SALVAGE, WORKER_SALVAGE_MS, WORKER_NUDGE_READONLY, stageReference, needsOperator, NEEDS_OPERATOR, nextHint, roadmapOpenCount, shouldTakeOverCompaction, stageGuidance, stateTamper, statusFor, sq, featureTmpDir, compactionStateBlock, withTmpDir, widgetLines, chipLabel, writeGuard, buildWorkerBrief, clampBudgetMin, parseWorkerReport, workerTurnError, hollowStop, hollowStopNote, workerOpError, WORKER_NUDGE, WORKER_NUDGES, releaseOrderInvocation, worktreeWorkGuard, flowArgsShapeError, type WorkerOp, type FlowState, type PushRef } from "../src/core.ts";
 import { loadProject } from "../src/projectmd.ts";
 import { bashTimeout, requireTimeout, timeoutClass } from "../src/timeouts.ts";
 import { AGENT_MARK, operatorCommandAsks, operatorCommandCorrection, viewHeader, askLine, type GateView } from "../src/present.ts";
@@ -32,6 +32,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { CONTEXT_EMITTED, COPIES, GATE_HELP, SELF_BUILD, SKILL_DIR, type Ui, WEB_CHIP_KEYS, LEGACY_CHIP_KEYS, nextChipKeys, baseSeams, bindings, boundFeature, claimBlocker, claimFile, compacting, compactionTakeover, coreInjected, coreStale, currentBranch, dfDir, featDir, featureRefs, flowCompactInstructions, flowRoot, guardsAreMine, initiated, lastContext, loadedVersion, maybeCompactNow, noteFriction, now, readClaim, readReflections, readReflectionsText, readRoadmap, readState, registerCopy, releaseSession, sessionKey, sh, skillCore, unfinishedStates, worktreeAbs, writeClaim, writeState } from "../src/runtime/base.ts";
 import { type Session, presentRun, worktreeFingerprint } from "../src/runtime/checks.ts";
 import { isSelfRepo } from "../src/runtime/setup.ts";
+import { planMainFile } from "../src/runtime/plandoc.ts";
 import { foldView, pluginUpstream } from "../src/runtime/reflect.ts";
 import { type FlowHooks, runFlow } from "../src/runtime/gates.ts";
 import { JiraWatch } from "../src/runtime/jira-watch.ts";
@@ -468,7 +469,7 @@ export default function devFlow(pi: ExtensionAPI) {
 					})()
 				: buildWorkerBrief({
 						op: wop, slug: st.slug, workDir: work,
-						planFile: ((f) => (existsSync(f) ? f : null))(path.join(featDir(root, st.slug), "plan", "plan.md")),
+						planFile: ((f) => (existsSync(f) ? f : null))(planMainFile(root, st)),
 						defaultBranch: cfg.defaultBranch,
 						commits: await git(`git log --oneline ${sq(cfg.defaultBranch)}..HEAD`),
 						status: await git("git status --short"),
@@ -883,6 +884,11 @@ export default function devFlow(pi: ExtensionAPI) {
 				const why = askOperator(ctx, key, { target: `edit:${abs}`, what: `Editing ${rel}`, whys: [pv.confirm], prefixed: false, edit: true });
 				if (why) return { block: true, reason: why };
 			}
+			// an openspec project: the baseline and the CLI's staging dir are written by flow spec sync alone
+			if (cfg.specs === "openspec") {
+				const os = openspecWriteGuard(abs, [guardRoot, ...feats.map((f) => f.worktreeAbs).filter((w): w is string => !!w)]);
+				if (os) return { block: true, reason: os };
+			}
 			// only an unbound session's main-checkout write ever reads it — ask git just then (gh#175)
 			const ignored = !bound && (await sh(`git check-ignore -q -- ${sq(abs)}`, guardRoot)).ok; // outside the repo: git exits 128, not ignored
 			const reason = writeGuard({ abs, dfDir: dfDir(guardRoot), features: feats, boundSlug: bound?.slug ?? null, repoRoot: ctx.cwd, ignored });
@@ -894,6 +900,10 @@ export default function devFlow(pi: ExtensionAPI) {
 			const command = String(event.input.command ?? "");
 			if (stateTamper(command)) return { block: true, reason: "flow state under .dev-flow/ is dev-flow-owned — advance stages with the flow tool only" };
 			if (playbookTamper(command)) return { block: true, reason: "project.md is the operator playbook — change it with flow init --write or inside a docs/patch flow's worktree" };
+			if (cfg.specs === "openspec") {
+				const os = openspecBashGuard(command);
+				if (os) return { block: true, reason: os };
+			}
 			// project safety rules first: they cover docker/gh/npm and everything else, not only git,
 			// and the operator's deny outranks dev-flow's own stage verdicts
 			const gv = guardBash(command, cfg.guard);
@@ -1103,7 +1113,7 @@ export default function devFlow(pi: ExtensionAPI) {
 		const prose = stageGuidance(cfg, state.stage);
 		if (prose) guidance.push(`Stage guidance (${prose.source}): ${prose.text}`);
 		if (state.jira && cfg.jira)
-			guidance.push(`Jira ${state.jira.key} is linked: your closing message is posted there when it asks something (${state.pendingAsk === "Approve?" ? "plan.md and the mockups are attached; " : ""}name screenshot paths to attach them). \`[Jira ${state.jira.key} · your comment]\` and \`[Jira ${state.jira.key} moved to …]\` messages are the operator's own answers; "information only" ones are not. Stage moves sync the issue's status.`);
+			guidance.push(`Jira ${state.jira.key} is linked: your closing message is posted there when it asks something (${state.pendingAsk === "Approve?" ? `${state.specs === "openspec" ? "the OpenSpec change" : "plan.md"} and the mockups are posted with it; ` : ""}name screenshot paths to attach them). \`[Jira ${state.jira.key} · your comment]\` and \`[Jira ${state.jira.key} moved to …]\` messages are the operator's own answers; "information only" ones are not. Stage moves sync the issue's status.`);
 		guidance.push("Stage reports: open with the stage line the last gate returned, pasted as is; a checkpoint closes with `Done:` / `Next steps:` (see the ground rules).");
 		const pend = checklistPending(cfg, state, state.stage);
 		if (pend) guidance.push(`Tier-2 checklist NOT yet confirmed — ${openItemsNote(cfg, state, state.stage)}${state.stage === "release" ? " — release-stage items close with the operator's Finish? answer; no earlier gate records them" : ""}`);

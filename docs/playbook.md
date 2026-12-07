@@ -167,6 +167,37 @@ plan's `flow-verify` block (`deploy = none|app|full`) can raise the scope, never
 code plan carries that block (see [gates → approve](gates.md#approve-approve)); the old
 `verifySteps` key no longer changes anything.
 
+## OpenSpec
+
+`specs = openspec` under `## plan` keeps the project's specs with
+[OpenSpec](https://github.com/Fission-AI/OpenSpec). The CLI ships with dev-flow.
+
+````markdown
+## plan
+
+```flow
+specs = openspec
+```
+````
+
+- **The baseline is in git.** `openspec/specs/<capability>/spec.md` says what the system does today.
+  `flow init` runs `openspec init --tools none` when `openspec/` is missing and adds
+  `openspec/changes/` to `.gitignore`. Commit `openspec/` and `.gitignore` on the default branch
+  (`--track` does it with the playbook).
+- **Each plan is an OpenSpec change** in `.dev-flow/<slug>/plan/`: proposal, delta specs, design
+  and tasks, with the `flow-verify` block at the end of `tasks.md`. It is never committed. When the
+  flow is linked to Jira, every plan version and the final change are attached to the issue as
+  `openspec-<slug>-<version>.md`.
+- **The deltas reach the baseline with the feature.** At pre-release, `flow spec sync` folds them
+  into `openspec/specs/` on the branch and commits them. The PR merges code and spec together.
+- **Only dev-flow writes the baseline.** The agent can't edit `openspec/specs/` or
+  `openspec/changes/`, or run `openspec archive`, `init` or `update`. Reading (`openspec list`,
+  `show`, `validate`) is fine.
+- A flow keeps the format it started with: switching the key never strands a plan half-written in
+  the other format.
+- `flow doctor` flags a missing `openspec/config.yaml` or an `.gitignore` without
+  `openspec/changes/`.
+
 ## Guard rules
 
 Your project's own safety rules go in a `flow-guard` block in `## global`:

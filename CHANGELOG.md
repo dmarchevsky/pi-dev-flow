@@ -4,6 +4,18 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+### Added
+- **OpenSpec specs (opt-in).** With `specs = openspec` under `## plan` in the playbook, a code plan is an [OpenSpec](https://github.com/Fission-AI/OpenSpec) change in `.dev-flow/<slug>/plan/` (proposal, delta specs, design, tasks) instead of plan.md. The OpenSpec CLI ships with dev-flow.
+  - **The baseline is in git.** `flow init` runs `openspec init --tools none` and ignores `openspec/changes/`. `openspec/specs/` holds what the system does today.
+  - **The change is never in git.** Approve? checks the change's files, its sections and that each ADDED or MODIFIED requirement has a verify step, named by its requirement name (`look "Theme selection": …`). It also runs `openspec validate --strict` against the baseline in a scratch copy.
+  - **`flow spec sync`** folds the deltas into `openspec/specs/` on the feature branch at pre-release and commits them. Release? refuses a change that was not folded or moved since. A baseline-only commit counts as release prep.
+  - **The change is saved on Jira.** When the flow is linked, each plan version's comment renders the whole change, the change's files are attached verbatim as `openspec-<slug>-v<n>.md`, and the change as released is attached as `openspec-<slug>-final.md`.
+  - **Only dev-flow writes the baseline.** The agent can't edit `openspec/specs/` or `openspec/changes/`, or run `openspec archive`, `init` or `update`.
+  - A flow keeps the plan format it started with. Projects without the key keep plan.md unchanged.
+
+### Changed
+- dev-flow needs Node.js 22.20 or newer (the OpenSpec CLI's minimum).
+
 ## [0.104.1] - 2026-12-06
 
 ### Fixed

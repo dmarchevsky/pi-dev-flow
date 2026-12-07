@@ -2,16 +2,19 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { type ReflectFinding, parseSpec, specErrors, specFlow, type ReflectOpenCheck, ALLOW_REWRITE, forcePushInvocation, guardBash, guardPath, foldCallError, skipsChecks, perFlowDev, tierOneChecks, approveGate, versionArg, playbookVersionChoice, releaseCallQuestion, describeVersionChoice, applicableItems, appendRoadmapItem, checklistHash, claimBlocks, doneItemCount, detectForge, gateHelpJson, healthProbe, parseMergeStyle, investigationBrief, pluginVersion, reflectProtocol, reflectUnfiledCount, reflectionNudges, reflectionRoutes, listFiles, needsOperator, newState, nextHint, openChecklistItems, releaseGate, roadmapDone, roadmapDrop, roadmapOpenCount, roadmapOpenRows, roadmapBriefFor, roadmapPick, roadmapTidy, statusJson, subst, sq, featureTmpDir, foreignWorktreeLinks, validSlug, verifyGate, STAGE_EMOJI, type ReflectTarget, type Config, type FlowState, parseRowIds, DF_GITIGNORE } from "../core.ts";
-import { applyAnswers, buildDraft, doctorFindings, emptyFeatureDirs, ghostFeatureDirs, ghostInfo, lineDiff, loadProject, mdDigest, parseAnswers, parseProjectMd } from "../projectmd.ts";
+import { applyAnswers, buildDraft, doctorFindings, emptyFeatureDirs, ghostFeatureDirs, ghostInfo, lineDiff, loadProject, mdDigest, mdToConfig, parseAnswers, parseProjectMd } from "../projectmd.ts";
 import { linkedTag } from "../fold.ts";
 import { namesReleaseCall } from "./grants.ts";
 import { detectProject } from "../detect.ts";
 import { AGENT_MARK } from "../present.ts";
 import { GATE_HELP, SELF_BUILD, refreshDocsCode, type Ui, manifestAt, recordReleaseCall, buildSkew, copyWarning, currentBranch, dfDir, featDir, featureEnv, flagValue, gateCwd, gitConsistency, initiated, loadedVersion, mergeHistoryEvidence, needState, now, originUrl, publishedVersion, readClaim, readReflections, readReflectionsText, readRoadmap, readState, roadmapFile, sh, stateFile, tail, unfinishedStates, writePlaybookMergePolicy, writeState } from "./base.ts";
 import { type RunResult, type Session, ago, behindNote, devLockHolder, releaseDevSlot, pendingChecks, probeHealth, readDevPorts, runChecks, stampChecks, triedNote } from "./checks.ts";
+import { planMainFile, readPlan, seedPlan, isOpenspecFlow } from "./plandoc.ts";
+import { changeErrors } from "../openspec.ts";
+import { ensureOpenspecSetup, validateChange } from "./openspec.ts";
 import { GIT_TRACK_NOTE, isSelfRepo, renderQuestions, setupQuestions, tagPatternEvidence } from "./setup.ts";
 import { foldRows, foldView, legacyPluginRows, pluginUpstream, reflectDeferNote, reflectDoneNote, reflectList, reflectMoveNote, reflectNote, reflectPlanNote, reflectReopenNote, reflectSameNote, reflectTidy } from "./reflect.ts";
-import { gateFinish, gateRelease, gateReleaseDone, gateVerify } from "./ship.ts";
+import { gateFinish, gateRelease, gateReleaseDone, gateSpec, gateVerify } from "./ship.ts";
 import { type JiraGateHooks, gateJira, linkFlow, linkedStages, slugForIssue, startWithoutKey, syncStageMoves } from "./jira.ts";
 
 /** What a gate may need from the extension closure: finish runs the closing reflection worker itself. */
@@ -134,6 +137,9 @@ async function dispatch(sub: string, o: GateCtx): Promise<RunResult> {
 		case "review":
 			return gateReview(o);
 
+		case "spec":
+			return gateSpec(o);
+
 		case "release":
 			return gateRelease(o);
 
@@ -232,6 +238,8 @@ export async function gateInit(o: GateCtx): Promise<RunResult> {
 	/** After a write: the playbook belongs in git — commit it on the operator's word, else say how. */
 	const afterWrite = async (w: { warn: string[] }, before: string | null, after: string, offer = false): Promise<void> => {
 		notes.push(`changes:\n${lineDiff(before ?? "", after)}`);
+		// specs = openspec: the baseline needs openspec/ in the repo and its staging dir out of git
+		if (mdToConfig(parseProjectMd(after)).specs === "openspec") notes.push(...(await ensureOpenspecSetup(root)));
 		if (w.warn.length) notes.push("warnings:", ...w.warn.map((x) => `  ${x}`));
 		// the dialog belongs to the human-driven first init only: an agent write (--write/--answers) follows a chat
 		// confirmation and must not open a second question — it commits on --track
@@ -241,8 +249,12 @@ export async function gateInit(o: GateCtx): Promise<RunResult> {
 			return;
 		}
 		// the folder's ignore file rides along: untracked, a fresh clone lost it and every feature dir became "uncommitted"
-		const c = await sh(`git add -f .dev-flow/project.md .dev-flow/.gitignore && DEV_FLOW_ALLOW_MAIN=1 git commit -q -m ${sq(before ? "chore: update dev-flow playbook" : "chore: add dev-flow playbook")} -- .dev-flow/project.md .dev-flow/.gitignore`, root, 60_000);
-		notes.push(c.ok ? "project.md and .dev-flow/.gitignore committed (git add -f + playbook chore)" : `commit failed — ${c.out.split("\n").find(Boolean) ?? "?"}; ${GIT_TRACK_NOTE}`);
+		// an OpenSpec setup init just made rides along: the baseline belongs in git from the first commit
+		const spec = mdToConfig(parseProjectMd(after)).specs === "openspec" ? ["openspec/config.yaml", "openspec/specs", ".gitignore"].filter((f) => existsSync(path.join(root, f))) : [];
+		const extra = spec.length ? (await sh(`git status --porcelain -- ${spec.map(sq).join(" ")}`, root)).out.trim() ? spec : [] : [];
+		const paths = [".dev-flow/project.md", ".dev-flow/.gitignore", ...extra].map(sq).join(" ");
+		const c = await sh(`git add -f .dev-flow/project.md .dev-flow/.gitignore${extra.length ? ` && git add ${extra.map(sq).join(" ")}` : ""} && DEV_FLOW_ALLOW_MAIN=1 git commit -q -m ${sq(before ? "chore: update dev-flow playbook" : "chore: add dev-flow playbook")} -- ${paths}`, root, 60_000);
+		notes.push(c.ok ? `project.md and .dev-flow/.gitignore${extra.length ? ` and the OpenSpec setup (${extra.join(", ")})` : ""} committed (git add -f + playbook chore)` : `commit failed — ${c.out.split("\n").find(Boolean) ?? "?"}; ${GIT_TRACK_NOTE}`);
 	};
 	const answerToks = [...flagValues(rest, "answers"), ...(flag("answers-file") ? (() => { const f = flagValues(rest, "answers-file")[0]; return f && existsSync(path.resolve(root, f)) ? readFileSync(path.resolve(root, f), "utf8").split("\n") : [`<missing answers file ${f ?? ""}>`]; })() : [])];
 	if (flag("answers") || flag("answers-file")) {
@@ -452,6 +464,8 @@ export async function gateStart(o: GateCtx): Promise<RunResult> {
 	// stamp the dev-flow build that started this feature — a stuck flow can later be read against its tooling.
 	// the stamp is what ran, not what the disk claims (that mismatch is the warning above).
 	const state = newState(slugArg, flag("ui"), flag("patch"), flag("docs"), loadedVersion() ?? undefined);
+	// the plan's format is fixed for the flow's life: a playbook switch later never strands a plan half-written in the other
+	if (cfg.specs === "openspec") state.specs = "openspec";
 	if (linked.length) {
 		state.reflections = linked;
 		// a fold flow fixes rows: on a versioned project it always merges unreleased, so no release call is asked
@@ -468,11 +482,9 @@ export async function gateStart(o: GateCtx): Promise<RunResult> {
 	// a roadmap item stamped for this slug carries its brief into the plan: the spin-off's context outlives the session that split it
 	const picked = roadmapBriefFor(readRoadmap(root), slugArg);
 	if (picked) {
-		const planMd = path.join(planDir, "plan.md");
 		const carried = `> Carried over from the roadmap: ${picked.item}${picked.brief ? `\n>\n${picked.brief.split("\n").map((l) => `> ${l}`.trimEnd()).join("\n")}` : ""}\n`;
-		if (!existsSync(planMd)) {
-			writeFileSync(planMd, `# ${slugArg} — plan (draft)\n\n${carried}`);
-			notes.push(`roadmap item "${picked.item}" seeded plan/plan.md${picked.brief ? " with its brief" : ""} — a draft: plan it out and approve as usual`);
+		if (seedPlan(root, state, `${slugArg} — plan (draft)`, carried)) {
+			notes.push(`roadmap item "${picked.item}" seeded plan/${path.basename(planMainFile(root, state))}${picked.brief ? " with its brief" : ""} — a draft: plan it out and approve as usual`);
 		} else notes.push(`roadmap item "${picked.item}"${picked.brief ? ` — brief:\n${picked.brief}` : ""}`);
 	}
 	writeState(root, state);
@@ -488,14 +500,17 @@ export async function gateApprove(o: GateCtx): Promise<RunResult> {
 	if (err) return err;
 	const planDir = path.join(featDir(root, state!.slug), "plan");
 	// the embed proofs read the plan document itself: a render that exists on disk but is not
-	// embedded in plan.md is one the operator would never be shown
-	const planMd = path.join(planDir, "plan.md");
+	// embedded in the plan is one the operator would never be shown
 	const planFiles = listFiles(planDir);
 	const mockupHtml = planFiles.filter((f) => /^mockups\/.+\.html?$/i.test(f)).map((f) => ({ file: f, html: readFileSync(path.join(planDir, f), "utf8") }));
-	const planDoc = existsSync(planMd) ? readFileSync(planMd, "utf8") : undefined;
-	const errs = approveGate(state!, cfg, planFiles, planDoc, foreignWorktreeLinks(dfDir(root), state!.slug, mockupHtml));
+	const plan = readPlan(root, state!);
+	const planDoc = plan.exists ? plan.md : undefined;
+	// an openspec flow: dev-flow's own checks (files, sections, verify coverage by requirement name), then openspec validate --strict
+	const change = isOpenspecFlow(state!) ? (specFlow(state!) ? changeErrors(plan.files) : { errors: [], warn: [] }) : undefined;
+	const errs = approveGate(state!, cfg, planFiles, planDoc, foreignWorktreeLinks(dfDir(root), state!.slug, mockupHtml), change);
+	if (change && specFlow(state!) && plan.exists) errs.push(...(await validateChange(root, state!.slug, plan.files)));
 	if (errs.length) return { text: `plan gate FAILED:\n- ${errs.join("\n- ")}`, isError: true };
-	const specWarn = specFlow(state!) && planDoc !== undefined ? specErrors(planDoc).warn : [];
+	const specWarn = change ? change.warn : specFlow(state!) && planDoc !== undefined ? specErrors(planDoc).warn : [];
 	const warnNote = specWarn.length ? `\n${AGENT_MARK}${specWarn.join("\n" + AGENT_MARK)}` : "";
 	const planItems = applicableItems(cfg, state!, "plan");
 	// the release call is made here, with the plan: only the kind of step is recorded, never a number
@@ -562,7 +577,7 @@ export async function gateApprove(o: GateCtx): Promise<RunResult> {
 	state!.stage = "implement";
 	state!.approvals.plan = now();
 	// the requirements as the operator approved them: a change after this point is named at Verified?
-	if (specFlow(state!) && planDoc !== undefined) state!.approvedReqs = Object.fromEntries(parseSpec(planDoc).reqs.map((r) => [r.id, r.text]));
+	if (specFlow(state!) && planDoc !== undefined) state!.approvedReqs = Object.fromEntries(plan.reqs.map((r) => [r.id, r.text]));
 	if (call) recordReleaseCall(root, state!, cfg, call);
 	// gh#299: an operator answer that names no kind accepts the plan, not the agent's proposed call — kept, marked
 	const proposed = flag("confirmed") && !!relArg.choice && !namesReleaseCall(sess.operatorText ?? null, relArg.choice);

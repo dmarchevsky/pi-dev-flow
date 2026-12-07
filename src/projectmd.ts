@@ -45,6 +45,7 @@ const KEYMAP: Record<string, Record<string, string>> = {
 	},
 	plan: {
 		verifySteps: "verifySteps", // required | optional (default) — must a code plan carry a flow-verify block?
+		specs: "specs", // plan (default) | openspec — the plan is plan.md, or an OpenSpec change folded into openspec/specs/ at pre-release
 	},
 	implement: {
 		setup: "commands.setup",
@@ -202,6 +203,11 @@ export function parseProjectMd(text: string): ParsedMd {
 						// the only enum-valued key: a junk mode must not silently mean "block every shell call"
 						if (m[1] === "bashTimeout" && !/^(require|inject)$/i.test(m[2].trim())) {
 							p.warn.push(`${where}: bashTimeout = "${m[2]}" — expected require or inject, keeping inject`);
+							return;
+						}
+						// a typo must not quietly mean plan.md in a repo that keeps its specs in openspec/
+						if (m[1] === "specs" && !/^(openspec|plan)$/.test(m[2].trim())) {
+							p.warn.push(`${where}: specs = "${m[2]}" — expected openspec or plan, keeping plan`);
 							return;
 						}
 						// merge is the other enum: a typo here must not quietly mean "no policy" and drop the teeth
@@ -376,6 +382,7 @@ function mergeInto(c: Config, r: Record<string, unknown>): void {
 	if (Array.isArray(r.noDeployPaths)) c.noDeployPaths = r.noDeployPaths.map(String);
 	if (Array.isArray(r.fullDeployPaths)) c.fullDeployPaths = r.fullDeployPaths.map(String);
 	if (r.verifySteps === "required" || r.verifySteps === "optional") c.verifySteps = r.verifySteps;
+	if (r.specs === "openspec" || r.specs === "plan") c.specs = r.specs;
 }
 
 /**
@@ -454,6 +461,7 @@ const ANSWER_STAGE: Record<string, MdStage> = {
 	defaultBranch: "global", forge: "global", worktreeDir: "global", branchPattern: "global", mainHook: "global", mockupGlobs: "global", bashTimeout: "global",
 	setup: "implement", test: "implement", build: "implement", run: "implement", seedData: "implement", health: "implement", dev: "implement", healthWait: "implement", devLockWait: "implement",
 	port: "implement", parallelDev: "implement", instanceMem: "implement", instanceDisk: "implement", devDown: "implement", servedBuild: "implement",
+	specs: "plan",
 	versionFile: "pre-release", versionTag: "pre-release", changelog: "pre-release", review: "pre-release",
 	releases: "release", artifact: "release", preflight: "release", merge: "release", yolo: "release", reflect: "release",
 };
@@ -656,6 +664,11 @@ export function doctorFindings(root: string, cfg: Config, md: ParsedMd | null): 
 		if (cfg.devPort === undefined) f.push("devInstance = per-flow but no `port` — verify cannot place a flow's own instance: set the first review instance's port");
 		if (!cfg.commands.devDown) f.push("devInstance = per-flow but no devDown — every verified flow would leave its instance running: add devDown");
 	}
+	if (cfg.specs === "openspec") {
+		if (!existsSync(path.join(root, "openspec", "config.yaml"))) f.push("specs = openspec but openspec/config.yaml is missing — flow init sets OpenSpec up (openspec init --tools none) and ignores openspec/changes/");
+		const gi = existsSync(path.join(root, ".gitignore")) ? readFileSync(path.join(root, ".gitignore"), "utf8") : "";
+		if (!/^\/?openspec\/changes\/?\s*$/m.test(gi)) f.push("specs = openspec but .gitignore does not list openspec/changes/ — a change is staged there only while dev-flow runs the openspec CLI; it lives in .dev-flow/<slug>/plan/ and never in git (flow init adds the line)");
+	}
 	if (cfg.commands.dev && !healthProbe(cfg)) f.push("dev deploy configured but no health check — flow verify cannot prove the deploy came back serving this build: add commands.health or a flow-check health block");
 	if (!cfg.checkList.length) f.push("implement tier-1 gates nothing — no test, no health, no flow-check block: 'flow check' would pass vacuously");
 	for (const g of emptyFeatureDirs(root)) f.push(`${g} is an empty feature dir — no state.json, no plan/, no file at all (a hand cleanup that stopped at the directory); flow init removes it`);
@@ -709,7 +722,7 @@ export function mdDigest(text: string): string {
  *  a draft cannot reproduce hand-written prose, checklist items and keys. */
 export function buildDraft(det: {
 	report: string[];
-	partial: { defaultBranch: string; commands: Record<string, string>; versioning?: { file: string }; forge?: string; versionTag?: string; changelog?: string; checks?: Record<string, string>; guards?: string[] };
+	partial: { defaultBranch: string; commands: Record<string, string>; versioning?: { file: string }; forge?: string; versionTag?: string; changelog?: string; checks?: Record<string, string>; guards?: string[]; specs?: "openspec" };
 }): string {
 	const cmd = (k: string) => det.partial.commands[k];
 	const L: string[] = [];
@@ -719,7 +732,9 @@ export function buildDraft(det: {
 	L.push("```", "");
 	// only secrets that exist on disk: a guard on a path the repo does not have guards nothing and reads as noise
 	if (det.partial.guards?.length) L.push("```flow-guard", ...det.partial.guards, "```", "");
-	L.push("## plan", "", "- [ ] (ui) rendered mockups attached for every changed screen", "", "<!-- what the plan must contain, UI expectations -->", "");
+	L.push("## plan", "");
+	if (det.partial.specs) L.push("```flow", `specs = ${det.partial.specs}`, "```", "");
+	L.push("- [ ] (ui) rendered mockups attached for every changed screen", "", "<!-- what the plan must contain, UI expectations -->", "");
 	L.push("## implement", "", "```flow");
 	for (const k of ["setup", "test", "build", "run", "seedData", "dev"]) if (cmd(k)) L.push(`${k} = ${cmd(k)}`);
 	L.push("```", "");

@@ -17,6 +17,9 @@ import { type Relay, answeringStatus, classifyActivity, commentLeadHtml, comment
 import { AGENT_MARK } from "../present.ts";
 import { dfDir, featDir, flagValue, now, readRoadmap, readState, roadmapFile, sh, tail, unfinishedStates, worktreeAbs, writeState } from "./base.ts";
 import type { RunResult } from "./checks.ts";
+import { bundleChange } from "../openspec.ts";
+import { changeDigest } from "./openspec.ts";
+import { appendToPlan, isOpenspecFlow, planMainFile, readPlan, seedPlan } from "./plandoc.ts";
 import { blockList, type ImgRef, packBlocks } from "../planhtml.ts";
 
 /** Test seams: a fake Atlassian server (fetch), the credentials file, the clock. */
@@ -205,15 +208,17 @@ export async function linkFlow(root: string, cfg: Config, slug: string, key: str
 	const lines = [`linked to Jira ${issue.key} — ${issue.summary} (${issue.type}, ${issue.status}) ${issue.url}`];
 	let seeded = false;
 	if (opts.seedPlan && state.stage === "plan") {
-		const planMd = path.join(featDir(root, slug), "plan", "plan.md");
+		const main = planMainFile(root, state);
+		const name = `plan/${path.basename(main)}`;
 		const brief = issueBrief(issue);
-		if (!existsSync(planMd)) {
-			writeFileSync(planMd, brief);
+		const title = brief.match(/^# (.+)$/m)?.[1]?.trim() ?? issue.summary;
+		const body = brief.replace(/^# .*\n/, "");
+		if (seedPlan(root, state, title, body)) {
 			seeded = true;
-			lines.push("the issue's summary and description seeded plan/plan.md — a draft: plan it out and approve as usual");
-		} else if (!readFileSync(planMd, "utf8").includes(issue.url)) {
-			writeFileSync(planMd, `${readFileSync(planMd, "utf8").trimEnd()}\n\n${brief.replace(/^# .*\n/, "## Jira issue\n")}`);
-			lines.push("the issue's description was appended to plan/plan.md");
+			lines.push(`the issue's summary and description seeded ${name} — a draft: plan it out and approve as usual`);
+		} else if (!readFileSync(main, "utf8").includes(issue.url)) {
+			appendToPlan(root, state, "Jira issue", body);
+			lines.push(`the issue's description was appended to ${name}`);
 		}
 	}
 	const posted = await client.comment(issue.key, formatComment({ slug, text: `Started dev-flow feature \`${slug}\` for this issue (stage ${state.stage}). Questions for you will be posted here; answer with a comment, or move the issue to the status the question names.` }));
@@ -227,7 +232,7 @@ export async function linkFlow(root: string, cfg: Config, slug: string, key: str
 		const ids = existing.value.map((c) => c.id).filter((id) => /^\d+$/.test(id));
 		if (ids.length) link.seenCommentId = ids.reduce((a, b) => (Number(b) > Number(a) ? b : a));
 	}
-	if (seeded) link.seeded = planDigest(path.join(featDir(root, slug), "plan")) ?? undefined;
+	if (seeded) link.seeded = planDigest(root, state) ?? undefined;
 	writeState(root, { ...state, jira: link });
 	const moved = await moveToStage(root, cfg, slug, state.stage);
 	if (moved) lines.push(moved);
@@ -264,6 +269,22 @@ export async function moveToStage(root: string, cfg: Config, slug: string, stage
 	return `Jira ${l.key} → ${r.value}`;
 }
 
+/** At release, an openspec flow's change as it shipped — with what changed after Approve? — attached to the issue
+ *  (when it differs from the copy attached last): the feature folder is removed at finish, and the change is in no
+ *  commit, only its effect on openspec/specs/. */
+async function postFinalChange(root: string, cfg: Config, st: FlowState): Promise<string | null> {
+	if (!cfg.jira || !st.jira || !isOpenspecFlow(st)) return null;
+	const c = jiraClient(cfg.jira);
+	if ("error" in c) return `${AGENT_MARK}jira: the final OpenSpec change was not attached to ${st.jira.key} — ${c.error}`;
+	const b = await attachChangeBundle(c.client, root, st, st.jira, "final");
+	if (b.error) return `${AGENT_MARK}jira: ${b.error}`;
+	if (!b.name) return null;
+	const r = await c.client.comment(st.jira.key, formatComment({ slug: st.slug, text: `The OpenSpec change as released is attached: ${b.name}. Its deltas are folded into openspec/specs/ on the branch.`, attachments: [b.name] }));
+	const fresh = readState(root, st.slug) ?? st;
+	if (fresh.jira) writeState(root, { ...fresh, jira: { ...fresh.jira, bundled: b.digest, posted: [...fresh.jira.posted, ...(r.ok && r.value ? [r.value] : [])] } });
+	return `Jira ${st.jira.key}: final OpenSpec change attached (${b.name})`;
+}
+
 /** Stage of each linked flow, before a gate runs. */
 export function linkedStages(root: string): Map<string, { stage: string; link: JiraLink }> {
 	const m = new Map<string, { stage: string; link: JiraLink }>();
@@ -284,6 +305,10 @@ export async function syncStageMoves(root: string, cfg: Config, before: Map<stri
 		if (st && b.stage === "plan" && stage === "implement") {
 			const posted = await postApprovedPlan(root, cfg, slug);
 			if (posted) out.push(posted);
+		}
+		if (st && stage === "release") {
+			const final = await postFinalChange(root, cfg, st);
+			if (final) out.push(final);
 		}
 		if (!st) {
 			const c = jiraClient(cfg.jira);
@@ -323,12 +348,15 @@ function extraMockups(planDir: string, embedded: string[]): string[] {
 		.sort();
 }
 
-/** A plan iteration's identity: plan.md and every image it shows — a re-rendered mockup is a new iteration. */
-function planDigest(planDir: string): string | null {
-	const planMd = path.join(planDir, "plan.md");
-	if (!existsSync(planMd)) return null;
-	const md = readFileSync(planMd, "utf8");
+/** A plan iteration's identity: the plan (plan.md, or every file of the OpenSpec change) and every image it
+ *  shows — a re-rendered mockup is a new iteration. */
+function planDigest(root: string, st: Pick<FlowState, "slug" | "specs">): string | null {
+	const plan = readPlan(root, st);
+	if (!plan.exists) return null;
+	const planDir = path.join(featDir(root, st.slug), "plan");
+	const md = plan.md;
 	const h = createHash("sha1").update(md);
+	if (plan.files[".openspec.yaml"]) h.update(`\0.openspec.yaml\0${plan.files[".openspec.yaml"]}`);
 	const embedded = embeddedImages(planDir, md);
 	for (const f of [...embedded, ...extraMockups(planDir, embedded)]) h.update(`\0${path.relative(planDir, f)}\0`).update(readFileSync(f));
 	return h.digest("hex");
@@ -422,9 +450,9 @@ interface PlanDraft {
 
 function draftPlan(client: JiraClient, root: string, st: FlowState, link: JiraLink): PlanDraft | null {
 	const planDir = path.join(featDir(root, st.slug), "plan");
-	const digest = planDigest(planDir);
+	const digest = planDigest(root, st);
 	if (!digest) return null;
-	const md = readFileSync(path.join(planDir, "plan.md"), "utf8");
+	const md = readPlan(root, st).md;
 	const plans = link.plans ?? [];
 	const prior = plans.find((p) => p.hash === digest);
 	const v = plans.length + 1;
@@ -502,9 +530,38 @@ interface PlanPost {
 	link: Partial<JiraLink>;
 }
 
+/** An openspec flow's change, every file verbatim, attached as `openspec-<slug>-<label>.md` — the copy of record
+ *  once the feature folder is gone (the change never enters git). Nothing when it equals the copy last attached. */
+async function attachChangeBundle(client: JiraClient, root: string, st: FlowState, link: JiraLink, label: string): Promise<{ name?: string; error?: string; digest?: string }> {
+	if (!isOpenspecFlow(st)) return {};
+	const plan = readPlan(root, st);
+	if (!plan.exists) return {};
+	const digest = changeDigest(plan.files);
+	if (link.bundled === digest) return {};
+	const tmp = mkdtempSync(path.join(os.tmpdir(), "dev-flow-change-"));
+	try {
+		const name = `openspec-${st.slug}-${label}.md`;
+		writeFileSync(path.join(tmp, name), bundleChange(st.slug, plan.files));
+		const r = await client.upload(link.key, path.join(tmp, name));
+		return r.ok ? { name, digest } : { error: `${name} not attached: ${r.error}` };
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+}
+
+/** Post a new plan version (postPlanBody), and for an openspec flow attach the change's files with it. */
+async function postPlan(client: JiraClient, root: string, st: FlowState, link: JiraLink, d: PlanDraft, lead: { ask?: string; text: string; answerStatus?: string; attachments: string[]; tag?: string }, hashes: Set<string>): Promise<PlanPost> {
+	const p = await postPlanBody(client, root, st, link, d, lead, hashes);
+	if (!p.ok) return p;
+	const b = await attachChangeBundle(client, root, st, { ...link, ...p.link }, `v${d.v}`);
+	if (b.name) return { ...p, attached: [...p.attached, b.name], link: { ...p.link, bundled: b.digest } };
+	if (b.error) return { ...p, failed: [...p.failed, b.error] };
+	return p;
+}
+
 /** Post a new plan version: one comment (or consecutive parts) with the lead — the question and message — then the
  *  plan itself, its images inline. A site that refuses HTML bodies gets markdown, the images attached once each. */
-async function postPlan(client: JiraClient, root: string, st: FlowState, link: JiraLink, d: PlanDraft, lead: { ask?: string; text: string; answerStatus?: string; attachments: string[]; tag?: string }, hashes: Set<string>): Promise<PlanPost> {
+async function postPlanBody(client: JiraClient, root: string, st: FlowState, link: JiraLink, d: PlanDraft, lead: { ask?: string; text: string; answerStatus?: string; attachments: string[]; tag?: string }, hashes: Set<string>): Promise<PlanPost> {
 	const planDir = path.join(featDir(root, st.slug), "plan");
 	const heading = `Plan v${d.v}${lead.tag ? ` (${lead.tag})` : ""} — ${d.title}`;
 	const record = (ids: string[], extra: Partial<JiraLink>): Partial<JiraLink> => {
@@ -568,13 +625,13 @@ async function postPlan(client: JiraClient, root: string, st: FlowState, link: J
 export async function postApprovedPlan(root: string, cfg: Config, slug: string): Promise<string | null> {
 	const st = readState(root, slug);
 	if (!cfg.jira || !st?.jira) return null;
-	const planMd = path.join(featDir(root, slug), "plan", "plan.md");
-	if (!existsSync(planMd)) return null; // patch/docs: no plan document
+	const plan = readPlan(root, st);
+	if (!plan.exists) return null; // patch/docs: no plan document
 	const c = jiraClient(cfg.jira);
 	if ("error" in c) return `${AGENT_MARK}jira: the approved plan was not posted to ${st.jira.key} — ${c.error}`;
 	const link = st.jira;
 	const hashes = new Set(link.attached ?? []);
-	const legacy = hashes.has(sha1(readFileSync(planMd, "utf8"))); // plan.md itself went up with the question (an old fallback)
+	const legacy = plan.kind === "plan" && hashes.has(sha1(plan.md)); // plan.md itself went up with the question (an old fallback)
 	const d = draftPlan(c.client, root, st, link);
 	const call = st.versionChoice ? ` Release call: ${st.versionChoice}.` : "";
 	const mode = st.patch ? " (patch)" : st.docs ? " (docs)" : "";
@@ -631,18 +688,17 @@ export function attachmentsFor(root: string, state: FlowState, text: string): st
 	return [...out].slice(0, 10);
 }
 
-/** plan.md is still exactly the issue's own brief the link seeded — any edit, a first draft included, is posted. */
+/** The plan is still exactly the issue's own brief the link seeded — any edit, a first draft included, is posted. */
 function isSeed(root: string, st: FlowState, link: JiraLink): boolean {
-	const planDir = path.join(featDir(root, st.slug), "plan");
-	if (!existsSync(path.join(planDir, "plan.md"))) return true;
-	return !!link.seeded && planDigest(planDir) === link.seeded;
+	if (!readPlan(root, st).exists) return true;
+	return !!link.seeded && planDigest(root, st) === link.seeded;
 }
 
 /** The verification checklist a Verified? or Release? comment carries: at Verified?, what the operator checks
  *  and what nobody can check here (from the plan's flow-verify block); at Release?, the checks still owed. */
 function checklistFor(root: string, st: FlowState): string {
 	if (st.pendingAsk === "Verified?") {
-		const v = readPlanVerifyOf(root, st.slug);
+		const v = readPlanVerifyOf(root, st);
 		const looks = v?.items.filter((i) => i.kind === "look") ?? [];
 		const gate = v?.items.filter((i) => i.kind === "run" || i.kind === "test") ?? [];
 		const defers = v?.items.filter((i) => i.kind === "defer") ?? [];
@@ -656,9 +712,9 @@ function checklistFor(root: string, st: FlowState): string {
 	return "";
 }
 
-function readPlanVerifyOf(root: string, slug: string) {
+function readPlanVerifyOf(root: string, st: FlowState) {
 	try {
-		return parsePlanVerify(readFileSync(path.join(featDir(root, slug), "plan", "plan.md"), "utf8"));
+		return readPlan(root, st).verify;
 	} catch {
 		return null;
 	}
@@ -673,8 +729,7 @@ export async function mirrorClosingMessage(root: string, cfg: Config, slug: stri
 	const link = st.jira;
 	// a plan version the issue has not seen goes up with whatever message closes the turn, as the Approve? ask:
 	// the agent often asks Approve? in chat before running the gate, in words that end without a "?"
-	const planDir = path.join(featDir(root, slug), "plan");
-	const digest0 = st.stage === "plan" && text.trim() && !isSeed(root, st, link) ? planDigest(planDir) : null;
+	const digest0 = st.stage === "plan" && text.trim() && !isSeed(root, st, link) ? planDigest(root, st) : null;
 	const newPlan = !!digest0 && !(link.plans ?? []).some((p) => p.hash === digest0);
 	const asks = newPlan || shouldMirror("asks", st.pendingAsk, text);
 	if (!newPlan && !shouldMirror(cfg.jira.mirror, st.pendingAsk, text)) return null;
@@ -796,9 +851,9 @@ function typeFor(cfg: JiraConfig, arg: string | null): { type: string } | { erro
 
 /** The plan's title (its first `# ` heading), unless it is still the start draft's placeholder. */
 function planTitle(root: string, slug: string): string | null {
-	const f = path.join(featDir(root, slug), "plan", "plan.md");
-	if (!existsSync(f)) return null;
-	const h = readFileSync(f, "utf8").match(/^# (.+)$/m)?.[1]?.trim();
+	const st = readState(root, slug);
+	if (!st) return null;
+	const h = readPlan(root, st).title;
 	return h && !/— plan \(draft\)$/.test(h) ? h : null;
 }
 

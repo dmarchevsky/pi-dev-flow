@@ -30,11 +30,13 @@ asked for: give it in full. Change no files, mutate no git state.
 - Read the diff, then what it touches: callers of every changed function,
   what it calls, the tests, the README.
 - **Plan check:** if a flow is bound and `.dev-flow/<slug>/plan/plan.md`
-  exists, read it. Judge the diff against the plan: missing planned parts and
+  exists, read it (an OpenSpec project: the change in that `plan/` folder —
+  proposal.md, design.md, tasks.md and `specs/**/spec.md`). Judge the diff against the plan: missing planned parts and
   unexplained deviations are findings; if the plan itself is what is wrong,
   say so — that is the operator's call, not the branch's defect.
-  Go requirement by requirement: for each `R<n>` under `## Requirements`,
-  one line — where the diff delivers it, and which flow-verify step proves
+  Go requirement by requirement: for each `R<n>` under `## Requirements`
+  (OpenSpec: each ADDED or MODIFIED `### Requirement:`, by name, and its
+  scenarios), one line — where the diff delivers it, and which flow-verify step proves
   it. A requirement not delivered, or with no step that would catch it
   breaking, is a finding.
 - Trace the real flow: where data enters, what is stored, what leaves.
