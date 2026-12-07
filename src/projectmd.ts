@@ -670,6 +670,7 @@ export function doctorFindings(root: string, cfg: Config, md: ParsedMd | null): 
 		if (cfg.devPort === undefined) f.push("devInstance = per-flow but no `port` — verify cannot place a flow's own instance: set the first review instance's port");
 		if (!cfg.commands.devDown) f.push("devInstance = per-flow but no devDown — every verified flow would leave its instance running: add devDown");
 	}
+	if (cfg.specs !== "openspec" && existsSync(path.join(root, "openspec", "config.yaml"))) f.push("openspec/config.yaml is in the repo but the playbook does not say specs = openspec — plans stay plan.md, no delta folds into openspec/specs/ and nothing guards the baseline: turn it on with flow init --answers specs=openspec (on the operator's word: --confirmed --track)");
 	if (cfg.specs === "openspec") {
 		if (!existsSync(path.join(root, "openspec", "config.yaml"))) f.push("specs = openspec but openspec/config.yaml is missing — flow init sets OpenSpec up (openspec init --tools none) and ignores openspec/changes/");
 		const gi = existsSync(path.join(root, ".gitignore")) ? readFileSync(path.join(root, ".gitignore"), "utf8") : "";

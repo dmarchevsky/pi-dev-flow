@@ -652,19 +652,21 @@ export async function gateStatus(o: GateCtx): Promise<RunResult> {
 	// the backlog nudge belongs to the no-features answer too — that is when a pick is most useful
 	const rmap = roadmapOpenCount(readRoadmap(root));
 	const rmapLine = rmap ? [`◇ ${rmap} roadmap item(s) open — say "show the roadmap"`, `${AGENT_MARK}roadmap: flow roadmap lists them`] : [];
+	// the plan format new flows get — an openspec/ folder alone does not switch it (the doctor names that mismatch)
+	const plansLine = `${AGENT_MARK}plans: ${cfg.specs === "openspec" ? "OpenSpec changes (playbook specs = openspec)" : `plan.md (the playbook does not say specs = openspec${existsSync(path.join(root, "openspec", "config.yaml")) ? "; openspec/ is in the repo but not switched on — flow doctor" : ""})`}`;
 	const slugs = slugArg ? [slugArg] : unfinishedStates(root).map((s) => s.slug);
 	const cur = sess.slug; // only a bound session has a current feature — the lone-unfinished hint would pose unbound sessions as owning it
 	if (flag("json")) {
 		const sts = slugs.map((s) => readState(root, s)).filter((s): s is FlowState => s !== null);
 		return { text: statusJson(sts, cur, cfg) }; // before the prose "no features" answer — an orchestrator must be able to parse the empty case too
 	}
-	if (!slugs.length) return { text: ["no features in flight — describe what you want built to start one", `${AGENT_MARK}start one: flow start <slug> [--ui] [--patch|--docs]`, ...warn, ...rmapLine].join("\n") };
+	if (!slugs.length) return { text: ["no features in flight — describe what you want built to start one", `${AGENT_MARK}start one: flow start <slug> [--ui] [--patch|--docs]`, plansLine, ...warn, ...rmapLine].join("\n") };
 	// one readable row per feature for the operator; the identifiers an agent needs stay on agent-only lines
 	const lines = slugs.flatMap((s) => {
 		const st = readState(root, s);
 		if (!st) return [];
 		const checks = Object.entries(st.checks).map(([k, v]) => `${k} ${v.ok ? "✓" : "✗"}`).join(" ");
-		const tags = [st.ui ? "ui" : "", st.patch ? "patch" : st.docs ? "docs" : "", st.yolo ? "yolo" : "", st.noVersion ? "no-version" : ""].filter(Boolean);
+		const tags = [st.ui ? "ui" : "", st.patch ? "patch" : st.docs ? "docs" : "", st.specs === "openspec" ? (st.baseline ? "openspec baseline" : "openspec") : "", st.yolo ? "yolo" : "", st.noVersion ? "no-version" : ""].filter(Boolean);
 		const row = [
 			`${STAGE_EMOJI[st.stage]} ${st.stage}`,
 			...(tags.length ? [tags.join(", ")] : []),
@@ -683,6 +685,7 @@ export async function gateStatus(o: GateCtx): Promise<RunResult> {
 		const busy = v.deploying && devLockHolder(root, k)?.slug === v.slug;
 		lines.push(`dev ${k === "default" ? "stack" : `port ${k}`} → ${v.slug} @ ${v.head.slice(0, 7)}, ${busy ? `deploying now (started ${ago(v.at)})` : `deployed ${ago(v.at)}`}`);
 	}
+	lines.push(plansLine);
 	if (warn.length) lines.push(...warn);
 	// which identity this session's state is keyed by: a claim fight is undiagnosable when the key
 	// could be a session id or a shared directory and the output does not say which

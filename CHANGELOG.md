@@ -4,6 +4,13 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+### Fixed
+- **Setting up OpenSpec by hand no longer leaves it half on.** In lettuce, "initialize OpenSpec" ran as a docs flow. The agent followed OpenSpec's own web docs: it ran `openspec init` itself, installed OpenSpec's workflow skills and wrote the baseline by hand. It never set `specs = openspec`, the switch dev-flow reads. Every later flow planned in plan.md, no delta reached the baseline, one flow hand-edited a spec, and a later "enable OpenSpec" check wrongly reported it was already on. Nothing in dev-flow said a word, because every OpenSpec check required the switch. Now:
+  - `flow doctor`, and so `flow start`'s playbook gaps, flag an `openspec/config.yaml` the playbook never switched on, and say how to turn it on: `flow init --answers specs=openspec`.
+  - In a dev-flow repo without the switch, the agent can't run `openspec init` or `update`. The refusal points at `flow init`.
+  - The ground rules and the start reference say how to set OpenSpec up: ask, `flow init --answers specs=openspec`, then fill the baseline with `flow start <slug> --baseline`.
+  - `flow status` says which format plans use, and an OpenSpec flow's stage line shows `specs openspec`. The plan reference already promised both.
+
 ## [0.109.0] - 2026-12-07
 
 ### Fixed

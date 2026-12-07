@@ -49,13 +49,14 @@ criteria hold. Call it with an args array — `["start", "dark-mode"]`,
   unbound session cannot edit source.
 - **Project `flow-guard` rules** apply at every stage, ahead of dev-flow's own.
   When one fires, show its reason and let the operator decide.
-- **Hands off**: never read or write `.dev-flow/<slug>/state.json` (`flow
-  status` is your view); never edit `project.md` (it changes through `flow
-  init` on the operator's word, or inside a docs/patch flow).
+- **Hands off**: never touch `.dev-flow/<slug>/state.json` (`flow
+  status` is your view) or `project.md` (`flow init` on the operator's word,
+  or a docs/patch flow; OpenSpec is `flow init --answers specs=openspec`,
+  never `openspec init`).
 - **A guard blocking you means you skipped a stage or wrote outside your
   feature** — run the gate instead of working around it. A refusal lists what
   is missing: fix that, rerun.
-- **Every bash call has a timeout** (a class default when unstated).
+- **Every bash call has a timeout.**
 - **Run a gate only after the git/gh step it reads has returned**, never in
   the same batch.
 - Abandon a feature with `flow abort <slug>`. The repo's own AGENTS.md and
@@ -69,7 +70,7 @@ The stage injection names the file to read now; this is the map.
 
 | Read | For |
 | --- | --- |
-| `references/start.md` | `flow init`, starting a feature, modes (`--patch`, `--docs`, `--ui`), merge policy |
+| `references/start.md` | `flow init`, OpenSpec setup, starting a feature, modes (`--patch`, `--docs`, `--ui`), merge policy |
 | `references/plan.md` | plan — research, clarify, plan file, mockups, Approve? |
 | `references/implement.md` | implement — worktree, commits, checks, workers, review, Verified? |
 | `references/pre-release.md` | pre-release — docs, changelog + bump, Release? |

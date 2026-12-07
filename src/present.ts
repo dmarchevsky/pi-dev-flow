@@ -103,6 +103,8 @@ export function stageLine(state: FlowState, cfg: Config, f: StageFacts = {}): st
 	const fields: string[] = [];
 	fields.push(state.patch ? "`patch` ✓" : state.docs ? "`docs` ✓" : "`normal` ✓playbook");
 	fields.push(state.ui ? "ui `on` ✓" : "ui `off` ✓playbook");
+	// the plan format a flow keeps from its start — said here so "is OpenSpec on?" has a dev-flow answer
+	if (state.specs === "openspec") fields.push(state.baseline ? "specs `openspec baseline` ✓playbook" : "specs `openspec` ✓playbook");
 	const stage = state.stage;
 	if (stage === "plan") {
 		if (!state.patch && !state.docs) fields.push(`plan \`${f.plan ?? "missing"}\` ${f.plan === "written" ? "~" : "?"}`);
