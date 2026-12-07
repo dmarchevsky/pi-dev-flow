@@ -4,6 +4,10 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.106.0] - 2026-12-06
+
+**Fill the OpenSpec baseline from the code you have, and plan thin tickets by asking first.**
+
 ### Added
 - **`flow start <slug> --baseline` captures what the code already does.** In an existing codebase the OpenSpec baseline starts empty. A capture flow fills it: the start gate seeds a draft proposal, and Approve? accepts only ADDED requirements, proven by `run` or `test` steps against the existing code. `flow spec sync` is the branch's only commit. Verify and release refuse until the change is folded, and refuse a branch that touches anything but `openspec/specs/` and release prep. `flow init` suggests it when it sets OpenSpec up. Spec text never triggers a deploy at verify.
 
