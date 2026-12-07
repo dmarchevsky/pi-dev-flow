@@ -24,14 +24,14 @@ import path from "node:path";
 import { Type } from "typebox";
 import { compact, defineTool, isToolCallEventType, type AgentSession, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type ExtensionAPI, type ToolCallEvent, type ToolCallEventResult, type TurnEndEvent, type TurnEndEventResult } from "@earendil-works/pi-coding-agent";
-import { openspecBashGuard, openspecWriteGuard, ALLOW_REWRITE, OPERATOR_CONFIRMED, confirmedPrefix, guardConfirmVerdict, type GuardAsk, applicableItems, openItemsNote, bashFlowGuard, checklistPending, checkoutInvocation, claimBlocks, featureBranchPrefix, FLOW_SHELL_HINT, flowShellInvocation, forcePushInvocation, freshenChecks, gitInvocation, guardBash, guardPath, mergeStyleInvocation, parsePushRefs, playbookTamper, playbookOnlyChange, pluginVersion, reflectionNudges, buildReflectBrief, parseReflectReport, renderReflectFindings, childSessionFiles, workerSteer, workerSteerAt, recoverReflectRows, assistantTexts, WORKER_SALVAGE, WORKER_SALVAGE_MS, WORKER_NUDGE_READONLY, stageReference, needsOperator, NEEDS_OPERATOR, nextHint, roadmapOpenCount, shouldTakeOverCompaction, stageGuidance, stateTamper, statusFor, sq, featureTmpDir, compactionStateBlock, withTmpDir, widgetLines, chipLabel, writeGuard, buildWorkerBrief, clampBudgetMin, parseWorkerReport, workerTurnError, hollowStop, hollowStopNote, workerOpError, WORKER_NUDGE, WORKER_NUDGES, releaseOrderInvocation, worktreeWorkGuard, flowArgsShapeError, type WorkerOp, type FlowState, type PushRef } from "../src/core.ts";
+import { openspecBashGuard, openspecWriteGuard, ALLOW_REWRITE, OPERATOR_CONFIRMED, confirmedPrefix, guardConfirmVerdict, type GuardAsk, applicableItems, openItemsNote, bashFlowGuard, checklistPending, checkoutInvocation, claimBlocks, featureBranchPrefix, FLOW_SHELL_HINT, flowShellInvocation, forcePushInvocation, freshenChecks, gitInvocation, guardBash, guardPath, mergeStyleInvocation, parsePushRefs, playbookTamper, playbookOnlyChange, pluginVersion, reflectionNudges, buildReflectBrief, parseReflectReport, renderReflectFindings, childSessionFiles, workerSteer, workerSteerAt, recoverReflectRows, assistantTexts, WORKER_SALVAGE, WORKER_SALVAGE_MS, WORKER_NUDGE_READONLY, stageReference, needsOperator, NEEDS_OPERATOR, nextHint, roadmapOpenCount, shouldTakeOverCompaction, stripFlowTail, CORE_IN_SUMMARY, stageGuidance, stateTamper, statusFor, sq, featureTmpDir, compactionStateBlock, withTmpDir, widgetLines, chipLabel, writeGuard, buildWorkerBrief, clampBudgetMin, parseWorkerReport, workerTurnError, hollowStop, hollowStopNote, workerOpError, WORKER_NUDGE, WORKER_NUDGES, releaseOrderInvocation, worktreeWorkGuard, flowArgsShapeError, type WorkerOp, type FlowState, type PushRef } from "../src/core.ts";
 import { loadProject } from "../src/projectmd.ts";
 import { bashTimeout, requireTimeout, timeoutClass } from "../src/timeouts.ts";
 import { AGENT_MARK, operatorCommandAsks, operatorCommandCorrection, viewHeader, askLine, type GateView } from "../src/present.ts";
 import { Text, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
 import { boardAnswer, boardLines, boardProps, parseBoardMessage } from "../src/runtime/board.ts";
 import { flowCompletions } from "../src/completions.ts";
-import { CONTEXT_EMITTED, COPIES, GATE_HELP, SELF_BUILD, SKILL_DIR, type Ui, WEB_CHIP_KEYS, LEGACY_CHIP_KEYS, nextChipKeys, baseSeams, bindings, boundFeature, claimBlocker, claimFile, compacting, compactionTakeover, coreInjected, coreStale, currentBranch, dfDir, featDir, featureRefs, flowCompactInstructions, flowRoot, guardsAreMine, initiated, lastContext, loadedVersion, maybeCompactNow, noteFriction, now, readClaim, readReflections, readReflectionsText, readRoadmap, readState, registerCopy, releaseSession, sessionKey, sh, skillCore, unfinishedStates, worktreeAbs, writeClaim, writeState } from "../src/runtime/base.ts";
+import { CONTEXT_EMITTED, COPIES, GATE_HELP, SELF_BUILD, SKILL_DIR, type Ui, WEB_CHIP_KEYS, LEGACY_CHIP_KEYS, nextChipKeys, baseSeams, bindings, boundFeature, claimBlocker, claimFile, compactionTakeover, coreInjected, coreStale, currentBranch, dfDir, featDir, featureRefs, flowCompactInstructions, flowRoot, guardsAreMine, initiated, lastContext, loadedVersion, maybeCompactNow, noteFriction, now, readClaim, readReflections, readReflectionsText, readRoadmap, readState, registerCopy, releaseSession, sessionKey, sh, skillCore, takingOver, unfinishedStates, worktreeAbs, writeClaim, writeState } from "../src/runtime/base.ts";
 import { type Session, presentRun, worktreeFingerprint } from "../src/runtime/checks.ts";
 import { isSelfRepo } from "../src/runtime/setup.ts";
 import { planMainFile } from "../src/runtime/plandoc.ts";
@@ -380,7 +380,6 @@ export default function devFlow(pi: ExtensionAPI) {
 			const selfGrant = grantCheck(params.args, sessionKey(ctx), users, grantLedger);
 			const res = selfGrant ? { text: selfGrant, isError: true } : await runFlow(params.args, root, NO_DIALOGS, sessFor(ctx, root), { ...finishReflectHook(id, ctx, root, signal, onUpdate), jira: jiraHooks(ctx, root) });
 			grantRecord(params.args, sessionKey(ctx), users, res, grantLedger);
-			if (!res.isError) maybeCompactNow(ctx, root);
 			// two readers: the model gets every instruction, the operator's row renders the view (renderResult) —
 			// facts, the stage line and the question waiting on them, never a command to type
 			// a refusal (not a question for the operator, not a red check doing its job) is friction the closing reflection should look at
@@ -808,11 +807,10 @@ export default function devFlow(pi: ExtensionAPI) {
 		if (!guardsAreMine()) return;
 		const root = await flowRoot(ctx.cwd);
 		refreshStatus(ctx, root);
-		// pi checks its compaction threshold between every turn; our safe points must be as frequent.
-		maybeCompactNow(ctx, root);
+		// no compaction here: the run is live, and compact() would abort it — pi compacts between turns by itself
 		return commandAskCorrection(event, ctx, root) ?? hollowStopResume(event, ctx, root);
 	});
-	// Idle backstop: long between-gate runs compact here instead of letting pi hit the threshold mid-work.
+	// The run is over and pi is idle: compact now, near the threshold, so the operator's next message does not wait for it.
 	pi.on("agent_settled", async (_event, ctx) => {
 		if (!guardsAreMine()) return;
 		const root = await flowRoot(ctx.cwd);
@@ -832,47 +830,63 @@ export default function devFlow(pi: ExtensionAPI) {
 		}
 		rearmJira(ctx, root);
 	});
-	// pi forcing a threshold compaction while a flow is bound means our safe-point pacing missed — rebuild the
-	// summary here with flow-aware instructions and hand it back through the event's custom-compaction channel.
+	// Every compaction of a bound flow is written here: pi's threshold one (mid-run, between turns — the run goes
+	// on), overflow recovery, the operator's /compact and dev-flow's own idle one. Flow-aware instructions, then
+	// the state block from disk and the skill core, handed back through the event's custom-compaction channel.
 	// Never ctx.compact() from this hook: AgentSession.compact() opens with abort() + waitForIdle(), and the run
 	// awaiting this handler can never go idle — the takeover would deadlock the session (no summarize request ever
 	// reaches the provider). If our summary fails we return undefined and pi's own compaction proceeds.
-	// overflow is never taken over (cancelling it would drop pi's compact-and-retry); manual is the operator's or ours.
 	pi.on("session_before_compact", async (event, ctx) => {
 		if (!guardsAreMine()) return undefined;
 		const root = await flowRoot(ctx.cwd);
 		if (!initiated(root)) return undefined;
 		const key = sessionKey(ctx);
 		const st = boundFeature(root, key);
-		if (!shouldTakeOverCompaction({ reason: event.reason, bound: !!st, inFlight: compacting.has(key) })) return undefined;
+		if (!shouldTakeOverCompaction({ reason: event.reason, bound: !!st, inFlight: takingOver.has(key) })) return undefined;
 		const model = ctx.model;
 		if (!model) return undefined;
-		compacting.add(key);
+		takingOver.add(key);
 		try {
 			const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
 			if (!auth.ok) return undefined;
 			// ProviderHeaders allows null values; compact() takes plain string headers
 			const headers = auth.headers ? (Object.fromEntries(Object.entries(auth.headers).filter(([, v]) => v !== null)) as Record<string, string>) : undefined;
+			// the operator's /compact words lead; dev-flow's own idle compaction passes ours, which are not repeated
+			const ours = flowCompactInstructions(st!);
+			const theirs = (event as { customInstructions?: string }).customInstructions?.trim();
+			const instructions = theirs && theirs !== ours ? `${theirs}\n\n${ours}` : ours;
+			// the previous summary's tail is an older disk state: the summarizer must not carry it forward as fact
+			const preparation = { ...event.preparation, previousSummary: stripFlowTail(event.preparation.previousSummary) };
 			// same function pi itself calls — same split-turn merge, file lists and prompts, just flow-aware instructions
-			const result = await compactionTakeover.run(event.preparation, model, auth.apiKey, headers, flowCompactInstructions(st!), event.signal, undefined, undefined, auth.env);
+			const result = await compactionTakeover.run(preparation, model, auth.apiKey, headers, instructions, event.signal, undefined, undefined, auth.env);
 			// re-read: the summarize call took a while, and the block must state the disk as it is now
 			const now = readState(root, st!.slug) ?? st!;
-			return { compaction: { ...result, summary: result.summary + compactionStateBlock(now, loadProject(dfDir(root)).cfg) } };
+			// the core rides in the summary: a compaction mid-run otherwise leaves the run without it until the operator speaks
+			const core = skillCore();
+			const tail = compactionStateBlock(now, loadProject(dfDir(root)).cfg) + (core ? `\n\n${CORE_IN_SUMMARY}\n${core}` : "");
+			return { compaction: { ...result, summary: result.summary + tail } };
 		} catch {
 			return undefined; // pi's default compaction proceeds untouched
 		} finally {
-			compacting.delete(key);
+			takingOver.delete(key);
 		}
 	});
-	// Whatever the reason, the summary replaced the transcript — the core the first run injected is gone
-	// from context, so the next run pays it once more (manual compactions included: our own safe-point
-	// compaction is the common one). Durable too: a branch whose newest skill entry is stale tells a
-	// reloaded session to pay the core again.
-	pi.on("session_compact", async (_event, ctx) => {
+	// Whatever the reason, the summary replaced the transcript. A summary dev-flow wrote carries the core; any
+	// other dropped it, and the next run pays it once more. Durable too: a branch whose newest skill entry is
+	// stale tells a reloaded session to pay the core again.
+	pi.on("session_compact", async (event, ctx) => {
 		if (!guardsAreMine()) return;
 		if (!initiated(await flowRoot(ctx.cwd))) return;
-		coreStale.add(sessionKey(ctx));
-		lastContext.delete(sessionKey(ctx));
+		const key = sessionKey(ctx);
+		lastContext.delete(key);
+		const summary = (event as { compactionEntry?: { summary?: string } }).compactionEntry?.summary ?? "";
+		if (summary.includes(CORE_IN_SUMMARY)) {
+			coreStale.delete(key);
+			coreInjected.add(key);
+			pi.appendEntry("dev-flow-skill", { core: true });
+			return;
+		}
+		coreStale.add(key);
 		pi.appendEntry("dev-flow-skill", { core: true, stale: true });
 	});
 

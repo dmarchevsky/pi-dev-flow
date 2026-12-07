@@ -42,8 +42,9 @@ Pi loads a skill's `SKILL.md` only when the model decides to read it. A session 
 rules guesses at gates and fights the guards. So `skills/dev-flow/SKILL.md` is split in two:
 
 - **The core** sits between `<!-- dev-flow:core:start -->` and `<!-- dev-flow:core:end -->`. It's
-  injected **once per session**. A reload, resume or fork doesn't inject it again, and a compaction
-  that summarizes it away brings it back once. Every session pays for it, so `package.test.ts`
+  injected **once per session**. A reload, resume or fork doesn't inject it again. A compaction
+  dev-flow writes (any compaction of a bound flow) appends it to the summary; after any other
+  compaction the next run gets it once more. Every session pays for it, so `package.test.ts`
   rejects a core over **4,000 characters**.
 - **Everything else** lives in `references/<stage>.md`. Each stage's message names the one file it
   needs.
