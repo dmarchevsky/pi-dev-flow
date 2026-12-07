@@ -59,6 +59,12 @@ status.Story.done = Done
 
   Your answer arrives in the session as your own message, so the gates treat it exactly like a chat reply.
 - **dev-flow moves the issue too.** When a stage changes (approve, verify, release, finish), it moves the issue to the mapped status if the workflow allows that transition. If it can't, it says so and the flow carries on.
+- **An aborted flow closes its issue.** `flow abort` moves the issue to the type's `done` status and comments that the feature was aborted, not finished, and what that left behind:
+  - at the plan stage: the feature is dropped, and nothing was built;
+  - with `--purge`: its worktree, branch and plan were removed;
+  - a plain abort later on: work stopped, and the branch and worktree are kept.
+
+  If the `done` list holds a cancel-style status (such as Won't Do or Cancelled), the issue goes there instead of the first one. Any watch on the issue stops. `flow use <slug>` on an aborted flow resumes it: the issue moves back to its stage's status, with a comment saying so.
 
 ## Watching for your reply
 
