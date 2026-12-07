@@ -44,6 +44,24 @@ function figure(src: string, alt: string, o: RenderOpts): string | null {
 	return `<figure data-type="media-single" data-layout="center" data-width="60" data-width-type="percentage"><div data-type="media" data-media-type="file" data-id="${esc(r.id)}" data-collection="${esc(r.collection)}" data-alt="${esc(alt || src)}"></div>${cap ? `<figcaption>${esc(cap)}</figcaption>` : ""}</figure>`;
 }
 
+function emphasis(s: string): string {
+	s = s.replace(/(\*\*\*|___)(?=\S)([\s\S]*?\S)\1/g, "<strong><em>$2</em></strong>");
+	s = s.replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, "<strong>$2</strong>");
+	s = s.replace(/(^|[^\w*])\*(?=\S)([^*]*?\S)\*(?!\*)/g, "$1<em>$2</em>");
+	s = s.replace(/(^|[^\w_])_(?=\S)([^_]*?\S)_(?!\w)/g, "$1<em>$2</em>");
+	return s.replace(/~~(?=\S)([\s\S]*?\S)~~/g, "<s>$1</s>");
+}
+
+/** Do the inline tags open and close in order? (code spans and images are held out as placeholders here) */
+function nests(html: string): boolean {
+	const open: string[] = [];
+	for (const m of html.matchAll(/<(\/?)(strong|em|s|a)\b[^>]*>/g)) {
+		if (!m[1]) open.push(m[2]);
+		else if (open.pop() !== m[2]) return false;
+	}
+	return open.length === 0;
+}
+
 /** Inline markdown → HTML: code spans first (their text is literal), then images, links, emphasis. */
 export function inline(text: string, o: RenderOpts = {}): string {
 	const held: string[] = [];
@@ -61,10 +79,11 @@ export function inline(text: string, o: RenderOpts = {}): string {
 	s = esc(s);
 	s = s.replace(/\[([^\]]+)\]\(\s*(?:&lt;)?([^\s)]+?)(?:&gt;)?(?:\s+&quot;[^)]*&quot;)?\s*\)/g, (_m, t: string, href: string) => `<a href="${href}">${t}</a>`);
 	s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)]+[^\s<).,;:!?])/g, (_m, pre: string, url: string) => `${pre}<a href="${url}">${url}</a>`);
-	s = s.replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, "<strong>$2</strong>");
-	s = s.replace(/(^|[^\w*])\*(?=\S)([^*]*?\S)\*(?!\*)/g, "$1<em>$2</em>");
-	s = s.replace(/(^|[^\w_])_(?=\S)([^_]*?\S)_(?!\w)/g, "$1<em>$2</em>");
-	s = s.replace(/~~(?=\S)([\s\S]*?\S)~~/g, "<s>$1</s>");
+	const plain = s;
+	s = emphasis(s);
+	// Jira's HTML import loses everything after a mis-nested tag (LET-13's plan kept only its lists): emphasis
+	// that does not nest cleanly is left as the text it was
+	if (!nests(s)) s = plain;
 	s = s.replace(/ {2,}\n|\\\n/g, "<br>\n");
 	return s.replace(/\u0000(\d+)\u0000/g, (_m, i: string) => held[Number(i)]);
 }

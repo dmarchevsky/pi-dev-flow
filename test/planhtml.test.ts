@@ -10,6 +10,14 @@ test("inline: code is literal, html is escaped, links, emphasis, strike", () => 
 	assert.equal(inline("<script>x</script> snake_case_name"), "&lt;script&gt;x&lt;/script&gt; snake_case_name");
 });
 
+test("inline: bold italic nests; emphasis that cannot nest stays text instead of breaking the comment", () => {
+	assert.equal(inline("***Approve, patch*** — go"), "<strong><em>Approve, patch</em></strong> — go");
+	assert.equal(inline("___both___"), "<strong><em>both</em></strong>");
+	const odd = inline("**a *b** c* and [x](https://e.com)");
+	assert.doesNotMatch(odd, /<\/?(strong|em)>/, odd);
+	assert.match(odd, /<a href="https:\/\/e\.com">x<\/a>/, "links survive the fallback");
+});
+
 test("images: uploaded → a media node in place; external → img; unresolved → text", () => {
 	const img = (src: string) => (src === "mockups/login 390.png" ? { id: "m1", collection: "c1", caption: "changed in v2" } : null);
 	const html = blocks("![login — phone](mockups/login%20390.png)\n\nText with ![icon](mockups/login%20390.png) inline.\n\n![ext](https://e.com/a.png)\n\n![gone](mockups/missing.png)", { img });
