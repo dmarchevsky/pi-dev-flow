@@ -23,7 +23,7 @@ import { appendToPlan, isOpenspecFlow, planMainFile, readPlan, seedPlan } from "
 import { blockList, type ImgRef, packBlocks } from "../planhtml.ts";
 
 /** Test seams: a fake Atlassian server (fetch), the credentials file, the clock. */
-export const jiraSeams: { fetch?: FetchLike; credsFile?: string; env?: NodeJS.ProcessEnv } = {};
+export const jiraSeams: { fetch?: FetchLike; credsFile?: string; env?: NodeJS.ProcessEnv; mediaRetryMs?: number } = {};
 
 const clients = new Map<string, JiraClient>();
 
@@ -576,7 +576,8 @@ async function postPlanBody(client: JiraClient, root: string, st: FlowState, lin
 		return { plans: [...(link.plans ?? []), { hash: d.digest, name: d.name, comments: ids }], ...extra };
 	};
 	let htmlError = "";
-	if (!link.htmlOff) {
+	let mediaLost = false;
+	if (!link.noHtml) {
 		const m = await planMedia(client, link, d, planDir);
 		const img = (src: string) => (/^[a-z][\w+.-]*:/i.test(src) ? null : (m.refs.get(path.resolve(planDir, src)) ?? null));
 		const list = [...commentLeadHtml({ ask: lead.ask, text: lead.text }), `<h2>${escHtml(heading)}</h2>`, `<p><em>${escHtml(d.summary)}</em></p>`, ...blockList(d.body, { img })];
@@ -584,11 +585,17 @@ async function postPlanBody(client: JiraClient, root: string, st: FlowState, lin
 		const ids: string[] = [];
 		for (let i = 0; i < parts.length; i++) {
 			const tail = commentTailHtml({ slug: st.slug, ask: i === 0 ? lead.ask : undefined, answerStatus: lead.answerStatus, attachments: i === 0 ? lead.attachments : [], part: parts.length > 1 ? [i + 1, parts.length] : undefined });
-			const r = await client.comment(link.key, `${parts[i]}\n${tail}`, { html: true });
+			let r = await client.comment(link.key, `${parts[i]}\n${tail}`, { html: true });
+			if (!r.ok && r.mediaLost) {
+				// the server could not resolve fresh uploads this time (LET-16): HTML is fine, so wait and try once more
+				await new Promise((ok) => setTimeout(ok, jiraSeams.mediaRetryMs ?? 3000));
+				r = await client.comment(link.key, `${parts[i]}\n${tail}`, { html: true });
+			}
 			if (!r.ok) {
 				if (ids.length) return { ok: true, ids, error: `part ${i + 1}/${parts.length} of the plan was not posted: ${r.error}`, how: `${d.name} (incomplete)`, attached: m.uploaded, failed: m.failed, link: record(ids, { media: m.media }) };
 				htmlError = r.error;
-				if (r.htmlRefused) link = { ...link, htmlOff: true };
+				mediaLost = !!r.mediaLost;
+				if (r.htmlRefused) link = { ...link, noHtml: true };
 				break;
 			}
 			ids.push(r.value);
@@ -614,8 +621,12 @@ async function postPlanBody(client: JiraClient, root: string, st: FlowState, lin
 	const body = d.body.replace(/!\[([^\]]*)\]\(\s*<?([^\s)>]+)>?[^)]*\)/g, (all, alt: string, src: string) => (/^[a-z][\w+.-]*:/i.test(src) ? all : `[image: ${alt || src} — ${path.basename(src)}, attached]`)).trim();
 	const planMd = `**${heading}**\n\n_${d.summary}_\n\n${body.length > MD_PLAN_MAX ? `${body.slice(0, MD_PLAN_MAX)}\n\n_(cut here — the plan is longer than a comment holds)_` : body}`;
 	const r = await client.comment(link.key, formatComment({ slug: st.slug, ask: lead.ask, text: `${lead.text.trim()}\n\n${planMd}`, attachments: [...lead.attachments, ...attached], answerStatus: lead.answerStatus }));
-	const why = htmlError ? `; the plan went as markdown — the HTML comment was refused (${htmlError.slice(0, 160)})` : link.htmlOff ? "; the plan went as markdown (this site takes no HTML comments)" : "";
-	const off: Partial<JiraLink> = { ...(link.htmlOff ? { htmlOff: true } : {}), ...(link.media ? { media: link.media } : {}) };
+	const why = mediaLost
+		? `; the plan went as markdown, its images attached — Jira could not show them inline this time, twice (${htmlError.slice(0, 300)}); the next version tries inline again`
+		: htmlError
+			? `; the plan went as markdown — the HTML comment was refused (${htmlError.slice(0, 300)})`
+			: link.noHtml ? "; the plan went as markdown (this site takes no HTML comments)" : "";
+	const off: Partial<JiraLink> = { ...(link.noHtml ? { noHtml: true } : {}), ...(link.media ? { media: link.media } : {}) };
 	if (!r.ok) return { ok: false, ids: [], error: r.error, how: d.name, attached, failed, link: off };
 	return { ok: true, ids: r.value ? [r.value] : [], how: `${d.name}${why}`, attached, failed, link: record(r.value ? [r.value] : [], off) };
 }

@@ -210,8 +210,10 @@ export interface JiraLink {
 	/** the images uploaded for plan comments, one per distinct content: an unchanged image is shown again from
 	 *  its upload; a changed one is uploaded under a versioned name (`login-390.v3.png`) */
 	media?: { hash: string; id: string; collection: string; name: string; v: number }[];
-	/** the site refused an HTML comment body: plans go as markdown, their images attached as files */
-	htmlOff?: boolean;
+	/** the site refused an HTML comment body: plans go as markdown, their images attached as files. (Named anew:
+	 *  the `htmlOff` before it was also set by a one-off media refusal, so a stale one is left behind and HTML
+	 *  is tried again.) */
+	noHtml?: boolean;
 	/** openspec flows: digest of the change last attached as openspec-<slug>-*.md — the same change is never attached twice */
 	bundled?: string;
 	/** the plan iteration the link seeded from the issue (or the roadmap draft): not a plan worth posting yet */

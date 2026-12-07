@@ -364,13 +364,18 @@ export class JiraClient {
 
 	/** Post a comment, in markdown or (`html`) in the HTML Jira converts to its document format — the shape that
 	 *  carries inline images; returns its id. A site that refuses HTML bodies answers `htmlRefused`, so the
-	 *  caller can fall back to markdown. */
-	async comment(key: string, body: string, o: { html?: boolean } = {}): Promise<JiraResult<string> & { htmlRefused?: boolean }> {
+	 *  caller can fall back to markdown; a body whose media nodes the server could not resolve this time ("This
+	 *  HTML would lose inline media…") answers `mediaLost` — HTML itself is fine there, and a retry may pass. */
+	async comment(key: string, body: string, o: { html?: boolean } = {}): Promise<JiraResult<string> & { htmlRefused?: boolean; mediaLost?: boolean }> {
 		const t = await this.tool("comment").catch(() => undefined);
 		const takesFormat = !!t && Object.keys(t.inputSchema?.properties ?? {}).some((p) => ARGS.format.includes(p));
 		if (o.html && !takesFormat) return { ok: false, error: "the comment tool takes no contentFormat — no HTML bodies here", htmlRefused: true };
 		const m = await this.call("comment", { issue: key, body, ...(takesFormat ? { format: o.html ? "html" : "markdown" } : {}) });
-		if (!m.ok) return o.html && /content[- ]?format|\bhtml\b/i.test(m.error) ? { ...m, htmlRefused: true } : m;
+		if (!m.ok && o.html) {
+			if (/lose (?:inline )?media/i.test(m.error)) return { ...m, mediaLost: true };
+			if (/content[- ]?format|html[^.]*\b(?:not enabled|disabled|not supported|unsupported)\b/i.test(m.error)) return { ...m, htmlRefused: true };
+		}
+		if (!m.ok) return m;
 		const v = rec(m.value);
 		return { ok: true, value: str(v.commentId ?? v.id ?? rec(v.comment).id) };
 	}

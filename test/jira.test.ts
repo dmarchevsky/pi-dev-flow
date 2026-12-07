@@ -207,6 +207,8 @@ interface Fake {
 	comments: { id: string; author: { accountId: string; displayName: string }; body: string; created: string; format?: string }[];
 	/** the site refuses HTML comment bodies */
 	htmlOff?: boolean;
+	/** refuse this many HTML comments that carry media, the way the live server did on LET-16 */
+	loseMedia?: number;
 	attachments: string[];
 	status: string;
 	calls: string[];
@@ -285,6 +287,10 @@ function fakeAtlassian(): Fake {
 			}
 			case "addOrEditJiraIssueComment": {
 				if (a.contentFormat === "html" && f.htmlOff) throw new Error("contentFormat html is not enabled for this site");
+				if (a.contentFormat === "html" && f.loseMedia && /data-type="media"/.test(String(a.commentBody))) {
+					f.loseMedia--;
+					throw new Error("This HTML would lose inline media for 1 file(s) on conversion (data-id x,)");
+				}
 				const id = String(10000 + ++n);
 				f.comments.push({ id, author: { accountId: "me", displayName: "Dima" }, body: String(a.commentBody), created: new Date((tick += 1000)).toISOString(), format: String(a.contentFormat ?? "markdown") });
 				return { data: { message: `Comment added to ${a.issueIdOrKey} successfully`, commentId: id } };
@@ -1130,6 +1136,52 @@ test("a site that refuses HTML comments: the plan goes as markdown, its images a
 	}
 });
 
+
+test("a one-off media refusal is retried, and a lasting one costs only that version its inline images — HTML stays on", async () => {
+	const fake = fakeAtlassian();
+	fake.loseMedia = 1;
+	const { repo, creds, cleanup } = makeRepo();
+	jiraSeams.fetch = fake.fetch;
+	jiraSeams.credsFile = creds;
+	jiraSeams.env = {};
+	jiraSeams.mediaRetryMs = 0;
+	resetJiraClients();
+	try {
+		const md = path.join(repo, ".dev-flow", "project.md");
+		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), CFG));
+		const cfg = loadProject(path.join(repo, ".dev-flow")).cfg;
+		const s = sess();
+		await runFlow(["start", "--jira=DEV-7"], repo, ui, s);
+		const slug = "dev-7-add-login-page";
+		const plan = path.join(repo, ".dev-flow", slug, "plan");
+		mkdirSync(path.join(plan, "mockups"));
+		writeFileSync(path.join(plan, "mockups", "login.png"), "png");
+		writeFileSync(path.join(plan, "plan.md"), spec({ body: "Show it.\n\n![login](mockups/login.png)" }));
+		await runFlow(["approve"], repo, ui, s);
+		const m1 = await mirrorClosingMessage(repo, cfg, slug, "Approve?");
+		assert.match(m1!.note, /plan v1 \(1 image inline\)/);
+		assert.equal(fake.comments.at(-1)!.format, "html");
+		// refused twice: this version goes as markdown, its image attached — and HTML is not switched off
+		fake.loseMedia = 2;
+		writeFileSync(path.join(plan, "mockups", "login.png"), "png, larger");
+		writeFileSync(path.join(plan, "plan.md"), spec({ body: "Show it, larger.\n\n![login](mockups/login.png)" }));
+		const m2 = await mirrorClosingMessage(repo, cfg, slug, "Changed. Approve?");
+		assert.match(m2!.note, /plan v2; the plan went as markdown, its images attached — Jira could not show them inline this time, twice \(.*would lose inline media.*\); the next version tries inline again/);
+		assert.equal(fake.comments.at(-1)!.format, "markdown");
+		assert.equal(JSON.parse(readFileSync(path.join(repo, ".dev-flow", slug, "state.json"), "utf8")).jira.noHtml, undefined);
+		writeFileSync(path.join(plan, "plan.md"), spec({ body: "Show it, larger still.\n\n![login](mockups/login.png)" }));
+		const m3 = await mirrorClosingMessage(repo, cfg, slug, "Again. Approve?");
+		assert.match(m3!.note, /plan v3 \(1 image inline/);
+		assert.equal(fake.comments.at(-1)!.format, "html");
+	} finally {
+		delete jiraSeams.fetch;
+		delete jiraSeams.credsFile;
+		delete jiraSeams.env;
+		delete jiraSeams.mediaRetryMs;
+		resetJiraClients();
+		cleanup();
+	}
+});
 
 test("a mirrored Verified? carries the plan's checklist; a mirrored Release? names the checks still owed", async () => {
 	const fake = fakeAtlassian();
