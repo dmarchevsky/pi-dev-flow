@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { grantCheck, grantRecord, isFriction, lastOperatorText, namesReleaseCall, newGrantLedger, operatorMessageCount, type RefusalStreak } from "../src/runtime/grants.ts";
+import { grantCheck, grantNoteChatAsk, grantRecord, isFriction, lastOperatorText, namesReleaseCall, newGrantLedger, operatorMessageCount, type RefusalStreak } from "../src/runtime/grants.ts";
 
 const user = { type: "message", message: { role: "user" } };
 const agent = { type: "message", message: { role: "assistant" } };
@@ -111,4 +111,29 @@ test("a stopped publish whose way forward mentions the operator's word does not 
 	assert.equal(grantCheck(["release", "--confirmed"], "s", 6, L), null, "the resume after a green re-run carries the standing answer");
 	grantRecord(["release"], "s", 6, { text: "NEEDS-OPERATOR Release? — again", isError: true }, L);
 	assert.match(grantCheck(["release", "--confirmed"], "s", 6, L) ?? "", /no operator message since flow release asked/, "a real ask still needs a reply");
+});
+
+test("a checkpoint the agent asked in chat before the gate asked: the operator's answer to it counts (LET-13)", () => {
+	const l = newGrantLedger();
+	// the agent closes on "waiting on you Release?" (8 operator messages so far); the operator says "release"
+	grantNoteChatAsk("s", "Ready to release — waiting on you `Release?`", 8, l);
+	// the gate asks formally only after that answer (9 messages), then --confirmed comes with no new message
+	grantRecord(["release"], "s", 9, { text: "NEEDS-OPERATOR Release? — ready to publish", isError: true }, l);
+	assert.equal(grantCheck(["release", "--confirmed"], "s", 9, l), null, "the answer came after the chat question");
+	grantRecord(["release", "--confirmed"], "s", 9, { text: "release approved (confirmed by operator instruction)" }, l);
+	assert.equal(l.chatAsked.size, 0, "an answered question answers nothing later");
+});
+
+test("a chat question answers only the gate that asks the same word, and only after it was asked", () => {
+	const l = newGrantLedger();
+	grantNoteChatAsk("s", "Verified? — the deploy is on port 8092", 4, l);
+	grantRecord(["release"], "s", 5, { text: "NEEDS-OPERATOR Release? — ready to publish", isError: true }, l);
+	assert.ok(grantCheck(["release", "--confirmed"], "s", 5, l), "Verified? asked in chat is no answer to Release?");
+	grantNoteChatAsk("s", "Release?", 5, l);
+	grantRecord(["release"], "s", 5, { text: "NEEDS-OPERATOR Release? — ready to publish", isError: true }, l);
+	assert.ok(grantCheck(["release", "--confirmed"], "s", 5, l), "no operator message since the chat question");
+	grantNoteChatAsk("s", "Working on it.", 5, l);
+	assert.equal(l.chatAsked.size, 0, "a closing message that asks nothing forgets the last one");
+	grantNoteChatAsk("s", "Release?", null, l);
+	assert.equal(l.chatAsked.size, 0, "an unreadable session notes nothing");
 });
