@@ -11,7 +11,7 @@ import { manifestAt, recordReleaseCall, refreshDocsCode, buildSkew, copyWarning,
 import { type RunResult, acquireDevLock, changedPaths, claimInstance, readPlanVerify, ago, releaseDevLock, releaseDevSlot, updateDevPorts, keepThroughPrep, branchState, catchUp, describeBranchState, devEnv, devPortOf, devSlotCheck, healthRerunsAfterDeploy, pendingChecks, probeHealth, readDevPorts, runChecks, slotKey, triedNote, unreleasedOnMain, worktreeFingerprint } from "./checks.ts";
 import { type GateCtx, markPendingAsk } from "./gates.ts";
 import { applyReflectFindings, closeLinkedReflections } from "./reflect.ts";
-import { gatePublishes, prBodyOwed, publishRelease } from "./publish.ts";
+import { gatePublishes, prBodyOwed, publishRelease, recutReleasePrep } from "./publish.ts";
 
 /** The release call, asked with Verified? only for a flow approved before Approve? carried it — null when the
  *  playbook decides, the flow has no manifest to version, or the call is on record (the usual case). */
@@ -499,6 +499,7 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 	// the operator answered a Verified? that showed the proposed call (or changed it): it is their word now (gh#299)
 	if (askPending || flag("confirmed")) delete state!.versionProposed;
 	const choiceNote = choice ? `\nrelease call: ${describeVersionChoice(choice, state!.versionFrom)}${was && was !== choice ? ` (changed from ${describeVersionChoice(was)})` : ""}` : "";
+	state!.verifiedBy = flag("confirmed") ? "operator" : "yolo";
 	const before = state!.stage;
 	state!.stage = "pre-release";
 	// gh#254: what the operator says after this point is said over a tree they verified — the release gate reads it
@@ -524,6 +525,9 @@ async function publishAndRecord(o: GateCtx, state: FlowState, head: string): Pro
 	const rec = await gateReleaseDone({ ...o, rest: o.rest.filter((a) => a !== "--confirmed" && a !== "--yolo") });
 	return { ...rec, text: `${lead}${pub.log}\n${rec.text}` };
 }
+
+/** Flows whose release gate is re-running over a re-cut prep: the re-cut happens once per call. */
+const recutting = new Set<string>();
 
 export async function gateRelease(o: GateCtx): Promise<RunResult> {
 	const { root, ui, sess, cfg, flag, slugArg, takeYoloWord } = o;
@@ -648,7 +652,25 @@ export async function gateRelease(o: GateCtx): Promise<RunResult> {
 			baseVer = was.ok && was.out.trim() ? parseVersion(cfg.versioning.file, was.out) : null;
 		}
 		const bad = releaseCallProof(choice, manifestVer, newest ? cfg.versioning.pattern.replace("{version}", newest) : null, baseVer, cfg.versioning.file);
-		if (bad) return { text: `release gate FAILED:\n- ${bad.error}${bad.want && cfg.release.changelog ? `, and head its ${cfg.release.changelog} entry with that version` : ""}`, isError: true };
+		if (bad) {
+			// the branch carries a cut a parallel release has since taken: re-cut it (the call is a kind, not a number)
+			// and run the gate again over the re-cut tree — once
+			let recutWhy = "";
+			if (bad.want && !recutting.has(state!.slug)) {
+				const r = await recutReleasePrep(root, state!, cfg);
+				if ("error" in r) recutWhy = ` (the gate could not re-cut the release prep itself: ${r.error} — merge origin/${cfg.defaultBranch} in and resolve those by hand, then re-run)`;
+				if ("line" in r) {
+					recutting.add(state!.slug);
+					try {
+						const again = await gateRelease(o);
+						return { ...again, text: `${r.line}\n${again.text}` };
+					} finally {
+						recutting.delete(state!.slug);
+					}
+				}
+			}
+			return { text: `release gate FAILED:\n- ${bad.error}${bad.want && cfg.release.changelog ? `, and head its ${cfg.release.changelog} entry with that version` : ""}${recutWhy}`, isError: true };
+		}
 	}
 	// tier-2 pre-release confirmation is recorded by this very command, so it is excluded here
 	// The checks this gate needs green are run by the gate, as verify does (#84) — after the cheap proofs, so a
@@ -772,7 +794,10 @@ export async function gateRelease(o: GateCtx): Promise<RunResult> {
 	const yoloHeld = confirmed ? "" : holdWhy;
 	// gh#198: release.ask = on-change — Release? answers itself when it would only re-confirm Verified?: the call
 	// is on record, nothing but release prep landed since, and no other question (stale build, a major bump) is open
-	const onChange = cfg.release.ask !== "always" && !confirmed && !state!.yolo;
+	// a yolo held back only by until-release, over a Verified? the operator gave themselves, is no yolo here: Release?
+	// answers itself on-change like on any flow — the word that covers the tree is theirs, not the standing yolo's
+	const yoloStands = !!state!.yolo && !(cfg.release.yolo === "until-release" && state!.verifiedBy === "operator");
+	const onChange = cfg.release.ask !== "always" && !confirmed && !yoloStands;
 	const askWhy = !onChange
 		? ""
 		: !state!.verifiedHead
@@ -787,8 +812,8 @@ export async function gateRelease(o: GateCtx): Promise<RunResult> {
 								? `${newest} → ${manifestVer} is a major bump — the playbook's versioned call does not choose that`
 								: "";
 	const auto = onChange && !askWhy;
-	let audit = confirmed ? " (confirmed by operator instruction)" : auto ? ` (auto-answered: release.ask = on-change — ${describeVersionChoice(choice ?? "next", state!.versionFrom)} is the call on record, and only release prep${quietAfterVerify ? ", docs or tests" : ""} landed since Verified?)` : state!.yolo ? " (yolo: pre-confirmed)" : "";
-	const askPending = !auto && !confirmed && (!state!.yolo || !!yoloHeld);
+	let audit = confirmed ? " (confirmed by operator instruction)" : auto ? ` (auto-answered: release.ask = on-change — ${describeVersionChoice(choice ?? "next", state!.versionFrom)} is the call on record, and only release prep${quietAfterVerify ? ", docs or tests" : ""} landed since Verified?)` : yoloStands ? " (yolo: pre-confirmed)" : "";
+	const askPending = !auto && !confirmed && (!yoloStands || !!yoloHeld);
 	if (askPending) {
 		markPendingAsk(root, state!, "Release?");
 		if (!ui.hasUI) {

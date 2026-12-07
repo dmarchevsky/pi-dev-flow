@@ -64,6 +64,8 @@ export interface FlowState {
 	/** the session and its operator-message count when Verified? moved this flow to pre-release (gh#254): under
 	 *  yolo = until-release, a message after it is the operator's own Release? word, not a replayed plan-stage yolo */
 	verifiedAtMessage?: { key: string; users: number };
+	/** who answered the last Verified?: the operator's own word, or a standing yolo that pre-confirmed it */
+	verifiedBy?: "operator" | "yolo";
 	/** a docs flow's changed paths that are not documentation (its branch vs the default branch, plus uncommitted):
 	 *  any at all and the tier-1 checks apply to it as to any flow — docs mode skips them for docs, not for code */
 	docsCode?: string[];
@@ -155,6 +157,9 @@ export interface Versioning {
 	file?: string;
 	/** Tag template; {version} substituted from the manifest. */
 	pattern: string;
+	/** Files besides the manifest that carry the release literal (a compose image-tag default): release prep, moved
+	 *  with the version — the gate rewrites them when it re-cuts the prep after a parallel release took the number. */
+	sites?: string[];
 }
 
 /** A dev-flow stage, plus `done` (the flow finished), as a Jira status mapping target. */
@@ -717,7 +722,7 @@ export const describeVersionChoice = (c: string, from?: string | null): string =
 		: c === "next"
 			? "a versioned release (playbook: version = versioned)"
 			: isBumpKind(c)
-				? `a ${c} release${bumpVersion(from, c) ? ` (${from} → ${bumpVersion(from, c)})` : ""}`
+				? `a ${c} release${bumpVersion(from, c) ? ` (${bumpVersion(from, c)} if nothing else releases first)` : ""}`
 				: `release ${c}`;
 
 /** Does the version flag pair on a gate call parse? Returns the call it makes, null for none, or an error. */
@@ -883,7 +888,7 @@ export function checklistHash(items: ChecklistItem[]): string {
 
 /** The files a release-prep commit is made of: the version manifest, the changelog, and npm's lock beside a package.json. */
 export function prepFiles(cfg: Config): Set<string> {
-	return new Set([cfg.versioning.file, cfg.release.changelog, cfg.versioning.file === "package.json" ? "package-lock.json" : "", cfg.specs === "openspec" ? OPENSPEC_BASELINE : ""].filter(Boolean) as string[]);
+	return new Set([cfg.versioning.file, ...(cfg.versioning.sites ?? []), cfg.release.changelog, cfg.versioning.file === "package.json" ? "package-lock.json" : "", cfg.specs === "openspec" ? OPENSPEC_BASELINE : ""].filter(Boolean) as string[]);
 }
 
 /** The committed OpenSpec baseline (playbook `specs = openspec`): `flow spec sync` folds a change into it at pre-release. */

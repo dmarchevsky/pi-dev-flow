@@ -3017,10 +3017,11 @@ test("release-done publishes the version that shipped, and nothing goes behind o
 
 	git(["checkout", "-q", "--", "package.json"]);
 	git(["tag", "-d", "v9.9.9"]); // only origin knows about it now: the clone must not get to decide
-	// a flow prepped behind what origin already has never reaches the merge: the call is counted from the newest tag
+	// a flow prepped behind what origin already has never ships that number: the call is counted from the newest
+	// tag, so the gate re-cuts the prep one patch past it before Release? is recorded
 	const behind = await ship("behind", "9.9.8");
-	assert.ok(behind.isError, "a release behind the forge is not a release");
-	assert.match(behind.content[0].text, /the release call is a patch release: package\.json must be 9\.9\.10 — patch past the newest tag, v9\.9\.9 — it says 9\.9\.8/, behind.content[0].text);
+	assert.match(behind.content[0].text, /^release prep re-cut: 9\.9\.8 → 9\.9\.10 \(patch past the newest tag, 9\.9\.9\)[\s\S]*release approved/, behind.content[0].text);
+	assert.equal(JSON.parse(readFileSync(path.join(repo, ".dev-flow", "behind", "worktree", "package.json"), "utf8")).version, "9.9.10");
 });
 
 test("tagNotesCommand prints an annotated tag's body through /bin/sh (#51)", () => {
@@ -4630,7 +4631,7 @@ test("Approve? carries the release call — a kind of step, never a number — a
 	assert.equal(state().stage, "plan", "half an answer keeps nothing");
 	assert.match((await flow(["approve", "--confirmed", "--version=1.1.0"])).content[0].text, /--version=1\.1\.0 is not a release call[\s\S]*counted from the newest tag/);
 	const ok = await flow(["approve", "--confirmed", "--version=minor"]);
-	assert.match(ok.content[0].text, /plan approved[\s\S]*release call: a minor release \(1\.0\.0 → 1\.1\.0\) — the number is counted from the newest tag at release/, ok.content[0].text);
+	assert.match(ok.content[0].text, /plan approved[\s\S]*release call: a minor release \(1\.1\.0 if nothing else releases first\) — the number is counted from the newest tag at release/, ok.content[0].text);
 	assert.equal(state().versionChoice, "minor");
 	assert.equal(state().releaseVersion, undefined, "no number is pinned");
 	await flow(["check"]);
@@ -4647,7 +4648,7 @@ test("Approve? carries the release call — a kind of step, never a number — a
 	commitWt(repo, "vc", "chore(release): 1.1.0");
 	await flow(["check"]);
 	const r = await flow(["release"]);
-	assert.match(r.content[0].text, /release approved \(auto-answered: release\.ask = on-change — a minor release \(1\.0\.0 → 1\.1\.0\) is the call on record, and only release prep landed since Verified\?\)/, r.content[0].text);
+	assert.match(r.content[0].text, /release approved \(auto-answered: release\.ask = on-change — a minor release \(1\.1\.0 if nothing else releases first\) is the call on record, and only release prep landed since Verified\?\)/, r.content[0].text);
 	assert.equal(state().stage, "release");
 	assert.equal(state().releaseVersion, undefined, "still nothing pinned: the tag reads what merged");
 });
@@ -4715,7 +4716,7 @@ test("the release gate refuses prep that contradicts the call; the operator chan
 	assert.match((await a.flow(["bump", "1.2.0", "--confirmed"])).content[0].text, /not a release call/);
 	// and changed back on the Verified? answer
 	const v = await a.flow(["verify", "--confirmed", "--version=minor"]);
-	assert.match(v.content[0].text, /release call: a minor release \(1\.0\.0 → 1\.1\.0\) \(changed from a major release\)/, v.content[0].text);
+	assert.match(v.content[0].text, /release call: a minor release \(1\.1\.0 if nothing else releases first\) \(changed from a major release\)/, v.content[0].text);
 	await a.prep("1.2.0");
 	const r = await a.flow(["release"]);
 	assert.match(r.content[0].text, /the release call is a minor release: VERSION must be 1\.1\.0 — minor past the newest tag, v1\.0\.0 — it says 1\.2\.0, and head its CHANGELOG\.md entry with that version/, r.content[0].text);
@@ -4752,7 +4753,7 @@ test("version = versioned makes the call for every flow, and a major bump is sti
 test("a patch/minor/major call is counted from the newest tag, so a flow that released first moves the number (gh#198)", async () => {
 	const f = await versionedFlow("par", "ask = on-change\n");
 	const v = await f.flow(["verify", "--confirmed"]);
-	assert.match(v.content[0].text, /release call: a minor release \(1\.0\.0 → 1\.1\.0\)/, v.content[0].text);
+	assert.match(v.content[0].text, /release call: a minor release \(1\.1\.0 if nothing else releases first\)/, v.content[0].text);
 	// another flow ships 1.1.0 while this one is in pre-release
 	commitMain(f.repo, "VERSION", "1.1.0\n", "1.1.0");
 	execFileSync("git", ["-C", f.repo, "tag", "v1.1.0"]);
@@ -4929,32 +4930,25 @@ test("flow release publishes on GitHub: push, PR, CI, merge, tag and the release
 	}
 });
 
-test("flow release finds a merge conflict before the push and the CI wait, and resumes once it is resolved (gh#259)", async () => {
+test("flow release finds a merge conflict before the push and the CI wait: a prep-only one is re-cut, a code one stops (gh#259)", async () => {
 	const p = await publishFlow("pubconf");
 	try {
 		await p.toRelease("--version=patch", "1.0.1");
-		// a parallel flow merged first: its changelog line sits where this branch's entry goes
+		// a parallel flow merged first: its unreleased changelog line sits where this branch's entry goes
 		const other = mkdtempSync(path.join(tmpdir(), "devflow-other-"));
 		execFileSync("git", ["clone", "-q", p.origin, other]);
 		writeFileSync(path.join(other, "CHANGELOG.md"), "# Changelog\n\n## [Unreleased]\n\n- another flow ships\n");
 		p.git(["add", "-A"], other);
 		p.git(["commit", "-qm", "another flow"], other);
 		p.git(["push", "-q", "origin", "main"], other);
-		p.checks([[ck("build", "pass")]]);
-		const r = await p.flow(["release"]);
-		assert.match(r.content[0].text, /publish stopped — feat\/pubconf conflicts with origin\/main in CHANGELOG\.md — the merge would be refused after the CI wait, so nothing was pushed/, r.content[0].text);
-		assert.match(r.content[0].text, /git merge origin\/main[\s\S]*keep both sides' changelog lines/, "it says how to resolve");
-		assert.doesNotMatch(p.calls(), /pr create|pr view/, "no PR, no CI wait");
-		assert.equal(execFileSync("git", ["ls-remote", p.origin, "refs/heads/feat/pubconf"], { encoding: "utf8" }).trim(), "", "nothing was pushed");
-		// resolved: both lines kept
-		try { p.git(["merge", "-q", "origin/main"], p.wt); } catch { /* the conflict, resolved below */ }
-		writeFileSync(path.join(p.wt, "CHANGELOG.md"), "# Changelog\n\n## [Unreleased]\n\n- another flow ships\n\n## [1.0.1]\n\n- pubconf ships\n");
-		p.git(["add", "-A"], p.wt);
-		p.git(["commit", "-qm", "merge origin/main"], p.wt);
 		// the forge's view: GitHub reporting the PR conflicting stops before the wait as well
 		writeFileSync(path.join(p.ghState, "conflicting"), "");
-		const forge = await p.flow(["release"]);
-		assert.match(forge.content[0].text, /publish stopped — PR #7 has merge conflicts with main — the merge would be refused after the CI wait/, forge.content[0].text);
+		p.checks([[ck("build", "pass")]]);
+		const r = await p.flow(["release"]);
+		assert.match(r.content[0].text, /release prep re-cut: 1\.0\.1 → 1\.0\.1 \(patch past the newest tag, 1\.0\.0\); merged origin\/main — the release call stands, no question to ask/, r.content[0].text);
+		const cl = readFileSync(path.join(p.wt, "CHANGELOG.md"), "utf8");
+		assert.match(cl, /## \[Unreleased\]\n\n## \[1\.0\.1\][^\n]*\n\n- pubconf ships\n\n- another flow ships\n/, `main's pending line folds into the release entry:\n${cl}`);
+		assert.match(r.content[0].text, /publish stopped — PR #7 has merge conflicts with main — the merge would be refused after the CI wait/, r.content[0].text);
 		assert.match(p.calls(), /pr create/, "the branch merged clean locally, so the PR was opened");
 		assert.doesNotMatch(p.calls(), /statusCheckRollup/, "the CI wait never started");
 		rmSync(path.join(p.ghState, "conflicting"));
@@ -4966,7 +4960,32 @@ test("flow release finds a merge conflict before the push and the CI wait, and r
 	}
 });
 
-test("a release another flow cut while this one waited moves the number: the re-bump is asked before the merge and the tag reads the merged tree (bff-retry-after-close)", async () => {
+test("a conflict beyond the release literal is not re-cut: the merge is aborted and the gate refuses as before, naming why", async () => {
+	const p = await publishFlow("pubcode");
+	try {
+		await p.toRelease("--version=patch", "1.0.1");
+		const other = mkdtempSync(path.join(tmpdir(), "devflow-other-"));
+		execFileSync("git", ["clone", "-q", p.origin, other]);
+		writeFileSync(path.join(other, "work.txt"), "another flow's text\n");
+		writeFileSync(path.join(other, "VERSION"), "1.0.1\n");
+		writeFileSync(path.join(other, "CHANGELOG.md"), "# Changelog\n\n## [Unreleased]\n\n## [1.0.1]\n\n- another\n");
+		p.git(["add", "-A"], other);
+		p.git(["commit", "-qm", "release 1.0.1"], other);
+		p.git(["tag", "-a", "v1.0.1", "-m", "v1.0.1"], other);
+		p.git(["push", "-q", "origin", "main", "refs/tags/v1.0.1"], other);
+		p.checks([[ck("build", "pass")]]);
+		const head = p.git(["rev-parse", "HEAD"], p.wt);
+		const r = await p.flow(["release"]);
+		assert.match(r.content[0].text, /release gate FAILED:\n- the release call is a patch release: VERSION must be 1\.0\.2[^\n]*\(the gate could not re-cut the release prep itself: conflicts beyond the release literal in work\.txt — merge origin\/main in and resolve those by hand, then re-run\)/, r.content[0].text);
+		assert.equal(p.git(["rev-parse", "HEAD"], p.wt), head, "the aborted merge left the branch as it was");
+		assert.equal(p.git(["status", "--porcelain"], p.wt), "", "and the worktree clean");
+		assert.equal(execFileSync("git", ["ls-remote", p.origin, "refs/heads/feat/pubcode"], { encoding: "utf8" }).trim(), "", "nothing was pushed");
+	} finally {
+		p.done();
+	}
+});
+
+test("a release another flow cut while this one waited moves the number: the gate re-cuts the prep, no question, and the tag reads the merged tree (bff-retry-after-close)", async () => {
 	const p = await publishFlow("pubmove");
 	try {
 		await p.toRelease("--version=patch", "1.0.1");
@@ -4987,25 +5006,13 @@ test("a release another flow cut while this one waited moves the number: the re-
 		p.git(["tag", "-a", "v1.0.1", "-m", "v1.0.1"], other);
 		p.git(["push", "-q", "origin", "main", "refs/tags/v1.0.1"], other);
 		p.checks([[ck("build", "pass")]]);
-		const stop = await p.flow(["release"]);
-		assert.match(stop.content[0].text, /publish stopped — feat\/pubmove conflicts with origin\/main in CHANGELOG\.md[\s\S]*keep both sides' changelog lines and set VERSION to 1\.0\.2 \(the release call, patch, counted from the newest tag\) with its CHANGELOG\.md heading/, stop.content[0].text);
-		// the agent merges main in and resolves — but keeps its old number: still refused, before any merge
-		try { p.git(["merge", "-q", "origin/main"], p.wt); } catch { /* the conflict, resolved below */ }
-		writeFileSync(path.join(p.wt, "VERSION"), "1.0.1\n");
-		writeFileSync(path.join(p.wt, "CHANGELOG.md"), "# Changelog\n\n## [Unreleased]\n\n## [1.0.1]\n\n- a sync ships\n- pubmove ships\n");
-		p.git(["add", "-A"], p.wt);
-		p.git(["commit", "-qm", "merge origin/main"], p.wt);
-		const stale = await p.flow(["release"]);
-		assert.match(stale.content[0].text, /publish stopped — the release call is a patch release: VERSION must be 1\.0\.2 — patch past the newest tag, v1\.0\.1 — it says 1\.0\.1 — nothing was merged/, stale.content[0].text);
-		assert.doesNotMatch(p.calls(), /pr merge/, "nothing merged under the stale number");
-		// re-bumped: it merges and tags what merged
-		writeFileSync(path.join(p.wt, "VERSION"), "1.0.2\n");
-		writeFileSync(path.join(p.wt, "CHANGELOG.md"), "# Changelog\n\n## [Unreleased]\n\n## [1.0.2]\n\n- pubmove ships\n\n## [1.0.1]\n\n- a sync ships\n");
-		p.git(["add", "-A"], p.wt);
-		p.git(["commit", "-qm", "re-bump past 1.0.1"], p.wt);
+		// no question and no hand merge: the gate merges main in and cuts the prep one patch past the new tag
 		const ok = await p.flow(["release"]);
 		assert.ok(!ok.isError, ok.content[0].text);
+		assert.match(ok.content[0].text, /release prep re-cut: 1\.0\.1 → 1\.0\.2 \(patch past the newest tag, 1\.0\.1\); merged origin\/main — the release call stands/, ok.content[0].text);
 		assert.match(ok.content[0].text, /merged \(merge\) · no CI ran on the merge commit · tag v1\.0\.2 pushed/, ok.content[0].text);
+		assert.equal(readFileSync(path.join(p.wt, "VERSION"), "utf8"), "1.0.2\n");
+		assert.match(readFileSync(path.join(p.wt, "CHANGELOG.md"), "utf8"), /## \[Unreleased\]\n\n## \[1\.0\.2\][^\n]*\n\n- pubmove ships\n\n## \[1\.0\.1\]\n\n- a sync ships/, "both entries, ours above the release that took our number");
 		const pr = JSON.parse(readFileSync(path.join(p.ghState, "prs.json"), "utf8"))[0];
 		assert.equal(p.git(["rev-parse", "v1.0.2^{commit}"], p.origin), pr.mergeCommit.oid);
 		assert.notEqual(p.git(["rev-parse", "v1.0.1^{commit}"], p.origin), pr.mergeCommit.oid, "the other flow's tag is untouched");
@@ -5033,11 +5040,9 @@ test("a resumed publish takes the operator's changed call until the tag, and the
 		assert.equal(p.state().versionChoice, "patch");
 		p.checks([[ck("build", "pass")]]);
 		const wrong = await p.flow(["release", "--version=minor", "--confirmed"]);
-		assert.match(wrong.content[0].text, /release call changed \(confirmed by operator instruction\): a minor release\npublish stopped — the release call is a minor release: VERSION must be 1\.1\.0/, wrong.content[0].text);
-		await p.prep("1.1.0");
-		const ok = await p.flow(["release"]);
-		assert.ok(!ok.isError, ok.content[0].text);
-		assert.match(ok.content[0].text, /tag v1\.1\.0 pushed/);
+		// the prep follows the changed call: re-cut 1.0.1 → 1.1.0 by the gate, then published
+		assert.ok(!wrong.isError, wrong.content[0].text);
+		assert.match(wrong.content[0].text, /release call changed \(confirmed by operator instruction\): a minor release\npublished: release prep re-cut: 1\.0\.1 → 1\.1\.0[\s\S]*tag v1\.1\.0 pushed/, wrong.content[0].text);
 	} finally {
 		p.done();
 	}
@@ -5619,4 +5624,51 @@ test("flow start --baseline: a spec-only flow captures current behavior, folds i
 	const v = await flow(["verify"]);
 	assert.doesNotMatch(v.content[0].text, /baseline capture changes no code|not folded/, v.content[0].text);
 	assert.match(v.content[0].text, /1 run\/test step\(s\) pass/, v.content[0].text);
+});
+
+test("until-release holds back only a yolo-answered Verified?: after the operator's own Verified?, Release? answers itself on-change", async () => {
+	const own = await versionedFlow("yown", "yolo = until-release\n", ["--yolo", "--version=patch"]);
+	assert.match((await own.flow(["verify", "--confirmed"])).content[0].text, /verified \(confirmed by operator instruction\)/);
+	assert.equal(own.state().verifiedBy, "operator");
+	await own.prep("1.0.1");
+	const auto = await own.flow(["release"]);
+	assert.match(auto.content[0].text, /release approved \(auto-answered: release\.ask = on-change — a patch release/, auto.content[0].text);
+	const yolo = await versionedFlow("ystand", "yolo = until-release\n", ["--yolo", "--version=patch"]);
+	assert.match((await yolo.flow(["verify"])).content[0].text, /yolo: pre-confirmed/);
+	assert.equal(yolo.state().verifiedBy, "yolo");
+	await yolo.prep("1.0.1");
+	const asked = await yolo.flow(["release"]);
+	assert.ok(asked.isError && /^NEEDS-OPERATOR Release\? — ready to publish \(the playbook sets yolo = until-release/.test(asked.content[0].text), asked.content[0].text);
+});
+
+test("versionSites: two releases took the numbers while this flow waited — the gate re-cuts VERSION, the changelog and the site literal past the newest tag", async () => {
+	const p = await publishFlow("pubsite", "versionSites = compose.yml\n");
+	try {
+		commitMain(p.repo, "compose.yml", "image: app:${TAG:-1.0.0}\nport: 80\n", "compose");
+		p.git(["push", "-q", "origin", "main"]);
+		p.git(["merge", "-q", "main"], p.wt);
+		writeFileSync(path.join(p.wt, "compose.yml"), "image: app:${TAG:-1.0.1}\nport: 80\n");
+		await p.toRelease("--version=patch", "1.0.1");
+		// 1.0.1 and 1.0.2 shipped from other flows; main's compose literal says 1.0.2
+		const other = mkdtempSync(path.join(tmpdir(), "devflow-other-"));
+		execFileSync("git", ["clone", "-q", "-b", "main", p.origin, other]);
+		writeFileSync(path.join(other, "VERSION"), "1.0.2\n");
+		writeFileSync(path.join(other, "compose.yml"), "image: app:${TAG:-1.0.2}\nport: 80\n");
+		writeFileSync(path.join(other, "CHANGELOG.md"), "# Changelog\n\n## [Unreleased]\n\n## [1.0.2]\n\n- b ships\n\n## [1.0.1]\n\n- a ships\n");
+		p.git(["add", "-A"], other);
+		p.git(["commit", "-qm", "releases 1.0.1 and 1.0.2"], other);
+		p.git(["tag", "-a", "v1.0.2", "-m", "v1.0.2"], other);
+		p.git(["push", "-q", "origin", "main", "refs/tags/v1.0.2"], other);
+		p.checks([[ck("build", "pass")]]);
+		const ok = await p.flow(["release"]);
+		assert.ok(!ok.isError, ok.content[0].text);
+		assert.match(ok.content[0].text, /release prep re-cut: 1\.0\.1 → 1\.0\.3 \(patch past the newest tag, 1\.0\.2\); merged origin\/main/, ok.content[0].text);
+		assert.match(ok.content[0].text, /tag v1\.0\.3 pushed/, ok.content[0].text);
+		assert.equal(readFileSync(path.join(p.wt, "compose.yml"), "utf8"), "image: app:${TAG:-1.0.3}\nport: 80\n");
+		assert.equal(readFileSync(path.join(p.wt, "VERSION"), "utf8"), "1.0.3\n");
+		assert.match(readFileSync(path.join(p.wt, "CHANGELOG.md"), "utf8"), /## \[Unreleased\]\n\n## \[1\.0\.3\][^\n]*\n\n- pubsite ships\n\n## \[1\.0\.2\]\n\n- b ships\n\n## \[1\.0\.1\]/);
+		assert.match(p.git(["log", "-1", "--format=%s"], p.wt), /^chore\(release\): v1\.0\.3$/);
+	} finally {
+		p.done();
+	}
 });
