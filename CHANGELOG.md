@@ -4,6 +4,12 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.106.2] - 2026-12-06
+
+### Fixed
+- **OpenSpec tasks are tracked to the end.** Nothing read `tasks.md` progress after Approve?, and `flow spec sync` runs `openspec archive --yes`, which folds over unticked tasks with only a warning. Now `flow verify` lists the open tasks in the Verified? question, and `flow spec sync` refuses until every task is ticked, or removed from `tasks.md` if it won't land in this flow.
+- **Images embedded in a delta spec show on Jira.** A relative image path in `specs/<capability>/spec.md` was resolved from `plan/`, so the image was missing from the plan comment. Paths in nested files are now rewritten relative to `plan/` when the change is rendered.
+
 ## [0.106.1] - 2026-12-06
 
 ### Fixed

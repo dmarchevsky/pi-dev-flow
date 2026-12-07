@@ -187,6 +187,9 @@ probes on the current tree and asks Verified? again. A standing yolo never answe
   default branch, folds the change's deltas in with `openspec archive`, and commits the result as
   `spec: fold <slug> into the OpenSpec baseline`. The change itself is never committed: the staged
   and archived copies under `openspec/changes/` are removed.
+- It refuses while `tasks.md` has an unticked task (`openspec archive --yes` would fold over it
+  with only a warning). Tick what landed; remove or park what won't. `flow verify` lists the open
+  tasks in the Verified? question.
 - Running it again is safe: it always folds from the default branch's baseline.
 - A commit touching only `openspec/specs/` counts as release prep, so it doesn't re-ask Release?.
 

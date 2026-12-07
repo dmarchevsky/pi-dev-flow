@@ -1,4 +1,5 @@
 /** dev-flow runtime — The gates that ship: verify, release, release-done, finish. Moved out of extensions/dev-flow.ts as is (exports added). */
+import { openTasksNote } from "../openspec.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isOpenspecFlow, readPlan } from "./plandoc.ts";
@@ -106,6 +107,9 @@ export async function gateSpec(o: GateCtx): Promise<RunResult> {
 	}
 	if (st.stage !== "implement" && st.stage !== "pre-release") return { text: `spec sync runs at implement or pre-release — ${st.slug} is at ${st.stage}`, isError: true };
 	if (!plan.exists) return { text: `spec sync FAILED:\n- plan/proposal.md is missing — there is no change to fold`, isError: true };
+	// openspec archive --yes folds over unticked tasks with only a warning: the fold says the change is done, so it must be
+	const openTasks = openTasksNote(plan.files);
+	if (openTasks) return { text: `spec sync FAILED:\n- ${openTasks} — tick each task that landed; one that will not land in this flow is removed from tasks.md (or parked with flow roadmap add), then sync again`, isError: true };
 	const wt = gateCwd(root, st);
 	if (plan.skipSpecs || !deltas) {
 		st.specSynced = digest;
@@ -449,7 +453,8 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 			const shown = (i: VerifyItem) => describeItem({ ...i, text: i.text.replace(/\$\{?(DEV_FLOW_[A-Z_]+)\}?/g, (m, k: string) => env[k] ?? m) });
 			const steps = looks.length ? ` — the operator checks (plan's flow-verify): ${looks.map((t, i) => `${i + 1}. ${shown(t)}`).join(" ")}` : "";
 			const deferNote = defers.length ? ` — not checked here (carried to Release? as owed): ${defers.map(shown).join("; ")}` : "";
-			const drift = driftLine(root, state!);
+			const openTasks = isOpenspecFlow(state!) ? openTasksNote(readPlan(root, state!).files) : "";
+			const drift = `${driftLine(root, state!)}${openTasks ? ` — ${openTasks} (tick what landed; flow spec sync refuses while any is open)` : ""}`;
 			let since = "";
 			if (reverify && state!.verifiedHead) {
 				const log = await sh(`git log --oneline --no-decorate ${sq(state!.verifiedHead)}..HEAD`, cwd);
