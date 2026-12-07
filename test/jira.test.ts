@@ -1172,7 +1172,9 @@ test("specs = openspec: the issue seeds proposal.md; each plan version renders t
 	try {
 		const md = path.join(repo, ".dev-flow", "project.md");
 		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8").replace("## global\n", "## global\n\n## plan\n\n```flow\nspecs = openspec\n```\n"), CFG));
-		await runFlow(["start", "dark", "--jira=DEV-9"], repo, ui, sess());
+		const started = await runFlow(["start", "dark", "--jira=DEV-9"], repo, ui, sess());
+		assert.match(started.text, /DEV-9's description is thin \(5 words\) — before drafting, ask the operator[\s\S]*posted on DEV-9/, started.text);
+		assert.match(started.text, /has no openspec\/config\.yaml — the baseline is not set up in git yet/, "the baseline is missing on main");
 		const plan = path.join(repo, ".dev-flow", "dark", "plan");
 		assert.match(readFileSync(path.join(plan, "proposal.md"), "utf8"), /^# .+\n\n## Why\n/, "the issue seeded the proposal");
 		assert.ok(!existsSync(path.join(plan, "plan.md")));

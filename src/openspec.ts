@@ -150,9 +150,15 @@ export const CHANGE_SECTIONS: Record<string, string[]> = {
 /** What a code plan's change lacks to be approved, beyond what `openspec validate` checks: the files and sections
  *  dev-flow reads, and a flow-verify block whose every step has a kind and covers every ADDED and MODIFIED
  *  requirement by name. `warn` advises without refusing. */
-export function changeErrors(files: ChangeFiles): { errors: string[]; warn: string[] } {
+export function changeErrors(files: ChangeFiles, opts: { baseline?: boolean } = {}): { errors: string[]; warn: string[] } {
 	const errors: string[] = [];
 	const warn: string[] = [];
+	if (opts.baseline) {
+		// a capture describes the code as it is: it adds what the baseline lacks and changes nothing it holds
+		const other = changeReqs(files).filter((r) => r.op !== "ADDED");
+		if (other.length) errors.push(`a baseline capture only ADDs requirements — ${other.map((r) => `${r.op} "${reqId(r)}"`).join(", ")}: a change to existing behavior is a feature flow of its own`);
+		if (skipsSpecs(files)) errors.push("a baseline capture with skip_specs captures nothing — remove skip_specs from plan/.openspec.yaml and add the requirements");
+	}
 	for (const [file, want] of Object.entries(CHANGE_SECTIONS)) {
 		if (files[file] === undefined) {
 			errors.push(`plan/${file} is missing — a code plan's change has proposal.md (${CHANGE_SECTIONS["proposal.md"].map((s) => `## ${s}`).join(", ")}), design.md (${CHANGE_SECTIONS["design.md"].map((s) => `## ${s}`).join(", ")}), tasks.md with the flow-verify block, and a delta spec per capability (the plan stage guide has the skeletons)`);
@@ -200,6 +206,8 @@ export function changeErrors(files: ChangeFiles): { errors: string[]; warn: stri
 	if (owed.length) errors.push(`${owed.join(", ")} ha${owed.length > 1 ? "ve" : "s"} no verify step — every ADDED or MODIFIED requirement is proven by a run, test or look step, or named in a defer step that says why it cannot be checked here`);
 	for (const i of typed.filter((x) => x.kind === "defer" && !x.why)) errors.push(`defer step "${i.text.slice(0, 60)}" says not why — write it in brackets: defer "Theme sync" (needs your account): …`);
 	for (const i of typed.filter((x) => (x.kind === "run" || x.kind === "test") && !x.text)) errors.push(`${i.kind} step has no ${i.kind === "run" ? "command" : "test"}`);
+	if (opts.baseline && typed.some((i) => i.kind === "look"))
+		warn.push("a baseline capture proves what the code already does — prefer run and test steps (the gate reruns them); keep looks for what only a person can see");
 	if (typed.length && typed.every((i) => i.kind === "look" || i.kind === "defer"))
 		warn.push("every verify step is a look or a defer — where a command or a test can prove a requirement, make it a run or test step: the gate checks those itself, every time");
 	return { errors, warn };

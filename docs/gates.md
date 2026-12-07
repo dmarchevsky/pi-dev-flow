@@ -87,6 +87,9 @@ is an OpenSpec change in `plan/` instead of plan.md, and Approve? checks it inst
 - Mockups are embedded in `design.md`.
 - Requirements are recorded as approved under `<capability>/<name>`, and a reworded block counts as
   changed at Verified?.
+- A baseline-capture flow (`flow start <slug> --baseline`) is refused any requirement that isn't
+  ADDED, and `skip_specs`. Its verify and release refuse until `flow spec sync` ran, and refuse any
+  branch path outside `openspec/specs/` and release prep.
 
 **The release call rides on Approve?** On a versioned project with `version = ask` (the default),
 the question also asks: *patch, minor or major release, or merge unreleased?* Your answer is recorded

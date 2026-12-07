@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import path from "node:path";
 import { isOpenspecFlow, readPlan } from "./plandoc.ts";
 import { archiveInto, changeDigest } from "./openspec.ts";
-import { isPrepFile, OPENSPEC_BASELINE, specFlow, foldCallError, nonBehaviourPath, skipsChecks, applicableItems, changelogVersionsBetween, normalizeReleaseBody, pendingEntryLines, pickReleaseNotes, checklistHash, checklistPending, cmpVersions, freshenChecks, healthProbe, mergeShapeProof, preReleaseGate, reflectionNudges, conflictMarkerLines, isReleaseOnly, looksLikeShellError, needsOperator, newestTaggedVersion, nextHint, releaseGate, parseVersion, roadmapDoneForSlug, sq, tagNotesCommand, verifyGate, versionTagGate, servedBuildMatches, prepFiles, versionArg, playbookVersionChoice, describeVersionChoice, majorBump, releaseCallQuestion, releaseCallProof, cmpRelease, versionCore, resolvedDevEnv, reviewOwed, localDefaultAhead, failTail, operatorDirt, deployScope, noDeployPath, perFlowDev, tierOneChecks, type DeployScope, describeItem, owedChecks, parseSpec, specDrift, type VerifyItem } from "../core.ts";
+import { baselineStray, isPrepFile, OPENSPEC_BASELINE, specFlow, foldCallError, nonBehaviourPath, skipsChecks, applicableItems, changelogVersionsBetween, normalizeReleaseBody, pendingEntryLines, pickReleaseNotes, checklistHash, checklistPending, cmpVersions, freshenChecks, healthProbe, mergeShapeProof, preReleaseGate, reflectionNudges, conflictMarkerLines, isReleaseOnly, looksLikeShellError, needsOperator, newestTaggedVersion, nextHint, releaseGate, parseVersion, roadmapDoneForSlug, sq, tagNotesCommand, verifyGate, versionTagGate, servedBuildMatches, prepFiles, versionArg, playbookVersionChoice, describeVersionChoice, majorBump, releaseCallQuestion, releaseCallProof, cmpRelease, versionCore, resolvedDevEnv, reviewOwed, localDefaultAhead, failTail, operatorDirt, deployScope, noDeployPath, perFlowDev, tierOneChecks, type DeployScope, describeItem, owedChecks, parseSpec, specDrift, type VerifyItem } from "../core.ts";
 import type { Config, FlowState } from "../core.ts";
 import { AGENT_MARK } from "../present.ts";
 import { manifestAt, recordReleaseCall, refreshDocsCode, buildSkew, copyWarning, currentBranch, featDir, flagValue, forgeMergeStyle, forgeOf, gateCwd, mergeBase, needState, now, originUrl, readReflectionsText, readRoadmap, readState, releaseTags, roadmapFile, sh, tail, worktreeAbs, writeState } from "./base.ts";
@@ -68,6 +68,21 @@ export function specSyncOwed(root: string, state: FlowState): string | null {
 	return state.specSynced
 		? "the OpenSpec change moved since flow spec sync folded it into openspec/specs/ — run flow spec sync again (it re-folds from the default branch's baseline and commits)"
 		: "the OpenSpec change is not folded into the baseline yet — run flow spec sync: it applies the deltas to openspec/specs/ in the worktree and commits them, so the baseline ships with the feature";
+}
+
+/** Why a baseline-capture flow cannot verify or release: the change is not folded (the fold is its deliverable and
+ *  its commit), or the branch changes code — a capture is proven against the code as it is. null otherwise. */
+async function baselineProblem(root: string, state: FlowState, cfg: Config): Promise<string | null> {
+	if (!state.baseline) return null;
+	const owed = specSyncOwed(root, state);
+	if (owed) return `${owed} — a baseline capture's fold is what it ships`;
+	const wt = gateCwd(root, state);
+	const base = await mergeBase(wt, cfg.defaultBranch);
+	const changed = base ? await changedPaths(wt, base) : null;
+	const stray = changed ? baselineStray(cfg, changed) : [];
+	return stray.length
+		? `a baseline capture changes no code, and the branch touches ${stray.slice(0, 6).join(", ")}${stray.length > 6 ? ` +${stray.length - 6}` : ""} — revert it here; a behavior change or a fix the capture found is a flow of its own (flow roadmap add)`
+		: null;
 }
 
 /** `flow spec [sync]`: an openspec flow's change against the baseline. Bare: what is folded. `sync` (implement or
@@ -198,6 +213,9 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 	// the operator reviews the tree that ships: catch up with the default branch before anything runs
 	const caught = state!.stage === "implement" ? await catchUp(root, state!, cfg, flag("confirmed")) : { note: "" };
 	if ("text" in caught) return caught;
+	// a baseline capture: the fold is the deliverable (and its only commit), and the code stays as it is
+	const capture = await baselineProblem(root, state!, cfg);
+	if (capture) return { text: `verify gate FAILED:\n- ${capture}`, isError: true };
 	const branch = await branchState(gateCwd(root, state!), cfg.defaultBranch);
 	if (branch.commitsAhead === 0 && cfg.versioning.file) branch.unreleased = await unreleasedOnMain(gateCwd(root, state!), cfg.versioning.pattern);
 	const branchLine = describeBranchState(branch, cfg.defaultBranch);
@@ -553,7 +571,7 @@ export async function gateRelease(o: GateCtx): Promise<RunResult> {
 	if (state!.reverifyAsked)
 		return { text: `release gate FAILED:\n- flow verify asked the operator Verified? over the review fixes (${ago(state!.reverifyAsked)}) and no answer is recorded — once they answer in chat, run flow verify --confirmed (an unchanged tree is not deployed again); if they said no, fix it and run flow verify again`, isError: true };
 	// an openspec flow ships its deltas folded into the baseline: never a change the baseline has not taken
-	const noSync = specSyncOwed(root, state!);
+	const noSync = specSyncOwed(root, state!) ?? (await baselineProblem(root, state!, cfg));
 	if (noSync) return { text: `release gate FAILED:\n- ${noSync}`, isError: true };
 	// gh#233: the review step ran (or the operator waived it) before anything slow or anything ships
 	const noReview = reviewOwed(state!, cfg);

@@ -4,6 +4,14 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+### Added
+- **`flow start <slug> --baseline` captures what the code already does.** In an existing codebase the OpenSpec baseline starts empty. A capture flow fills it: the start gate seeds a draft proposal, and Approve? accepts only ADDED requirements, proven by `run` or `test` steps against the existing code. `flow spec sync` is the branch's only commit. Verify and release refuse until the change is folded, and refuse a branch that touches anything but `openspec/specs/` and release prep. `flow init` suggests it when it sets OpenSpec up. Spec text never triggers a deploy at verify.
+
+### Fixed
+- **A thin brief is clarified before a plan is drafted.** When a flow starts from a Jira issue or a roadmap item with under 30 words of description, the start gate tells the agent to ask its questions first (outcome, scope, how you'll check it's done) and stop. It no longer fills the gaps with guesses you only see at Approve?. With Jira linked, the questions are posted on the issue and your reply there is the answer.
+- **`flow init` sets OpenSpec up on a playbook that already says `specs = openspec`.** Running it again on an existing playbook now runs `openspec init` and ignores `openspec/changes/` when they're missing, as the doctor finding already said it would. This covers a key added by hand, or a clone where `openspec/` was never committed. A second run changes nothing.
+- **`flow start` says when the baseline isn't on the default branch.** An OpenSpec flow whose default branch has no `openspec/config.yaml` is told at start to have you run `flow init` and commit `openspec/`, instead of finding out at `flow spec sync`.
+
 ## [0.105.0] - 2026-12-06
 
 **Specs live in OpenSpec: a committed baseline, and each feature's change kept with the flow and on Jira.**

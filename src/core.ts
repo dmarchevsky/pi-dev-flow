@@ -77,6 +77,9 @@ export interface FlowState {
 	approvedReqs?: Record<string, string>;
 	/** `openspec`: this flow's plan is an OpenSpec change (playbook `specs = openspec` when it started) */
 	specs?: "openspec";
+	/** a baseline-capture flow (`flow start <slug> --baseline`): its change only ADDs requirements for what the code
+	 *  already does, proven against the existing code; the branch ships openspec/specs/ and release prep, no code */
+	baseline?: boolean;
 	/** the change digest `flow spec sync` folded into the worktree's openspec/specs/ — Release? refuses when the
 	 *  change moved since (or was never folded) */
 	specSynced?: string;
@@ -1073,6 +1076,18 @@ export function owedChecks(state: Pick<FlowState, "verifyChecks">): string[] {
 	return (state.verifyChecks ?? []).filter((c) => c.result === "owed" || c.result === "deferred").map((c) => `${c.result === "owed" ? "not looked at (yolo)" : `deferred${c.why ? ` — ${c.why}` : ""}`}: ${c.reqs.length ? `${reqList(c.reqs)} ` : ""}${c.text}`);
 }
 
+/** A brief too thin to plan from (a Jira description, a roadmap brief): under 30 words. The plan stage then
+ *  clarifies before drafting — a one-liner leaves the scope, the edge cases and "done" to the agent's guess. */
+export const THIN_BRIEF_WORDS = 30;
+export function thinBrief(text: string): number | null {
+	const words = text.replace(/_\(the issue has no description\)_/, "").replace(/\[[^\]]*\]\([^)]*\)/g, " ").split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+	return words < THIN_BRIEF_WORDS ? words : null;
+}
+
+/** The gate line that hands a thin brief back to the operator before any plan is drafted. */
+export const thinBriefNote = (what: string, words: number, jiraKey?: string) =>
+	`${what} is thin (${words ? `${words} word${words > 1 ? "s" : ""}` : "empty"}) — before drafting, ask the operator what you would otherwise guess: the outcome they want, the scope edges, how they will check it is done, constraints. Ask in chat and stop${jiraKey ? `; a closing message with questions is posted on ${jiraKey} and their reply there comes back as their answer` : ""}. Draft the plan from their answers.`;
+
 /** A plan held to the spec shape: a code flow — not a patch, docs or fold flow, which carry no written plan of
  *  their own. */
 export const specFlow = (state: Pick<FlowState, "patch" | "docs" | "reflections">) => !state.patch && !state.docs && !state.reflections?.length;
@@ -1088,7 +1103,14 @@ export function pathGlob(glob: string, file: string): boolean {
 }
 
 /** A path whose change needs nothing deployed for the operator's look: the playbook's noDeployPaths, else docs and tests (nonBehaviourPath — markdown elsewhere can be product: a skill an image ships). */
-export const noDeployPath = (cfg: Config, f: string): boolean => (cfg.noDeployPaths ? inPathList(cfg.noDeployPaths, f) : nonBehaviourPath(f));
+export const noDeployPath = (cfg: Config, f: string): boolean => f.startsWith(`${OPENSPEC_BASELINE}/`) || (cfg.noDeployPaths ? inPathList(cfg.noDeployPaths, f) : nonBehaviourPath(f));
+
+/** A baseline-capture flow's branch paths that are neither the OpenSpec baseline nor release prep: code it must
+ *  not change — the requirements it captures are proven against the code as it is. */
+export function baselineStray(cfg: Config, changed: string[]): string[] {
+	const prep = prepFiles({ ...cfg, specs: "openspec" });
+	return changed.filter((f) => !isPrepFile(prep, f));
+}
 
 /** A playbook glob list: the path matches one glob and no `!glob` (`*.md !docker/agent-skills/**` — markdown the
  *  image ships is not docs). */
@@ -3121,10 +3143,14 @@ function stageHint(state: FlowState, cfg: Config): string {
 	switch (state.stage) {
 		case "plan":
 			if (state.patch || state.docs) return `${state.patch ? "patch" : "docs"} (proposed — the Approve? answer grants the mode): describe the change in one line, ask Approve? in chat naming the mode${callAsk(state, cfg)}, then flow approve --confirmed${callAsk(state, cfg) ? " --version=<kind>|--no-version" : ""} — no plan file${state.docs ? ", no tier-1 checks" : ""}`;
+			if (state.baseline)
+				return `baseline capture: survey what the code does today (openspec list --specs shows what is already captured), write the change in .dev-flow/${state.slug}/plan/ — proposal.md, one specs/<capability>/spec.md per area with ADDED requirements only (current behavior, each with scenarios), design.md (what is covered, what is left out), tasks.md whose flow-verify proves each requirement with run or test steps against the existing code — then ask Approve?${callAsk(state, cfg)} and run flow approve --confirmed${callAsk(state, cfg) ? " --version=<kind>|--no-version" : ""} on the answer`;
 			if (state.specs === "openspec")
 				return `clarify the direction in chat, write the OpenSpec change in .dev-flow/${state.slug}/plan/ (proposal.md, specs/<capability>/spec.md, design.md, tasks.md with the flow-verify block)${state.ui ? ` and render mockups to plan/mockups/ (${cfg.mockupGlobs.join(", ")}) with headless chromium, embedded in design.md` : ""}, then ask Approve?${callAsk(state, cfg)} and run flow approve --confirmed${callAsk(state, cfg) ? " --version=<kind>|--no-version" : ""} on the answer`;
 			return `clarify the direction in chat, write .dev-flow/${state.slug}/plan/plan.md${state.ui ? ` and render mockups to plan/mockups/ (${cfg.mockupGlobs.join(", ")}) with headless chromium, embedded in plan.md` : ""}, then ask Approve?${callAsk(state, cfg)} and run flow approve --confirmed${callAsk(state, cfg) ? " --version=<kind>|--no-version" : ""} on the answer`;
 		case "implement":
+			if (state.baseline)
+				return `baseline capture: change no code — run flow spec sync (folds the captured requirements into openspec/specs/ and commits them: the branch's deliverable), flow check, record the review, then flow verify (it runs the run/test steps against the existing code) and ask Verified? over what was captured; a requirement the code does not meet is dropped from the capture or parked as a fix (flow roadmap add), never fixed here`;
 			if (state.docs) {
 				const open = openItemsNote(cfg, state, "implement");
 				return `edit in ${state.worktree} (docs mode: no project commands)${open ? `, go through the checklist with the operator (${open})` : ""}, ask Verified?, then flow verify --confirmed`;
