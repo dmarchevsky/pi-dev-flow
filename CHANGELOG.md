@@ -4,6 +4,11 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.108.3] - 2026-12-07
+
+### Added
+- **Aborting a Jira-linked flow closes its issue.** `flow abort` moves the issue to the type's Done status, choosing a cancel-style one (Won't Do, Cancelled) when the mapping lists one, and comments that the feature was aborted and what was left behind. Before, an abort at the plan stage or with `--purge` was reported on the issue as "finished", and a plain abort left the issue where it was. The issue's watch stops too. `flow use` on an aborted flow resumes it and moves the issue back to its stage's status.
+
 ## [0.108.2] - 2026-12-07
 
 ### Changed
