@@ -11,7 +11,7 @@ import { test } from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import devFlow, { compactionTakeover, reflectSeams, stageWorkerSpawn, testSeams, workerTiming } from "../extensions/dev-flow.ts";
 import { CHIP_KEY_HISTORY, nextChipKeys } from "../src/runtime/base.ts";
-import { tagNotesCommand } from "../src/core.ts";
+import { CORE_IN_SUMMARY, STATE_BLOCK_MARK, tagNotesCommand } from "../src/core.ts";
 import { publishWait } from "../src/runtime/publish.ts";
 import { bindings } from "../src/runtime/base.ts";
 import { commandish, viewHeader, type GateView } from "../src/present.ts";
@@ -3201,8 +3201,68 @@ test("threshold compaction takeover: flow-aware compact() returned as custom com
 	} finally {
 		compactionTakeover.run = orig;
 	}
-	assert.equal(await takeover({ reason: "manual" }, mk().c), undefined, "/compact stays the operator's");
-	assert.equal(await takeover({ reason: "overflow" }, mk().c), undefined, "overflow keeps pi's compact-and-retry");
+});
+
+test("every compaction of a bound flow is flow-aware: the operator's words lead, the old tail is stripped, the core rides in the summary", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	mkdirSync(path.join(repo, ".dev-flow"), { recursive: true });
+	writeFileSync(path.join(repo, ".dev-flow", "project.md"), "# dev-flow\n\n## release\n\n```flow\nmerge = merge\n```\n");
+	const ctx = makeCtx(repo);
+	await pi.cmds.flow.handler("start demo-feature", ctx);
+	const st = JSON.parse(readFileSync(path.join(repo, ".dev-flow", "demo-feature", "state.json"), "utf8"));
+	writeFileSync(path.join(repo, ".dev-flow", "demo-feature", "state.json"), JSON.stringify({ ...st, yolo: true, pendingAsk: "Approve?", versionChoice: "patch" }));
+	const takeover = pi.handlers.session_before_compact[0] as unknown as (e: unknown, c: unknown) => Promise<{ compaction?: { summary: string } } | undefined>;
+	const c = { ...ctx, model: { id: "m" }, modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "k" }) } };
+	const old = `old prose\n---\n${STATE_BLOCK_MARK}\n- feature demo-feature — stage: plan\n\n${CORE_IN_SUMMARY}\nold core`;
+	const orig = compactionTakeover.run;
+	const seen: { instructions: string; previous?: string }[] = [];
+	try {
+		compactionTakeover.run = (async (p: { firstKeptEntryId: string; tokensBefore: number; previousSummary?: string }, _m: unknown, _k: unknown, _h: unknown, instructions: string) => {
+			seen.push({ instructions, previous: p.previousSummary });
+			return { summary: "new prose", firstKeptEntryId: p.firstKeptEntryId, tokensBefore: p.tokensBefore };
+		}) as typeof compactionTakeover.run;
+		const ev = (reason: string, customInstructions?: string) => ({ reason, customInstructions, preparation: { firstKeptEntryId: "k", tokensBefore: 1, previousSummary: old }, signal: new AbortController().signal });
+		for (const reason of ["threshold", "overflow", "manual"]) {
+			const s = (await takeover(ev(reason), c))?.compaction?.summary ?? "";
+			assert.match(s, /^new prose\n---\n/, `${reason}: dev-flow writes it`);
+			assert.match(s, /- yolo: the operator's yolo stands/, "the yolo survives the compaction");
+			assert.match(s, /- waiting on the operator: Approve\?/);
+			assert.match(s, /- release call: patch/);
+			assert.ok(s.includes(CORE_IN_SUMMARY), "the core rides in the summary");
+		}
+		assert.equal(seen[0].previous, "old prose", "the older tail never reaches the summarizer");
+		await takeover(ev("manual", "focus on the CSS bug"), c);
+		assert.match(seen.at(-1)!.instructions, /^focus on the CSS bug\n\ndev-flow feature "demo-feature"/, "the operator's /compact words lead");
+		await takeover(ev("manual", seen[0].instructions), c);
+		assert.equal(seen.at(-1)!.instructions, seen[0].instructions, "dev-flow's own idle compaction: its instructions once");
+	} finally {
+		compactionTakeover.run = orig;
+	}
+	// a summary that carries the core keeps it paid; one that does not marks it stale
+	const compacted = pi.handlers.session_compact[0] as unknown as (e: unknown, c: unknown) => Promise<void>;
+	await compacted({ compactionEntry: { summary: `x\n${CORE_IN_SUMMARY}\ncore` } }, ctx);
+	assert.deepEqual(pi.entries.filter((e) => e.customType === "dev-flow-skill").at(-1)?.data, { core: true });
+	await compacted({ compactionEntry: { summary: "pi's own" } }, ctx);
+	assert.deepEqual(pi.entries.filter((e) => e.customType === "dev-flow-skill").at(-1)?.data, { core: true, stale: true });
+});
+
+test("dev-flow never compacts a running agent — pi's compact() would abort the run; idle, it does", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	mkdirSync(path.join(repo, ".dev-flow"), { recursive: true });
+	writeFileSync(path.join(repo, ".dev-flow", "project.md"), "# dev-flow\n\n## release\n\n```flow\nmerge = merge\n```\n");
+	const ctx = makeCtx(repo);
+	await pi.cmds.flow.handler("start demo-feature", ctx);
+	writeFileSync(path.join(repo, ".dev-flow", "demo-feature", "plan", "plan.md"), "# Plan\n\nDo it.\n");
+	let fired = 0;
+	const near = (idle: boolean) => ({ ...ctx, isIdle: () => idle, getContextUsage: () => ({ tokens: 199_000, contextWindow: 200_000, percent: 99 }), compact: (o: { onComplete: () => void }) => { fired++; o.onComplete(); } });
+	await (pi.handlers.turn_end[0] as unknown as (e: unknown, c: unknown) => Promise<void>)({}, near(false));
+	await pi.tools.flow.execute("id", { args: ["status"] }, undefined, undefined, near(false));
+	await (pi.handlers.agent_settled[0] as unknown as (e: unknown, c: unknown) => Promise<void>)({}, near(false));
+	assert.equal(fired, 0, "mid-run: pi compacts between turns by itself, without stopping the run");
+	await (pi.handlers.agent_settled[0] as unknown as (e: unknown, c: unknown) => Promise<void>)({}, near(true));
+	assert.equal(fired, 1, "settled and idle: compacted now, so the operator's next message does not wait");
 });
 
 test("turn_end compaction check survives a broken compaction setting", async () => {

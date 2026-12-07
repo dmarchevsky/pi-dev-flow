@@ -106,6 +106,9 @@ import {
 	releaseGate,
 	shouldSelfCompact,
 	shouldTakeOverCompaction,
+	stripFlowTail,
+	STATE_BLOCK_MARK,
+	CORE_IN_SUMMARY,
 	stateTamper,
 	statusCompact,
 	statusFor,
@@ -1518,14 +1521,19 @@ test("shouldSelfCompact: only near pi's threshold and only when no chat-only sta
 	assert.equal(shouldSelfCompact({ ...base, tokens: 143_617 }, 40_000), true, "one over the reserve-40k threshold-minus-margin");
 });
 
-test("shouldTakeOverCompaction: only pi's threshold path, only when bound and idle", () => {
+test("shouldTakeOverCompaction: every compaction of a bound flow, one at a time", () => {
 	assert.equal(shouldTakeOverCompaction({ reason: "threshold", bound: true, inFlight: false }), true);
-	assert.equal(shouldTakeOverCompaction({ reason: "manual", bound: true, inFlight: false }), false, "/compact is the operator's; our own takeover fires as manual");
-	assert.equal(shouldTakeOverCompaction({ reason: "overflow", bound: true, inFlight: false }), false, "cancelling overflow recovery drops pi's retry");
+	assert.equal(shouldTakeOverCompaction({ reason: "manual", bound: true, inFlight: false }), true, "/compact and dev-flow's own idle compaction get the state block too");
+	assert.equal(shouldTakeOverCompaction({ reason: "overflow", bound: true, inFlight: false }), true, "a returned summary keeps pi's retry — only cancel would drop it");
 	assert.equal(shouldTakeOverCompaction({ reason: "threshold", bound: false, inFlight: false }), false, "no flow bound — nothing flow-aware to say");
 	assert.equal(shouldTakeOverCompaction({ reason: "threshold", bound: true, inFlight: true }), false, "no stacked compactions");
 });
 
+test("stripFlowTail: the previous summary goes to the summarizer without dev-flow's older state and core", () => {
+	assert.equal(stripFlowTail(`prose\n---\n${STATE_BLOCK_MARK}\n- feature x — stage: plan\n\n${CORE_IN_SUMMARY}\ncore`), "prose");
+	assert.equal(stripFlowTail("prose only"), "prose only");
+	assert.equal(stripFlowTail(undefined), undefined);
+});
 
 // ---------------------------------------------------------------- flow-guard rules
 

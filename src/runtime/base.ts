@@ -298,6 +298,9 @@ export const sessionKey = (ctx: { cwd: string; sessionManager?: { getSessionId()
 	ctx.sessionManager?.getSessionId() ? `sid:${ctx.sessionManager.getSessionId()}` : `cwd:${ctx.cwd}`;
 /** Sessions with a dev-flow-initiated compaction in flight (prevents stacked compactions). */
 export const compacting = new Set<string>();
+/** Sessions whose compaction summary dev-flow is writing right now (session_before_compact) — its own guard:
+ *  `compacting` is set by dev-flow's idle compaction, which the takeover must still write. */
+export const takingOver = new Set<string>();
 /** Sessions that already received the skill's always-on core this session. The `dev-flow-skill`
  *  entry records the injection in the session branch, so /reload, resume and fork restore the fact
  *  instead of paying ~1k tokens a second time. */
@@ -406,6 +409,7 @@ export const writeClaim = (root: string, slug: string, key: string) =>
 export function releaseSession(root: string, key: string): void {
 	bindings.delete(key);
 	compacting.delete(key);
+	takingOver.delete(key);
 	coreInjected.delete(key);
 	coreStale.delete(key);
 	if (!existsSync(dfDir(root))) return;
@@ -428,13 +432,19 @@ export const flowCompactInstructions = (st: FlowState) =>
 	`dev-flow feature "${st.slug}", stage "${st.stage}" — flow state is persisted on disk (state.json, plan/). Preserve verbatim: operator answers not yet recorded by a gate, reasons for uncommitted changes, and the exact next action from the last exchange.`;
 
 /**
- * Flow-aware self-compaction at safe points: called after a successful gate (state just hit disk),
- * at every turn_end and when a run settles. Only fires within COMPACT_MARGIN of pi's own threshold
- * (computed with the *effective* reserveTokens — settings + model overrides, like pi does) and
- * never while chat-only state is pending (open dialog, undigested plan) — see shouldSelfCompact.
+ * Flow-aware self-compaction while the session is idle: when a run settles, and after the operator's own
+ * /flow command. Only fires within COMPACT_MARGIN of pi's own threshold (computed with the *effective*
+ * reserveTokens — settings + model overrides, like pi does) and never while chat-only state is pending
+ * (open dialog, undigested plan) — see shouldSelfCompact. Doing it now saves the operator's next message
+ * the wait for pi's pre-prompt compaction.
+ *
+ * Never while the agent runs: pi's compact() opens with abort(), which stopped the run and left a yolo flow
+ * idle until the operator spoke (lettuce, four times). Mid-run, pi compacts between turns by itself without
+ * stopping anything, and the session_before_compact takeover makes that summary flow-aware.
  */
 export function maybeCompactNow(ctx: ExtensionContext, root: string): void {
 	if (!initiated(root)) return;
+	if (!(ctx.isIdle?.() ?? true)) return;
 	const u = ctx.getContextUsage?.(); // minimal/fake contexts may lack usage info — treat as unknown
 	if (!u || u.tokens === null) return;
 	const key = sessionKey(ctx);

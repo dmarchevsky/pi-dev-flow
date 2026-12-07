@@ -3100,11 +3100,28 @@ export function shouldSelfCompact(
 }
 
 /**
- * Forced pi compaction that dev-flow should take over and redo with flow-aware instructions:
- * only the threshold path — overflow must keep pi's compact-and-retry, manual is the operator's or ours.
+ * A compaction of a bound flow that dev-flow writes itself: flow-aware instructions, then the state block
+ * and the skill core. Every reason — pi's threshold (mid-run, between turns), overflow recovery (returning a
+ * summary keeps pi's retry; only `cancel` would drop it), and manual: the operator's /compact (their words
+ * lead the instructions) and dev-flow's own idle compaction, which was the one compaction left without the
+ * state block. Not while a takeover of the same session is already writing one.
  */
 export function shouldTakeOverCompaction(d: { reason: "manual" | "threshold" | "overflow"; bound: boolean; inFlight: boolean }): boolean {
-	return d.reason === "threshold" && d.bound && !d.inFlight;
+	return d.bound && !d.inFlight;
+}
+
+/** Where dev-flow's tail of a compaction summary starts: the state block, then the skill core. */
+export const STATE_BLOCK_MARK = "[dev-flow state on disk — authoritative; where the summary above disagrees, this wins]";
+
+/** Heads the skill core a takeover appends after the state block: session_compact reads it to know the core survived. */
+export const CORE_IN_SUMMARY = "[dev-flow playbook core — your ground rules, carried through the compaction]";
+
+/** A summary without dev-flow's tail: the summarizer updating a previous summary must not read an older
+ *  "authoritative" state as input — the new tail is written from the disk afterwards. */
+export function stripFlowTail(summary: string | undefined): string | undefined {
+	if (summary === undefined) return undefined;
+	const i = summary.indexOf(`\n---\n${STATE_BLOCK_MARK}`);
+	return i < 0 ? summary : summary.slice(0, i);
 }
 
 /** The playbook's merge style spelled for a hint: "" when the project has no policy. */
@@ -3123,9 +3140,14 @@ export function compactionStateBlock(state: FlowState, cfg: Config): string {
 	return [
 		"",
 		"---",
-		"[dev-flow state on disk — authoritative; where the summary above disagrees, this wins]",
+		STATE_BLOCK_MARK,
 		`- feature ${state.slug}${state.patch ? " (patch)" : state.docs ? " (docs)" : ""}${state.ui ? " (UI)" : ""} — stage: ${state.stage}${state.branch ? `, branch ${state.branch}` : ""}`,
+		...(state.aborted ? [`- ABORTED ${state.aborted}: work stopped — nothing to do until the operator resumes it (flow use ${state.slug})`] : []),
 		`- approvals recorded: ${approvals.length ? approvals.join(", ") : "none"}`,
+		...(state.yolo ? ["- yolo: the operator's yolo stands — it pre-confirms later checkpoints (the playbook may stop it at one); checks and guardrails still apply"] : []),
+		...(state.pendingAsk ? [`- waiting on the operator: ${state.pendingAsk} — asked and not answered yet`] : []),
+		...(state.versionChoice ? [`- release call: ${state.versionChoice}`] : []),
+		...(state.jira ? [`- Jira: ${state.jira.key} is linked — stage moves sync its status`] : []),
 		`- checks: ${checks.length ? checks.join(", ") : "none recorded"}`,
 		`- next: ${nextHint(state, cfg)}`,
 	].join("\n");

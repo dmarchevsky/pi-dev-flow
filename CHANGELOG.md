@@ -4,6 +4,11 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+### Fixed
+- **A flow no longer stalls after a compaction.** dev-flow compacted at "safe points" while the agent was still working, and pi's compaction stops a running agent first. Nothing started it again, so a yolo flow sat idle until you said "Continue". This happened four times in three weeks of lettuce sessions. pi already compacts between turns without stopping the run, so dev-flow now leaves mid-run compaction to pi. It compacts by itself only once a run has ended.
+- **Every compaction of a bound flow keeps the flow's state.** Before, only pi's threshold compactions got dev-flow's summary with the state from disk. dev-flow's own compactions, your `/compact` and overflow recovery got a plain summary. Now all of them do, and your `/compact` instructions come first. The state now also says whether a yolo stands, which question is waiting on you, the release call, the linked Jira issue, and whether the flow was aborted.
+- **The ground rules survive a mid-run compaction.** They ride in the summary, so a long run no longer goes on without them until you next speak. An older summary's state is no longer fed back to the summarizer as input.
+
 ## [0.108.4] - 2026-12-07
 
 ### Fixed

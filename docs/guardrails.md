@@ -85,12 +85,19 @@ refuse calls without a timeout instead.
 If your project ships its own `flow` binary, call it by path or through `npx`.
 
 **The rules reach the agent.** Pi loads a skill only when the model decides to read it. So dev-flow
-injects the ground rules (about a thousand tokens) into each session once, and again after a
-compaction removes them. Each stage then names the one reference file it needs.
+injects the ground rules (about a thousand tokens) into each session once. A compaction dev-flow
+writes carries them in its summary; after any other, the next run gets them again. Each stage then
+names the one reference file it needs.
 
-**Compaction is flow-aware.** dev-flow uses your effective `reserveTokens`. When Pi compacts anyway,
-dev-flow redoes the compaction with flow-aware summary instructions. If auto-compaction is off in
-your settings, dev-flow leaves it off.
+**Compaction is flow-aware.** dev-flow writes the summary of every compaction of a bound flow, whether
+Pi compacts mid-run at its threshold, recovers from an overflow, or you run `/compact` (your
+instructions come first). The summary ends with the flow's state as the disk holds it: stage,
+approvals, a standing yolo, the question waiting on you, the release call, checks and the next step.
+The ground rules come after that. Mid-run, Pi compacts between turns and the agent carries on.
+dev-flow never compacts a running agent itself, since that would stop the run. When a run has
+ended near the threshold, dev-flow compacts while you read, so your next message doesn't wait for
+it. It uses your effective `reserveTokens`, and if auto-compaction is off in your settings,
+dev-flow leaves it off.
 
 ## Status bar
 
