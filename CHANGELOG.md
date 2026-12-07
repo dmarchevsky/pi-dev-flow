@@ -4,6 +4,10 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.108.0] - 2026-12-07
+
+**dev-flow in pi-web's own controls: a `/flow board` tab to review plans with their mockups and answer checkpoints in one click.**
+
 ### Added
 - **`/flow board` in pi-web.** A tab beside the chat lists every open flow and shows the one on show with its plan, mockups inline, and the checklist of the question it waits on. A waiting checkpoint gets **Yes**, **No, with this reason** and **Yolo** buttons. A click is sent as your own chat message, so it counts as your answer, and a click on a question that has since moved on is dropped. Uses pi-web 0.21's web cards for extensions; the pi CLI shows the same list as text.
 - **`flow` calls render as a card in pi-web**: the stage as a step bar, the result's lines, and the question waiting. Display only — gate calls still never wait on a dialog.
