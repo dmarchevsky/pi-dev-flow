@@ -22,7 +22,7 @@ import { verificationSection } from "../src/runtime/publish.ts";
 type Handler = (event: { toolName?: string; input?: Record<string, unknown> }, ctx: unknown) => Promise<{ block?: boolean; reason?: string } | undefined>;
 
 interface Stub {
-	cmds: Record<string, { handler: (args: string, ctx: unknown) => Promise<void> }>;
+	cmds: Record<string, { handler: (args: string, ctx: unknown) => Promise<void>; complete?: (prefix: string) => unknown }>;
 	tools: Record<string, { execute: (...a: unknown[]) => Promise<{ content: [{ text: string }] }> }>;
 	handlers: Record<string, Handler[]>;
 	/** What the extension recorded with appendEntry — a restored session replays it as its branch. */
@@ -65,8 +65,9 @@ function makePi(opts: { review?: boolean } = {}): Stub & ((...a: never[]) => voi
 	let cmdCtx: { notices?: string[]; sent?: { triggerTurn?: boolean }[] } | undefined; // last command's ctx — sendMessage output lands in its notices
 	const api = {
 		registerCommand: (n: string, o: unknown) => {
-			const cmd = o as { handler: (a: string, c: unknown) => Promise<void> };
+			const cmd = o as { handler: (a: string, c: unknown) => Promise<void>; getArgumentCompletions?: (p: string) => unknown };
 			stub.cmds[n] = {
+				complete: cmd.getArgumentCompletions,
 				handler: async (a: string, c: unknown) => {
 					cmdCtx = c as { notices?: string[]; sent?: { triggerTurn?: boolean }[] };
 					if (autoReview && n === "flow" && /^(release|verify)(\s|$)/.test(a.trim())) markReviewed((c as { cwd: string }).cwd);
@@ -168,6 +169,7 @@ test("pi-web cards: the flow tool's card is registered; /flow board claims a pan
 		pi.events.filter((e) => e.channel === "pi-web/v1/tool-card").map((e) => e.data),
 		[{ tool: "flow", entry: "./web/flow-card.ts" }],
 	);
+	assert.deepEqual((pi.cmds.flow.complete?.("bo") as { value: string }[]).map((i) => i.value), ["board"], "typing /flow bo offers board");
 	const repo = makeRepo();
 	initPlaybook(repo);
 	await pi.cmds.flow.handler("start demo", makeCtx(repo));

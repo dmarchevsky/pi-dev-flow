@@ -111,7 +111,8 @@ can click to see the other open flows. `flow status` spells all of it out.
 pi-web 0.21 and later draw dev-flow's own cards (pi-web's web cards for extensions). The pi CLI shows
 the same information as text.
 
-- **`/flow board`** opens a tab beside the chat. It lists every open flow. For the flow on show (the
+- **`/flow board`** opens a tab beside the chat. Typing `/flow ` lists it with the other subcommands,
+  in pi-web's composer and in the pi CLI alike. It lists every open flow. For the flow on show (the
   one you pick, else the session's own) it shows its stage, the checklist for the question it waits on,
   and the plan with its mockups inline. The session stays free while the tab is open, and the tab
   updates after each turn.
