@@ -4,6 +4,8 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.108.4] - 2026-12-07
+
 ### Fixed
 - **Answering a checkpoint the agent asked in chat no longer gets refused.** An agent often asks `Release?` (or Approve?/Verified?/Finish?) in its own closing message before running the gate. Your answer then came before the gate's formal question, so `--confirmed` was refused as "a word given before the question" and you had to answer twice. dev-flow now notes the checkpoint the agent's closing message asks, and your next message answers the gate that asks the same word. A question asked in chat answers only that word, and only once.
 
