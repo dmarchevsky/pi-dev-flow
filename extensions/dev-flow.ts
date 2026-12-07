@@ -42,7 +42,7 @@ import { mirrorClosingMessage, disarmWatch, jiraSeams, resetJiraClients } from "
 import { bearer, loadCreds, normSite, saveCreds } from "../src/jira/creds.ts";
 import { JiraClient, MCP_URL } from "../src/jira/client.ts";
 import type { Relay } from "../src/jira/sync.ts";
-import { grantCheck, grantRecord, isFriction, lastOperatorText, newGrantLedger, operatorMessageCount, type RefusalStreak } from "../src/runtime/grants.ts";
+import { grantCheck, grantNoteChatAsk, grantRecord, isFriction, lastOperatorText, newGrantLedger, operatorMessageCount, type RefusalStreak } from "../src/runtime/grants.ts";
 import { PIWEB_SUBAGENT, WORKER_TOOLS, piwebLiveClaim, piwebStamp, piwebWorkerMeta, reflectSeams, sessionHeaders, stageWorkerSpawn, workerName, workerSessions, workerTiming, writeTranscriptDigests } from "../src/runtime/workers.ts";
 export { compactionTakeover } from "../src/runtime/base.ts";
 export { reflectSeams, stageWorkerSpawn, workerTiming } from "../src/runtime/workers.ts";
@@ -819,6 +819,8 @@ export default function devFlow(pi: ExtensionAPI) {
 		maybeCompactNow(ctx, root);
 		// the agent stopped: whatever it closed on is waiting for the operator — mirror it to the linked issue
 		if (!initiated(root) || isWorkerSession(ctx)) return;
+		// a checkpoint asked in chat stands from here: the operator's answer counts even when the gate asks after it
+		grantNoteChatAsk(sessionKey(ctx), closingText(ctx), operatorMessageCount((() => { try { return ctx.sessionManager?.getBranch(); } catch { return null; } })()), grantLedger);
 		const cfg = loadProject(dfDir(root)).cfg;
 		const st = cfg.jira ? boundFeature(root, sessionKey(ctx)) : null;
 		if (!st?.jira) return;

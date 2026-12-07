@@ -13,8 +13,13 @@
  *  (gh#203), and those bind the same way — a re-run of the gate that asked, carrying any of them, needs
  *  an operator message after the question.
  *
- *  It never decides what the operator meant — one message after the question is all it asks for. A
- *  session it cannot read (no session manager) is not checked. Pure module: no pi imports. */
+ *  It never decides what the operator meant — one message after the question is all it asks for. The question
+ *  counts from when the operator first saw it: an agent often asks a checkpoint in its own closing message
+ *  before it runs the gate, and the gate's formal question then comes after the operator's answer (LET-13:
+ *  "release" refused, asked again). So a checkpoint word the agent's closing message asks is noted too
+ *  (grantNoteChatAsk), and an operator message after it answers the gate that asks the same word.
+ *
+ *  A session it cannot read (no session manager) is not checked. Pure module: no pi imports. */
 import { NEEDS_OPERATOR } from "../core.ts";
 
 /** Operator messages in a session branch, or null when the branch cannot be read. */
@@ -54,13 +59,30 @@ export function namesReleaseCall(words: string | null, choice: string): boolean 
 }
 
 export interface GrantLedger {
-	/** per session: the gate that last asked for the operator's word, and the operator-message count then */
-	asked: Map<string, { sub: string; users: number }>;
+	/** per session: the gate that last asked for the operator's word, the word it asked, and the operator-message count then */
+	asked: Map<string, { sub: string; users: number; word?: string }>;
 	/** per session + slug: the operator-message count when start created the feature */
 	started: Map<string, number>;
+	/** per session: the checkpoint word the agent's last closing message asked in chat, and the operator-message count then */
+	chatAsked: Map<string, { word: string; users: number }>;
 }
 
-export const newGrantLedger = (): GrantLedger => ({ asked: new Map(), started: new Map() });
+export const newGrantLedger = (): GrantLedger => ({ asked: new Map(), started: new Map(), chatAsked: new Map() });
+
+/** The checkpoint words an agent asks in chat: a gate's word, not any question. */
+const CHECKPOINT = /\b(Approve|Verified|Release|Finish)\?/g;
+
+/** The word a NEEDS-OPERATOR result asks for, if it names one. */
+const askedWord = (text: string): string | undefined => new RegExp(`^${NEEDS_OPERATOR} ([A-Z][\\w -]*\\?)`).exec(text)?.[1];
+
+/** Note the checkpoint the agent's closing message asks in chat (its last one), or forget the last when it asks
+ *  none: the question stands from here, for the gate that asks the same word once the operator answers. */
+export function grantNoteChatAsk(key: string, text: string, users: number | null, ledger: GrantLedger): void {
+	if (users === null) return;
+	const words = [...text.matchAll(CHECKPOINT)].map((m) => `${m[1]}?`);
+	if (words.length) ledger.chatAsked.set(key, { word: words[words.length - 1], users });
+	else ledger.chatAsked.delete(key);
+}
 
 const ASKS_FOR_WORD = /operator-granted|operator's (?:explicit )?word|the operator must grant/;
 /** Mode flags that loosen a gate and need a grant of their own. --ui only tightens one; --patch and --docs
@@ -79,7 +101,10 @@ export function grantCheck(args: readonly string[], key: string, users: number |
 	if (users === null || !answers.length) return null;
 	const sub = args[0] ?? "";
 	const asked = ledger.asked.get(key);
-	if (asked && asked.sub === sub && users <= asked.users)
+	// asked in chat before the gate asked: an operator message after the chat question answers it
+	const chat = ledger.chatAsked.get(key);
+	const answeredInChat = !!asked?.word && chat?.word === asked.word && users > chat.users;
+	if (asked && asked.sub === sub && users <= asked.users && !answeredInChat)
 		return `${NEEDS_OPERATOR} no operator message since flow ${sub} asked for their word — ${answers.join(" ")} records the operator's answer in chat, it is not yours to give. A word given before the question does not count, so re-running now is refused again: ask in chat, stop, and re-run once they reply (gh#190)`;
 	if (sub === "start" && args.includes("--confirmed") && args.some((a) => MODE_FLAGS.includes(a))) {
 		const at = ledger.started.get(`${key}\u0000${slugOf(args)}`);
@@ -97,10 +122,15 @@ export function grantRecord(args: readonly string[], key: string, users: number 
 	// operator's word (a real failure's way forward), which must not turn the resume into a question
 	const resumable = /(?:^|\n)publish (?:stopped|waiting) —/.test(res.text);
 	if (res.isError && !resumable && (res.text.startsWith(NEEDS_OPERATOR) || ASKS_FOR_WORD.test(res.text))) {
-		ledger.asked.set(key, { sub, users });
+		ledger.asked.set(key, { sub, users, word: askedWord(res.text) });
 		return;
 	}
-	if (!res.isError && ledger.asked.get(key)?.sub === sub) ledger.asked.delete(key);
+	if (!res.isError && ledger.asked.get(key)?.sub === sub) {
+		// the question was answered: neither it nor the chat question before it answers a later one
+		const word = ledger.asked.get(key)?.word;
+		ledger.asked.delete(key);
+		if (word && ledger.chatAsked.get(key)?.word === word) ledger.chatAsked.delete(key);
+	}
 	if (!res.isError && sub === "start" && /\bstarted at stage\b/.test(res.text)) ledger.started.set(`${key}\u0000${slugOf(args)}`, users);
 }
 
