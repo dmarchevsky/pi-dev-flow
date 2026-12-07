@@ -4,7 +4,7 @@
  *  the forge whether it is already done, so a re-run resumes and a step done by hand is accepted. */
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { newestTaggedVersion, parseVersion, pickReleaseNotes, prepOnlyChange, releaseCallProof, sq } from "../core.ts";
+import { newestTaggedVersion, parseVersion, pickReleaseNotes, prepOnlyChange, releaseCallProof, reqList, sq } from "../core.ts";
 import type { Config, FlowState } from "../core.ts";
 import { featDir, gateCwd, mergeBase, releaseTags, sh, tail, writeState } from "./base.ts";
 
@@ -213,7 +213,7 @@ export function verificationSection(state: FlowState): string {
 	const c = state.verifyChecks ?? [];
 	if (!c.length) return "";
 	const mark = (r: string) => (r === "pass" ? "checked by flow verify" : r === "looked" ? "looked at by the operator" : r === "owed" ? "**owed** — nobody looked (yolo)" : "**deferred**");
-	return `\n\n## Verification\n\n${c.map((x) => `- [${x.result === "pass" || x.result === "looked" ? "x" : " "}] ${x.kind}${x.reqs.length ? ` ${x.reqs.join(",")}` : ""}: ${x.text}${x.why ? ` (${x.why})` : ""} — ${mark(x.result)}`).join("\n")}${state.verifiedHead ? `\n\nVerified over ${state.verifiedHead.slice(0, 12)}.` : ""}`;
+	return `\n\n## Verification\n\n${c.map((x) => `- [${x.result === "pass" || x.result === "looked" ? "x" : " "}] ${x.kind}${x.reqs.length ? ` ${reqList(x.reqs)}` : ""}: ${x.text}${x.why ? ` (${x.why})` : ""} — ${mark(x.result)}`).join("\n")}${state.verifiedHead ? `\n\nVerified over ${state.verifiedHead.slice(0, 12)}.` : ""}`;
 }
 
 async function prBodyText(root: string, cwd: string, cfg: Config, state: FlowState): Promise<string> {

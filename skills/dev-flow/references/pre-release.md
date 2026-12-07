@@ -21,6 +21,11 @@ and settle the scheme with the operator; never invent one.
      does not answer it).
      `flow release` refuses while that re-verify is unanswered.
 2. **Docs**: update them to match the change.
+   - **OpenSpec project**: `flow spec sync` folds the change's deltas into
+     the worktree's `openspec/specs/` (from the default branch's baseline,
+     with `openspec archive`) and commits it — the baseline ships with the
+     feature. Run it again after any edit to the change; `flow release`
+     refuses a change that moved since. Never edit `openspec/specs/` by hand.
 3. **Changelog + bump** — manifest, changelog heading and tag must agree;
    commit the prep on the feature branch. The release call made at Approve?
    decides which: its kind of step, counted from the newest tag (the gate

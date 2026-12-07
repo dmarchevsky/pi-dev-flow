@@ -3,6 +3,7 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, rmSync, sta
 import { createServer } from "node:net";
 import { freemem } from "node:os";
 import path from "node:path";
+import { readPlan } from "./plandoc.ts";
 import { skipsChecks, perFlowDev, tierOneChecks, parsePlanVerify, type PlanVerify, AGENT_MARK, checkFingerprint, DEFAULTS, failTail, freshenChecks, healthProbe, prepOnlyChange, listFiles, needsOperator, newestTaggedVersion, parseVersion, sq, validSlug, formatSize, sideBySide, pidAlive, type BranchState, type Config, type DevSlot, type FlowState, type StageCheck } from "../core.ts";
 import { loadProject } from "../projectmd.ts";
 import { agentText, presentGate, type GateView, type StageFacts } from "../present.ts";
@@ -21,7 +22,7 @@ export function devEnv(root: string, state: FlowState, cfg: Config): Record<stri
 	// per-flow: every instance is the flow's own, the first port included — an empty suffix there would be the
 	// compose project of the operator's own stack
 	const side = per || (state.devPort !== undefined && state.devPort !== cfg.devPort);
-	const profiles = readPlanVerify(root, state.slug)?.profiles ?? [];
+	const profiles = readPlanVerify(root, state)?.profiles ?? [];
 	return {
 		...featureEnv(root, state),
 		...(port !== undefined ? { DEV_FLOW_PORT: String(port) } : {}),
@@ -35,10 +36,10 @@ export function devEnv(root: string, state: FlowState, cfg: Config): Record<stri
 /** A per-flow instance's throwaway data: made before its deploy, removed when it is brought down. */
 export const devDataDir = (root: string, slug: string) => path.join(featDir(root, slug), "dev-data");
 
-/** The flow's plan/plan.md flow-verify block, or null (no plan, no block). */
-export function readPlanVerify(root: string, slug: string): PlanVerify | null {
+/** The flow's plan's flow-verify block (plan.md, or the OpenSpec change's tasks.md), or null (no plan, no block). */
+export function readPlanVerify(root: string, state: Pick<FlowState, "slug" | "specs">): PlanVerify | null {
 	try {
-		return parsePlanVerify(readFileSync(path.join(featDir(root, slug), "plan", "plan.md"), "utf8"));
+		return readPlan(root, state).verify;
 	} catch {
 		return null;
 	}
@@ -629,8 +630,8 @@ export async function stageFacts(root: string, state: FlowState, cfg: Config): P
 	const f: StageFacts = {};
 	if (state.stage === "plan") {
 		const planDir = path.join(featDir(root, state.slug), "plan");
-		const planMd = path.join(planDir, "plan.md");
-		f.plan = existsSync(planMd) ? (/\bdraft\b/i.test(readFileSync(planMd, "utf8").slice(0, 400)) ? "draft" : "written") : "missing";
+		const plan = readPlan(root, state);
+		f.plan = plan.exists ? (plan.draft ? "draft" : "written") : "missing";
 		if (state.ui) {
 			const files = listFiles(planDir);
 			const html = files.filter((x) => x.startsWith("mockups/") && x.endsWith(".html"));

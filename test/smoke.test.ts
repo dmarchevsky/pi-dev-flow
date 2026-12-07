@@ -15,7 +15,8 @@ import { tagNotesCommand } from "../src/core.ts";
 import { publishWait } from "../src/runtime/publish.ts";
 import { bindings } from "../src/runtime/base.ts";
 import { commandish, viewHeader, type GateView } from "../src/present.ts";
-import { MIN_PLAN, spec } from "./helpers/spec.ts";
+import { MIN_PLAN, change, spec } from "./helpers/spec.ts";
+import { specSyncOwed } from "../src/runtime/ship.ts";
 import { verificationSection } from "../src/runtime/publish.ts";
 
 type Handler = (event: { toolName?: string; input?: Record<string, unknown> }, ctx: unknown) => Promise<{ block?: boolean; reason?: string } | undefined>;
@@ -5473,4 +5474,78 @@ test("behaviour committed after the review re-arms it before Verified?; docs aft
 	assert.match(re.content[0].text, /commits since the review \([0-9a-f]{7}\) change feature\.ts — the review covers the tree it read/);
 	await flow(["review", "done", "PASS — feature.ts reviewed"]);
 	assert.ok(!(await flow(["verify"])).isError);
+});
+
+/** Write an OpenSpec change into a feature's plan/ (replacing what is there). */
+function writeChange(repo: string, slug: string, files: Record<string, string>) {
+	const dir = path.join(repo, ".dev-flow", slug, "plan");
+	rmSync(dir, { recursive: true, force: true });
+	for (const [f, text] of Object.entries(files)) {
+		mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+		writeFileSync(path.join(dir, f), text);
+	}
+}
+
+test("specs = openspec: init sets OpenSpec up, Approve? validates the change, spec sync folds it into the committed baseline", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	const init = await flow(["init", "--write", TEST_MD.replace("## implement", "## plan\n\n```flow\nspecs = openspec\n```\n\n## implement"), "--track"]);
+	assert.ok(!init.isError, init.content[0].text);
+	assert.ok(existsSync(path.join(repo, "openspec", "config.yaml")), `openspec init ran: ${init.content[0].text}`);
+	assert.match(readFileSync(path.join(repo, ".gitignore"), "utf8"), /^openspec\/changes\/$/m);
+	const tracked = execFileSync("git", ["-C", repo, "ls-files"], { encoding: "utf8" });
+	assert.match(tracked, /^openspec\/config\.yaml$/m, "the setup was committed with the playbook");
+	assert.doesNotMatch(tracked, /^openspec\/changes\//m);
+
+	await flow(["start", "dark"]);
+	const st0 = JSON.parse(readFileSync(path.join(repo, ".dev-flow", "dark", "state.json"), "utf8"));
+	assert.equal(st0.specs, "openspec", "the flow plans as OpenSpec for its whole life");
+	// dev-flow's own check: a requirement the verify block never names
+	writeChange(repo, "dark", change({ reqs: ["Theme selection", "Theme persistence"], steps: ['look "Theme selection": it toggles'] }));
+	const cov = await flow(["approve", "--confirmed"]);
+	assert.ok(cov.isError && /"ui-theme\/Theme persistence" has no verify step/.test(cov.content[0].text), cov.content[0].text);
+	// openspec validate --strict: a requirement with no scenario
+	const files = change({ reqs: ["Theme selection", "Theme persistence"] });
+	files["specs/ui-theme/spec.md"] = files["specs/ui-theme/spec.md"].replace(/#### Scenario: Theme persistence works\n- \*\*WHEN\*\* the user asks for it\n- \*\*THEN\*\* it happens\n/, "");
+	writeChange(repo, "dark", files);
+	const noScen = await flow(["approve", "--confirmed"]);
+	assert.ok(noScen.isError && /openspec validate: .*Theme persistence.*scenario/.test(noScen.content[0].text), noScen.content[0].text);
+	assert.ok(!existsSync(path.join(repo, "openspec", "changes", "dark")), "validation never stages into the repo's own openspec/changes/");
+	writeChange(repo, "dark", change({ reqs: ["Theme selection", "Theme persistence"] }));
+	const ok = await flow(["approve", "--confirmed"]);
+	assert.ok(!ok.isError, ok.content[0].text);
+	const st1 = JSON.parse(readFileSync(path.join(repo, ".dev-flow", "dark", "state.json"), "utf8"));
+	assert.deepEqual(Object.keys(st1.approvedReqs), ["ui-theme/Theme selection", "ui-theme/Theme persistence"]);
+
+	// the guard: the baseline is written by flow spec sync alone
+	const guard = pi.handlers.tool_call[0];
+	const wt = path.join(repo, ".dev-flow", "dark", "worktree");
+	const g = await guard({ toolName: "write", input: { path: path.join(wt, "openspec", "specs", "ui-theme", "spec.md"), content: "x" } }, ctx);
+	assert.ok(g?.block && /flow spec sync/.test(g.reason ?? ""), JSON.stringify(g));
+	const gb = await guard({ toolName: "bash", input: { command: `cd ${wt} && openspec archive dark --yes`, timeout: 60 } }, ctx);
+	assert.ok(gb?.block, JSON.stringify(gb));
+
+	assert.match(specSyncOwed(repo, st1) ?? "", /not folded into the baseline yet/);
+	writeFileSync(path.join(wt, "work.txt"), "dark\n");
+	commitWt(repo, "dark");
+	const sync = await flow(["spec", "sync"]);
+	assert.ok(!sync.isError, sync.content[0].text);
+	assert.match(sync.content[0].text, /spec sync: 2 added — committed/);
+	const baseline = readFileSync(path.join(wt, "openspec", "specs", "ui-theme", "spec.md"), "utf8");
+	assert.match(baseline, /### Requirement: Theme persistence/);
+	assert.equal(execFileSync("git", ["-C", wt, "status", "--porcelain"], { encoding: "utf8" }).trim(), "", "the fold is committed, the staged change gone");
+	assert.match(execFileSync("git", ["-C", wt, "log", "-1", "--format=%s"], { encoding: "utf8" }), /spec: fold dark into the OpenSpec baseline/);
+	assert.doesNotMatch(execFileSync("git", ["-C", wt, "ls-files"], { encoding: "utf8" }), /openspec\/changes\//);
+	const st2 = JSON.parse(readFileSync(path.join(repo, ".dev-flow", "dark", "state.json"), "utf8"));
+	assert.equal(specSyncOwed(repo, st2), null);
+	// a second sync folds from the default branch's baseline again — never ADDED twice
+	const again = await flow(["spec", "sync"]);
+	assert.ok(!again.isError, again.content[0].text);
+	assert.match(again.content[0].text, /nothing to commit/);
+	// the change moves after the fold: release would refuse until it is folded again
+	writeChange(repo, "dark", change({ reqs: ["Theme selection", "Theme persistence"], text: "The app SHALL follow the system theme." }));
+	assert.match(specSyncOwed(repo, st2) ?? "", /moved since flow spec sync/);
+	assert.match((await flow(["spec"])).content[0].text, /moved since flow spec sync/);
 });

@@ -1,6 +1,6 @@
 {
 	"name": "pi-dev-flow",
-	"version": "0.104.1",
+	"version": "0.105.0",
 	"description": "Enforced feature workflow for Pi: plan → implement → pre-release → release, gated checkpoints, self-improvement reflections, one git worktree per feature, changelog + publish as part of the release",
 	"type": "module",
 	"keywords": [
@@ -21,7 +21,7 @@
 	"license": "MIT",
 	"repository": "https://github.com/dmarchevsky/pi-dev-flow",
 	"engines": {
-		"node": ">=22.19.0"
+		"node": ">=22.20.0"
 	},
 	"files": [
 		"extensions/",
@@ -60,5 +60,8 @@
 	"scripts": {
 		"build": "tsc --noEmit",
 		"test": "node --test"
+	},
+	"dependencies": {
+		"@fission-ai/openspec": "^2.3.0"
 	}
 }

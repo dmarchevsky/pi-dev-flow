@@ -92,7 +92,10 @@ project command and asks only the question.
 - **Same feature, more scope** → stay here, add the new outcome as the next
   `R<n>. … (added mid-stage)` line under `## Requirements` with a verify step
   that proves it, implement, `flow check` again. Verified? names every
-  requirement added or changed since Approve?.
+  requirement added or changed since Approve?. OpenSpec project: add the
+  `### Requirement:` (with a scenario, `(added mid-stage)` in its text) to the
+  change's delta spec in `.dev-flow/<slug>/plan/specs/`, its step to
+  `tasks.md`'s flow-verify block, and tick `tasks.md` boxes as tasks land.
 - **Different problem** → once the operator agrees to split it, park it:
   `flow roadmap add "<title>" --slug=<new-slug> --brief=<notes>`; finish this
   feature, then `flow start <new-slug>` seeds its plan from the brief. Never

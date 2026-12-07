@@ -35,6 +35,8 @@ export interface Detection {
 		checks?: Record<string, string>;
 		/** flow-guard lines drafted under ## global (protect/forbid of secrets that exist on disk) */
 		guards?: string[];
+		/** `openspec` when the repo already holds an OpenSpec setup (openspec/config.yaml) */
+		specs?: "openspec";
 	};
 	report: string[]; // human lines: what was detected
 	missing: string[]; // command keys left empty (excluding setup)
@@ -86,6 +88,8 @@ export function detectProject(root: string, defaultBranch: string): Detection {
 	const guards = detectSecrets(root, report);
 	const changelog = detectChangelog(root, report);
 	detectPublish(root, ci, report, suggestions);
+	const openspec = existsSync(path.join(root, "openspec", "config.yaml"));
+	if (openspec) report.push("specs: openspec/config.yaml found → specs = openspec (plans are OpenSpec changes; openspec/specs/ is the committed baseline)");
 	const agentDocs = ["CLAUDE.md", "AGENTS.md", "CONTRIBUTING.md"].filter((f) => existsSync(path.join(root, f)));
 	if (agentDocs.length) report.push(`project docs: ${agentDocs.join(", ")} — read them for stage guidance and release rules worth moving into the playbook (proposed to the operator, never copied silently)`);
 	return {
@@ -96,6 +100,7 @@ export function detectProject(root: string, defaultBranch: string): Detection {
 			...(changelog !== undefined ? { changelog } : {}),
 			...(Object.keys(checks).length ? { checks } : {}),
 			...(guards.length ? { guards } : {}),
+			...(openspec ? { specs: "openspec" as const } : {}),
 		},
 		report,
 		missing,

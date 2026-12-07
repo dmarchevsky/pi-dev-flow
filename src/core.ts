@@ -75,6 +75,11 @@ export interface FlowState {
 	/** the plan's requirements as the operator approved them, id → text: a requirement added, reworded or dropped
 	 *  after Approve? is named at Verified?, so nobody verifies against a spec they never saw */
 	approvedReqs?: Record<string, string>;
+	/** `openspec`: this flow's plan is an OpenSpec change (playbook `specs = openspec` when it started) */
+	specs?: "openspec";
+	/** the change digest `flow spec sync` folded into the worktree's openspec/specs/ — Release? refuses when the
+	 *  change moved since (or was never folded) */
+	specSynced?: string;
 	/** what the last Verified? stands on, step by step: `pass` — the gate ran or found it; `looked` — the operator's
 	 *  word; `owed` — a look a yolo answered without anyone looking; `deferred` — a defer step, checked nowhere yet.
 	 *  Owed and deferred steps are named at Release?, in the PR body, on Jira and at finish. */
@@ -199,6 +204,8 @@ export interface JiraLink {
 	media?: { hash: string; id: string; collection: string; name: string; v: number }[];
 	/** the site refused an HTML comment body: plans go as markdown, their images attached as files */
 	htmlOff?: boolean;
+	/** openspec flows: digest of the change last attached as openspec-<slug>-*.md — the same change is never attached twice */
+	bundled?: string;
 	/** the plan iteration the link seeded from the issue (or the roadmap draft): not a plan worth posting yet */
 	seeded?: string;
 	/** sha1 of the last closing message mirrored — the same message is never posted twice */
@@ -247,6 +254,9 @@ export interface Config {
 	noDeployPaths?: string[];
 	/** Globs whose change needs the full redeploy (`devFull`). */
 	fullDeployPaths?: string[];
+	/** `openspec`: a code plan is an OpenSpec change in plan/ and its deltas fold into the committed openspec/specs/
+	 *  baseline at pre-release (src/openspec.ts); `plan` (default): plan/plan.md. */
+	specs?: "openspec" | "plan";
 	/** `required`: Approve? refuses a code plan with no flow-verify block (what the operator checks, deploy scope). */
 	verifySteps?: "required" | "optional";
 	release: { review: string; changelog?: string; releases?: boolean; artifact?: string; preflight?: string; merge?: MergeStyle | "any"; /** `until-release`: a standing yolo never answers Release? (gh#176) */ yolo?: "all" | "until-release"; /** `always`: finish runs the closing reflection even on a flow with no friction */ reflect?: "always" | "on-friction"; /** who decides versioned vs unreleased: asked with Verified? (`ask`, default) or fixed by the playbook (gh#198) */ version?: "ask" | "versioned" | "unversioned"; /** `on-change` (default): Release? answers itself when nothing but release prep changed since Verified? and the version choice is on record; `always` asks it every time (gh#198) */ ask?: "always" | "on-change"; /** `prep-skip` (default): green checks survive a commit that touches only release-prep files; `always` re-runs them */ recheck?: "always" | "prep-skip"; /** `on-change` (default): Finish? answers itself on a clean flow (quiet reflection, no open release items, nothing skipped); `always` asks it every time */ finish?: "always" | "on-change"; /** `gate` (default): on GitHub `flow release` pushes, opens the PR, waits for CI, merges and tags itself; `manual`: the agent runs those steps */ publish?: "gate" | "manual"; /** `ci` (default): the gate tags only once the merge commit's CI is green — a tag publishes from it (gh#271); `none`: tag right after the merge */ tagWait?: "ci" | "none" };
@@ -470,18 +480,23 @@ export function foreignWorktreeLinks(dfDir: string, slug: string, mockups: { fil
 	return out;
 }
 
-export function approveGate(state: FlowState, cfg: Config, planFiles: string[], planDoc?: string, foreignLinks: string[] = []): string[] {
+export function approveGate(state: FlowState, cfg: Config, planFiles: string[], planDoc?: string, foreignLinks: string[] = [], change?: { errors: string[] }): string[] {
 	const errs: string[] = [];
 	if (state.stage !== "plan") errs.push(`stage is "${state.stage}", approval only applies to "plan"`);
-	if (!state.patch && !state.docs && !planFiles.includes("plan.md"))
-		errs.push("plan/plan.md is missing — the plan IS plan.md (a preliminary direction belongs inside it, marked draft; a separate pre-plan/direction file does not open the gate)");
+	const main = change ? "proposal.md" : "plan.md";
+	if (!state.patch && !state.docs && !planFiles.includes(main))
+		errs.push(
+			change
+				? "plan/proposal.md is missing — the plan IS the OpenSpec change in plan/: proposal.md, design.md, tasks.md and specs/<capability>/spec.md (a preliminary direction belongs in proposal.md, marked draft)"
+				: "plan/plan.md is missing — the plan IS plan.md (a preliminary direction belongs inside it, marked draft; a separate pre-plan/direction file does not open the gate)",
+		);
 	if (state.ui && !planFiles.some((f) => matchesGlob(f, cfg.mockupGlobs)))
-		errs.push(`UI feature: plan/mockups/ must contain rendered screenshots matching ${cfg.mockupGlobs.join(", ")} (headless chromium, embedded in plan.md)`);
+		errs.push(`UI feature: plan/mockups/ must contain rendered screenshots matching ${cfg.mockupGlobs.join(", ")} (headless chromium, embedded in ${change ? "design.md" : "plan.md"})`);
 	if (state.ui && planDoc !== undefined) {
 		// ![alt](mockups/screen-390.png) with an optional "title" tolerated; matching is case-insensitive
 		const embeds = [...planDoc.matchAll(/!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)].map((m) => m[1].toLowerCase());
 		const unembedded = planFiles.filter((f) => IMG_EXT.test(f) && !embeds.some((e) => e === f.toLowerCase() || e.endsWith("/" + f.toLowerCase())));
-		if (unembedded.length) errs.push(`plan.md must embed every render — missing embed: ${unembedded.join(", ")} (write ![<screen> — width](mockups/<file>) under the screen's section, or delete the file if that screen/variant was dropped)`);
+		if (unembedded.length) errs.push(`${change ? "the change (design.md)" : "plan.md"} must embed every render — missing embed: ${unembedded.join(", ")} (write ![<screen> — width](mockups/<file>) under the screen's section, or delete the file if that screen/variant was dropped)`);
 		// the naming plan.md prescribes (screen.html → screen-<width>.png): a mockups/*.html with no
 		// embedded shot of its own was never rendered
 		const unrendered = planFiles
@@ -492,7 +507,9 @@ export function approveGate(state: FlowState, cfg: Config, planFiles: string[], 
 			});
 		if (unrendered.length) errs.push(`mockups without an embedded render — ${unrendered.join(", ")} (render each screen and name the shot after it: <screen>-<width>.png, or delete the html if that screen was dropped)`);
 	}
-	if (specFlow(state) && planDoc !== undefined) errs.push(...specErrors(planDoc).errors);
+	if (change) {
+		if (specFlow(state) && planDoc !== undefined) errs.push(...change.errors);
+	} else if (specFlow(state) && planDoc !== undefined) errs.push(...specErrors(planDoc).errors);
 	if (foreignLinks.length)
 		errs.push(`mockups link another feature's worktree — ${foreignLinks.join(", ")}: that branch drifts and is removed at its finish; at plan link the main checkout's stylesheet (this feature's worktree does not exist until approve) and re-render`);
 	return errs;
@@ -863,8 +880,14 @@ export function checklistHash(items: ChecklistItem[]): string {
 
 /** The files a release-prep commit is made of: the version manifest, the changelog, and npm's lock beside a package.json. */
 export function prepFiles(cfg: Config): Set<string> {
-	return new Set([cfg.versioning.file, cfg.release.changelog, cfg.versioning.file === "package.json" ? "package-lock.json" : ""].filter(Boolean) as string[]);
+	return new Set([cfg.versioning.file, cfg.release.changelog, cfg.versioning.file === "package.json" ? "package-lock.json" : "", cfg.specs === "openspec" ? OPENSPEC_BASELINE : ""].filter(Boolean) as string[]);
 }
+
+/** The committed OpenSpec baseline (playbook `specs = openspec`): `flow spec sync` folds a change into it at pre-release. */
+export const OPENSPEC_BASELINE = "openspec/specs";
+
+/** A path of the release-prep commit: a prep file, or one under a prep directory (the OpenSpec baseline). */
+export const isPrepFile = (prep: Set<string>, f: string): boolean => prep.has(f) || [...prep].some((p) => f.startsWith(`${p}/`));
 
 /** A path that ships no behaviour an operator's look at the running app could have judged: docs and tests. A
  *  commit touching only these after Verified? rides under that word (named in the release output) instead of
@@ -893,14 +916,22 @@ export interface VerifyItem {
 	text: string;
 }
 
+/** A requirement a step names: `R3` (a plan.md requirement) or `"Theme selection"` (an OpenSpec requirement, by name). */
+const STEP_REF = String.raw`(?:R\d+|"[^"\n]+")`;
+const STEP_RE = new RegExp(String.raw`^(run|test|look|defer)\b\s*((?:${STEP_REF}\s*,\s*)*${STEP_REF})?\s*(?:\(([^)]*)\))?\s*:\s*([\s\S]*)$`, "i");
+
 export function parseVerifyItem(step: string): VerifyItem {
-	const m = step.match(/^(run|test|look|defer)\b\s*((?:R\d+\s*,\s*)*R\d+)?\s*(?:\(([^)]*)\))?\s*:\s*([\s\S]*)$/i);
+	const m = step.match(STEP_RE);
 	if (!m) return { kind: "look", typed: false, reqs: [], text: step };
-	return { kind: m[1].toLowerCase() as StepKind, typed: true, reqs: m[2] ? m[2].split(/\s*,\s*/).map((r) => r.toUpperCase()) : [], why: m[3]?.trim() || undefined, text: m[4].trim() };
+	const reqs = m[2] ? [...m[2].matchAll(new RegExp(STEP_REF, "gi"))].map((x) => (x[0].startsWith('"') ? x[0].slice(1, -1).trim() : x[0].toUpperCase())) : [];
+	return { kind: m[1].toLowerCase() as StepKind, typed: true, reqs, why: m[3]?.trim() || undefined, text: m[4].trim() };
 }
 
+/** The requirements a step names, as written: `R1,R3`, or `"Theme selection","Theme sync"`. */
+export const reqList = (reqs: string[]) => reqs.map((r) => (/^R\d+$/.test(r) ? r : `"${r}"`)).join(",");
+
 /** How a step reads to a person: `look R1,R3: Settings → About shows 0.174.0`. */
-export const describeItem = (i: VerifyItem) => (i.typed ? `${i.kind}${i.reqs.length ? ` ${i.reqs.join(",")}` : ""}${i.why ? ` (${i.why})` : ""}: ${i.text}` : i.text);
+export const describeItem = (i: VerifyItem) => (i.typed ? `${i.kind}${i.reqs.length ? ` ${reqList(i.reqs)}` : ""}${i.why ? ` (${i.why})` : ""}: ${i.text}` : i.text);
 
 /** The plan's ```flow-verify block: how much the change needs deployed for the operator's look, the compose
  *  profiles it needs, and its steps — `steps` as written, `items` parsed. null when the plan has none. */
@@ -1039,7 +1070,7 @@ export function specDrift(approved: Record<string, string> | undefined, reqs: Sp
 
 /** The checks the operator's Verified? did not cover: looks a yolo answered unseen, and defer steps. */
 export function owedChecks(state: Pick<FlowState, "verifyChecks">): string[] {
-	return (state.verifyChecks ?? []).filter((c) => c.result === "owed" || c.result === "deferred").map((c) => `${c.result === "owed" ? "not looked at (yolo)" : `deferred${c.why ? ` — ${c.why}` : ""}`}: ${c.reqs.length ? `${c.reqs.join(",")} ` : ""}${c.text}`);
+	return (state.verifyChecks ?? []).filter((c) => c.result === "owed" || c.result === "deferred").map((c) => `${c.result === "owed" ? "not looked at (yolo)" : `deferred${c.why ? ` — ${c.why}` : ""}`}: ${c.reqs.length ? `${reqList(c.reqs)} ` : ""}${c.text}`);
 }
 
 /** A plan held to the spec shape: a code flow — not a patch, docs or fold flow, which carry no written plan of
@@ -1085,7 +1116,7 @@ export function deployScope(cfg: Config, changed: string[], planDeploy?: DeployS
  *  entry land after the checks by design, and re-running the whole suite over them proves nothing new. */
 export function prepOnlyChange(cfg: Config, changed: string[]): boolean {
 	const prep = prepFiles(cfg);
-	return changed.length > 0 && changed.every((f) => prep.has(f));
+	return changed.length > 0 && changed.every((f) => isPrepFile(prep, f));
 }
 
 /** Fingerprint of the worktree state a tier-1 check ran against: the caller composes the working
@@ -1576,11 +1607,11 @@ function redirectTarget(seg: string): string | null {
  *  playbook up is safety, prose about `cp` is not a write (#53), and the loose match both refused
  *  `jq -e .stage .dev-flow/x/state.json` and waved through `rm -rf .dev-flow/x`. Each caller asks about
  *  its own subject so the block message names what was actually touched. */
-function ownedWrite(seg: string, what: "state" | "playbook", flowState: boolean): boolean {
+function ownedWrite(seg: string, what: "state" | "playbook" | "openspec", flowState: boolean): boolean {
 	const stateNamed = (q: string): boolean => (flowState ? STATE_PATH.test(q) : STATE_PATH_ABS.test(q));
 	const owned = (p: string): boolean => {
 		const q = unquote(p);
-		return what === "playbook" ? PLAYBOOK_PATH.test(q) : stateNamed(q) || DF_FOLDER.test(q);
+		return what === "playbook" ? PLAYBOOK_PATH.test(q) : what === "openspec" ? OPENSPEC_OWNED.test(q) : stateNamed(q) || DF_FOLDER.test(q);
 	};
 	const tok = seg.split(/\s+/).filter(Boolean);
 	if (!tok.some((t) => owned(t))) return false;
@@ -1597,7 +1628,7 @@ function ownedWrite(seg: string, what: "state" | "playbook", flowState: boolean)
 	if (!WRITE_TOOLS.test(payload)) return false;
 	// a generic writer (interpreter, wrapper): state and playbook always count; the folder only when the
 	// payload really destroys it — `python tools/x.py --dir .dev-flow/<slug>` points at a directory, it does not delete it.
-	if (what === "playbook") return true;
+	if (what === "playbook" || what === "openspec") return true;
 	return tok.some((t) => stateNamed(unquote(t))) || (tok.some((t) => DF_FOLDER.test(unquote(t))) && DESTROY_ANY.test(payload));
 }
 
@@ -1606,6 +1637,32 @@ function ownedWrite(seg: string, what: "state" | "playbook", flowState: boolean)
 export function stateTamper(command: string): boolean {
 	const flowState = DF_ANYWHERE.test(command); // a bare state.json counts only next to .dev-flow
 	return bashSegments(command).some((seg) => ownedWrite(seg, "state", flowState));
+}
+
+/** An openspec project's baseline and the CLI's staging dir: `flow spec sync` writes them, never the agent. */
+const OPENSPEC_OWNED = /(?:^|[/\s"'=])openspec\/(?:specs|changes)(?:\/|$|["'\s])/;
+const OPENSPEC_REFUSAL =
+	"openspec/specs/ is the committed baseline and openspec/changes/ the CLI's staging dir — dev-flow writes both: the change lives in .dev-flow/<slug>/plan/ (edit it there at plan, or as a mid-stage change), and flow spec sync folds it into openspec/specs/";
+
+/** Why an edit or write to `abs` is refused in an openspec project: it lands in `openspec/specs/` or
+ *  `openspec/changes/` of the main checkout or a feature worktree (`roots`). null when it does not. */
+export function openspecWriteGuard(abs: string, roots: string[]): string | null {
+	for (const r of roots) {
+		const rel = path.relative(r, path.resolve(abs)).split(path.sep).join("/");
+		if (!rel.startsWith("..") && !path.isAbsolute(rel) && /^openspec\/(?:specs|changes)(?:\/|$)/.test(rel)) return OPENSPEC_REFUSAL;
+	}
+	return null;
+}
+
+/** Why a bash call is refused in an openspec project: it writes under openspec/specs/ or openspec/changes/, or runs
+ *  an openspec command that does (archive, init, update — flow spec sync and flow init run those). Reads pass. */
+export function openspecBashGuard(command: string): string | null {
+	for (const seg of bashSegments(command)) {
+		const m = maskQuoted(seg).match(/(?:^|[\s/;|&(])openspec\s+(archive|init|update|new|instructions\s+apply)\b/);
+		if (m) return `openspec ${m[1]} is dev-flow's to run in an openspec project — ${m[1] === "archive" ? "flow spec sync folds the change into openspec/specs/" : m[1] === "init" || m[1] === "update" ? "flow init sets OpenSpec up" : "the change is .dev-flow/<slug>/plan/: write its files there"}; read commands (list, show, validate) are fine`;
+		if (ownedWrite(seg, "openspec", false)) return OPENSPEC_REFUSAL;
+	}
+	return null;
 }
 
 /** True when a bash segment runs a command named `flow`. There is no flow CLI — gates live inside the
@@ -3064,6 +3121,8 @@ function stageHint(state: FlowState, cfg: Config): string {
 	switch (state.stage) {
 		case "plan":
 			if (state.patch || state.docs) return `${state.patch ? "patch" : "docs"} (proposed — the Approve? answer grants the mode): describe the change in one line, ask Approve? in chat naming the mode${callAsk(state, cfg)}, then flow approve --confirmed${callAsk(state, cfg) ? " --version=<kind>|--no-version" : ""} — no plan file${state.docs ? ", no tier-1 checks" : ""}`;
+			if (state.specs === "openspec")
+				return `clarify the direction in chat, write the OpenSpec change in .dev-flow/${state.slug}/plan/ (proposal.md, specs/<capability>/spec.md, design.md, tasks.md with the flow-verify block)${state.ui ? ` and render mockups to plan/mockups/ (${cfg.mockupGlobs.join(", ")}) with headless chromium, embedded in design.md` : ""}, then ask Approve?${callAsk(state, cfg)} and run flow approve --confirmed${callAsk(state, cfg) ? " --version=<kind>|--no-version" : ""} on the answer`;
 			return `clarify the direction in chat, write .dev-flow/${state.slug}/plan/plan.md${state.ui ? ` and render mockups to plan/mockups/ (${cfg.mockupGlobs.join(", ")}) with headless chromium, embedded in plan.md` : ""}, then ask Approve?${callAsk(state, cfg)} and run flow approve --confirmed${callAsk(state, cfg) ? " --version=<kind>|--no-version" : ""} on the answer`;
 		case "implement":
 			if (state.docs) {
@@ -3079,18 +3138,20 @@ function stageHint(state: FlowState, cfg: Config): string {
 			// gh#233: flow release refuses until the review is on record — the hint says how it gets there
 			const rv = reviewOwed(state, cfg) ? `${cfg.release.review} (then record it: flow review done "<verdict>")` : cfg.release.review && state.review ? "review on record" : "";
 			const review = rv ? `${rv}, ` : "";
+			// an openspec flow ships its deltas folded into the committed baseline (flow release refuses otherwise)
+			const spec = state.specs === "openspec" && specFlow(state) ? "flow spec sync (folds the OpenSpec change into openspec/specs/ and commits it; again after any change edit), " : "";
 			const auto = cfg.release.ask !== "always" ? " (release.ask = on-change: it asks Release? only when something beyond the prep changed)" : "";
 			// gh#254: the gate is the one that asks Release? — asked in chat first, the gate never saw the question and
 			// put it again (a yolo or until-release hold), so the operator answered twice
 			const gateAsks = `${auto} — the gate asks Release? when it needs the operator's word (NEEDS-OPERATOR Release?): ask it then, never before the call`;
 			if (vc === "unreleased")
-				return `${review}fix must/should${state.docs ? "" : " (a fix that changes behaviour: flow verify redeploys and re-asks Verified? over it)"}, update docs${cfg.release.changelog && !state.docs ? `, add this flow's line under Unreleased in ${cfg.release.changelog} (the call is merge unreleased: no bump)` : ""}; show the PR summary, then run flow release${gateAsks}`;
+				return `${review}${spec}fix must/should${state.docs ? "" : " (a fix that changes behaviour: flow verify redeploys and re-asks Verified? over it)"}, update docs${cfg.release.changelog && !state.docs ? `, add this flow's line under Unreleased in ${cfg.release.changelog} (the call is merge unreleased: no bump)` : ""}; show the PR summary, then run flow release${gateAsks}`;
 			const prep = [cfg.release.changelog ? `prepare ${cfg.release.changelog} (fold Unreleased lines verbatim)` : "", cfg.versioning.file ? `bump version in ${cfg.versioning.file}${isBumpKind(vc) ? ` one ${vc} step past the newest tag (${bumpVersion(state.versionFrom, vc) ?? `the next ${vc}`} as of approval — a flow that released since moves it; flow release names the number)` : ""}` : ""].filter(Boolean).join(" and ");
 			// gh#299: a proposal the operator never saw (a yolo skipped Verified?) is confirmed before the prep is cut
-			if (vc && prep && state.versionProposed) return `${review}fix must/should, update docs; the release call ${vc} is the agent's proposal, not the operator's word — ask them the kind (patch, minor or major; flow bump <kind> --confirmed on a change) before you ${prep}; show the PR summary, version and changelog, then run flow release${gateAsks}`;
-			if (vc && prep) return `${review}fix must/should${state.docs ? "" : " (a fix that changes behaviour: flow verify redeploys and re-asks Verified? over it)"}, update docs, ${prep}; show the PR summary, version and changelog, then run flow release${gateAsks}`;
-			if (state.docs && prep) return `${review}fix must/should; a docs flow usually ships unversioned — ask the operator (flow release --no-version on their word); versioned instead: ${prep}; then run flow release${gateAsks}`;
-			return `${review}fix must/should${state.docs ? "" : " (a fix that changes behaviour: flow verify redeploys and re-asks Verified? over it)"}, update docs${prep ? `, ${prep}` : ""}; show the PR summary, version and changelog, then run flow release${gateAsks}`;
+			if (vc && prep && state.versionProposed) return `${review}${spec}fix must/should, update docs; the release call ${vc} is the agent's proposal, not the operator's word — ask them the kind (patch, minor or major; flow bump <kind> --confirmed on a change) before you ${prep}; show the PR summary, version and changelog, then run flow release${gateAsks}`;
+			if (vc && prep) return `${review}${spec}fix must/should${state.docs ? "" : " (a fix that changes behaviour: flow verify redeploys and re-asks Verified? over it)"}, update docs, ${prep}; show the PR summary, version and changelog, then run flow release${gateAsks}`;
+			if (state.docs && prep) return `${review}${spec}fix must/should; a docs flow usually ships unversioned — ask the operator (flow release --no-version on their word); versioned instead: ${prep}; then run flow release${gateAsks}`;
+			return `${review}${spec}fix must/should${state.docs ? "" : " (a fix that changes behaviour: flow verify redeploys and re-asks Verified? over it)"}, update docs${prep ? `, ${prep}` : ""}; show the PR summary, version and changelog, then run flow release${gateAsks}`;
 		}
 		case "release":
 			if (state.approvals.release) return `release recorded — commit and push any release chores in the main checkout (DEV_FLOW_ALLOW_MAIN=1 for the pre-commit hook), then run flow finish right away — do not ask Finish? first: it runs the closing reflection, files its suggestions and closes out, and asks only when something is left open`;
@@ -3324,7 +3385,7 @@ export function buildWorkerBrief(o: WorkerBriefInput): string {
 		"## Facts",
 		`- Worktree (your cwd; work only here): ${o.workDir}`,
 		o.planFile
-			? `- Approved plan (read it first; it is outside the worktree): ${o.planFile}`
+			? `- Approved plan (read it first; it is outside the worktree): ${o.planFile}${path.basename(o.planFile) === "proposal.md" ? ` — an OpenSpec change: read design.md, tasks.md and specs/**/spec.md beside it too` : ""}`
 			: "- Plan: none — this flow (--docs / --patch) has no plan file by design; judge the work against the task below and the commits",
 		`- Branch base: ${o.defaultBranch}`,
 		`- Commits on the branch so far:\n${o.commits.trim() ? o.commits.trim().split("\n").map((l) => `  ${l}`).join("\n") : "  (none)"}`,

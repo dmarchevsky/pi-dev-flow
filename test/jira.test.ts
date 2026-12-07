@@ -12,10 +12,10 @@ import { adfText } from "../src/jira/client.ts";
 import { bearer, loadCreds, saveCreds } from "../src/jira/creds.ts";
 import { parseProjectMd, loadProject } from "../src/projectmd.ts";
 import { runFlow } from "../src/runtime/gates.ts";
-import { checkReplies, jiraSeams, mirrorClosingMessage, resetJiraClients } from "../src/runtime/jira.ts";
+import { checkReplies, jiraSeams, mirrorClosingMessage, resetJiraClients, syncStageMoves } from "../src/runtime/jira.ts";
 import { JiraWatch } from "../src/runtime/jira-watch.ts";
 import type { JiraConfig, JiraLink } from "../src/core.ts";
-import { MIN_PLAN, spec } from "./helpers/spec.ts";
+import { MIN_PLAN, change, spec } from "./helpers/spec.ts";
 
 const CFG: JiraConfig = {
 	site: "acme.atlassian.net",
@@ -1153,6 +1153,55 @@ test("a mirrored Verified? carries the plan's checklist; a mirrored Release? nam
 		writeFileSync(stFile, JSON.stringify({ ...JSON.parse(readFileSync(stFile, "utf8")), stage: "pre-release", pendingAsk: "Release?", verifyChecks: [{ kind: "look", reqs: ["R2"], text: "see b", result: "owed" }] }));
 		await mirrorClosingMessage(repo, cfg, slug, "Ready to publish. Release?");
 		assert.match(fake.comments.at(-1)!.body, /\*\*Owed checks — nobody made these in this flow\*\*\n- \[ \] not looked at \(yolo\): R2 see b/);
+	} finally {
+		delete jiraSeams.fetch;
+		delete jiraSeams.credsFile;
+		delete jiraSeams.env;
+		resetJiraClients();
+		cleanup();
+	}
+});
+
+test("specs = openspec: the issue seeds proposal.md; each plan version renders the change and attaches its files verbatim, once per change", async () => {
+	const fake = fakeAtlassian();
+	const { repo, creds, cleanup } = makeRepo();
+	jiraSeams.fetch = fake.fetch;
+	jiraSeams.credsFile = creds;
+	jiraSeams.env = {};
+	resetJiraClients();
+	try {
+		const md = path.join(repo, ".dev-flow", "project.md");
+		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8").replace("## global\n", "## global\n\n## plan\n\n```flow\nspecs = openspec\n```\n"), CFG));
+		await runFlow(["start", "dark", "--jira=DEV-9"], repo, ui, sess());
+		const plan = path.join(repo, ".dev-flow", "dark", "plan");
+		assert.match(readFileSync(path.join(plan, "proposal.md"), "utf8"), /^# .+\n\n## Why\n/, "the issue seeded the proposal");
+		assert.ok(!existsSync(path.join(plan, "plan.md")));
+		const cfg = loadProject(path.join(repo, ".dev-flow")).cfg;
+		for (const [f, text] of Object.entries(change())) {
+			mkdirSync(path.dirname(path.join(plan, f)), { recursive: true });
+			writeFileSync(path.join(plan, f), text);
+		}
+		const m = await mirrorClosingMessage(repo, cfg, "dark", "Ready to approve?");
+		assert.ok(m?.posted, JSON.stringify(m));
+		const body = fake.comments.at(-1)!.body;
+		assert.match(body, /<h2>Plan v1 — Dark mode<\/h2>[\s\S]*Users want dark mode[\s\S]*<h2>Design<\/h2>[\s\S]*<h2>Spec delta: ui-theme<\/h2>[\s\S]*Requirement: Theme selection[\s\S]*<h2>Tasks<\/h2>/, body);
+		assert.deepEqual(fake.attachments, ["openspec-dark-v1.md"], "the change's files, verbatim, as one attachment");
+		const n = fake.attachments.length;
+		assert.equal(await mirrorClosingMessage(repo, cfg, "dark", "Still reading."), null, "the same change: nothing new");
+		assert.equal(fake.attachments.length, n);
+		writeFileSync(path.join(plan, "design.md"), change({ design: "A theme context, persisted in localStorage." })["design.md"]);
+		await mirrorClosingMessage(repo, cfg, "dark", "Revised — approve?");
+		assert.match(fake.comments.at(-1)!.body, /Plan v2 — Dark mode[\s\S]*Supersedes v1 — changed: Design/);
+		assert.deepEqual(fake.attachments, ["openspec-dark-v1.md", "openspec-dark-v2.md"]);
+		// at release: the change as it shipped (a mid-stage edit included) is attached once more
+		writeFileSync(path.join(plan, "tasks.md"), change()["tasks.md"].replace("1.1 Add", "1.1 Add (added mid-stage: a reset button)"));
+		const stFile = path.join(repo, ".dev-flow", "dark", "state.json");
+		const st = JSON.parse(readFileSync(stFile, "utf8"));
+		writeFileSync(stFile, JSON.stringify({ ...st, stage: "release" }));
+		const lines = await syncStageMoves(repo, cfg, new Map([["dark", { stage: "pre-release", link: st.jira }]]));
+		assert.ok(lines.some((l) => /final OpenSpec change attached \(openspec-dark-final\.md\)/.test(l)), lines.join("\n"));
+		assert.equal(fake.attachments.at(-1), "openspec-dark-final.md");
+		assert.match(fake.comments.at(-1)!.body, /OpenSpec change as released is attached/);
 	} finally {
 		delete jiraSeams.fetch;
 		delete jiraSeams.credsFile;
