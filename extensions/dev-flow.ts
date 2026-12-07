@@ -30,6 +30,7 @@ import { bashTimeout, requireTimeout, timeoutClass } from "../src/timeouts.ts";
 import { AGENT_MARK, operatorCommandAsks, operatorCommandCorrection, viewHeader, askLine, type GateView } from "../src/present.ts";
 import { Text, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
 import { boardAnswer, boardLines, boardProps, parseBoardMessage } from "../src/runtime/board.ts";
+import { flowCompletions } from "../src/completions.ts";
 import { CONTEXT_EMITTED, COPIES, GATE_HELP, SELF_BUILD, SKILL_DIR, type Ui, WEB_CHIP_KEYS, LEGACY_CHIP_KEYS, nextChipKeys, baseSeams, bindings, boundFeature, claimBlocker, claimFile, compacting, compactionTakeover, coreInjected, coreStale, currentBranch, dfDir, featDir, featureRefs, flowCompactInstructions, flowRoot, guardsAreMine, initiated, lastContext, loadedVersion, maybeCompactNow, noteFriction, now, readClaim, readReflections, readReflectionsText, readRoadmap, readState, registerCopy, releaseSession, sessionKey, sh, skillCore, unfinishedStates, worktreeAbs, writeClaim, writeState } from "../src/runtime/base.ts";
 import { type Session, presentRun, worktreeFingerprint } from "../src/runtime/checks.ts";
 import { isSelfRepo } from "../src/runtime/setup.ts";
@@ -332,6 +333,8 @@ export default function devFlow(pi: ExtensionAPI) {
 
 	pi.registerCommand("flow", {
 		description: `dev-flow gates: ${GATE_HELP}`,
+		// the list after `/flow ` in pi's editor and pi-web's composer
+		getArgumentCompletions: flowCompletions,
 		handler: async (args, ctx) => {
 			const cmd = parse(args);
 			const root = await flowRoot(ctx.cwd);

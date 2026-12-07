@@ -4,6 +4,11 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.108.1] - 2026-12-07
+
+### Added
+- **`/flow ` lists its subcommands.** Typing `/flow ` in pi-web's composer or the pi CLI's editor shows every subcommand with a line on what it does, `board` first; `jira`, `reflect`, `roadmap`, `review`, `bump` and `spec` list their second word too (`/flow jira in` → `jira init`). Before, nothing appeared after `/flow `, so you had to know the word.
+
 ## [0.108.0] - 2026-12-07
 
 **dev-flow in pi-web's own controls: a `/flow board` tab to review plans with their mockups and answer checkpoints in one click.**
