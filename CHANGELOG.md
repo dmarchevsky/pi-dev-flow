@@ -4,6 +4,10 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.105.0] - 2026-12-06
+
+**Specs live in OpenSpec: a committed baseline, and each feature's change kept with the flow and on Jira.**
+
 ### Added
 - **OpenSpec specs (opt-in).** With `specs = openspec` under `## plan` in the playbook, a code plan is an [OpenSpec](https://github.com/Fission-AI/OpenSpec) change in `.dev-flow/<slug>/plan/` (proposal, delta specs, design, tasks) instead of plan.md. The OpenSpec CLI ships with dev-flow.
   - **The baseline is in git.** `flow init` runs `openspec init --tools none` and ignores `openspec/changes/`. `openspec/specs/` holds what the system does today.
