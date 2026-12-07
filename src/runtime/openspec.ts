@@ -128,7 +128,7 @@ export async function ensureOpenspecSetup(root: string): Promise<string[]> {
 	const notes: string[] = [];
 	if (!existsSync(path.join(root, "openspec", "config.yaml"))) {
 		const r = await runOpenspec("init --tools none --no-animation .", root);
-		notes.push(r.ok && existsSync(path.join(root, "openspec", "config.yaml")) ? "openspec init: openspec/config.yaml and openspec/specs/ created — commit them on the default branch (the baseline lives in git)" : `openspec init failed — ${r.out.split("\n").filter(Boolean).slice(-3).join(" · ")}`);
+		notes.push(r.ok && existsSync(path.join(root, "openspec", "config.yaml")) ? "openspec init: openspec/config.yaml and openspec/specs/ created — commit them on the default branch (the baseline lives in git). The baseline starts empty: flow start <slug> --baseline captures what the code does today" : `openspec init failed — ${r.out.split("\n").filter(Boolean).slice(-3).join(" · ")}`);
 	}
 	const gi = path.join(root, ".gitignore");
 	const text = existsSync(gi) ? readFileSync(gi, "utf8") : "";

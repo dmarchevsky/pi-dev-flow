@@ -12,6 +12,12 @@ No code edits before approval. Reads are always allowed.
    obvious approach → skip this round: write plan.md and go to Approve?,
    which is the operator's chance to redirect. File-by-file detail belongs
    in plan.md, not chat.
+   **A thin brief is always something to clarify.** A Jira issue or roadmap
+   item with a line or two of description (the start gate says so) leaves
+   the outcome, the scope edges and "done" to your guess: ask those first,
+   in chat, and stop. With Jira linked, the questions go to the issue and
+   the reply comes back as the operator's answer. Never fill a thin brief
+   with assumptions and present them only at Approve?.
 3. **Write `.dev-flow/<slug>/plan/plan.md` — a spec, in this shape**
    (patch, docs and fold flows have none). Free prose inside each section;
    the gate checks the headings, the numbering and the step coverage:
@@ -104,6 +110,16 @@ No code edits before approval. Reads are always allowed.
    - Approve? runs dev-flow's checks and `openspec validate --strict` over the
      change against the main checkout's baseline; fix what either names.
    - Every revision rewrites, never appends — as for plan.md.
+   - **Baseline capture** (`flow start <slug> --baseline`; the start gate
+     seeds the proposal): the baseline starts empty in an existing codebase,
+     so this flow writes down what the code does *today*. Agree the areas
+     with the operator first, a few capabilities per flow. Only `ADDED`
+     requirements, each with scenarios, worded as current behavior; prove
+     each with `run` or `test` steps against the existing code (a look only
+     for what needs a person). The branch changes no code: at implement,
+     `flow spec sync` is its commit, and verify/release refuse code changes.
+     A behavior the code turns out not to have is dropped from the capture
+     or parked as a fix with `flow roadmap add`, never fixed in this flow.
 4. **UI feature?** Mockups in `plan/mockups/`, one `<screen>.html` per
    screen/state, using the project's real stylesheet and class names.
    - No worktree exists yet: link the **main checkout's** stylesheet

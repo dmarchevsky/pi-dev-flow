@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { type Config, type FlowState, type JiraConfig, type JiraLink, type JiraStage, describeItem, needsOperator, owedChecks, parsePlanVerify, sq, parseRowIds, roadmapBriefFor, roadmapItemAt, roadmapItemTitle, roadmapJiraKey, roadmapStampJira } from "../core.ts";
+import { type Config, type FlowState, type JiraConfig, type JiraLink, type JiraStage, describeItem, needsOperator, thinBrief, thinBriefNote, owedChecks, parsePlanVerify, sq, parseRowIds, roadmapBriefFor, roadmapItemAt, roadmapItemTitle, roadmapJiraKey, roadmapStampJira } from "../core.ts";
 import { parseProjectMd } from "../projectmd.ts";
 import { JIRA_STAGES, setJiraBlock, statusForStage, suggestMapping, renderJiraBlock, DEFAULT_WATCH, DEFAULT_WATCH_CAP } from "../jira/config.ts";
 import { type JiraCreds, credsPath, loadCreds, normSite } from "../jira/creds.ts";
@@ -216,6 +216,8 @@ export async function linkFlow(root: string, cfg: Config, slug: string, key: str
 		if (seedPlan(root, state, title, body)) {
 			seeded = true;
 			lines.push(`the issue's summary and description seeded ${name} — a draft: plan it out and approve as usual`);
+			const thin = thinBrief(issue.description);
+			if (thin !== null) lines.push(AGENT_MARK + thinBriefNote(`${issue.key}'s description`, thin, issue.key));
 		} else if (!readFileSync(main, "utf8").includes(issue.url)) {
 			appendToPlan(root, state, "Jira issue", body);
 			lines.push(`the issue's description was appended to ${name}`);

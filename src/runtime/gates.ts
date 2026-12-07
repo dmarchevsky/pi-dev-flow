@@ -1,7 +1,7 @@
 /** dev-flow runtime — The gate runner and the gates that do not ship anything. Moved out of extensions/dev-flow.ts as is (exports added). */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { type ReflectFinding, parseSpec, specErrors, specFlow, type ReflectOpenCheck, ALLOW_REWRITE, forcePushInvocation, guardBash, guardPath, foldCallError, skipsChecks, perFlowDev, tierOneChecks, approveGate, versionArg, playbookVersionChoice, releaseCallQuestion, describeVersionChoice, applicableItems, appendRoadmapItem, checklistHash, claimBlocks, doneItemCount, detectForge, gateHelpJson, healthProbe, parseMergeStyle, investigationBrief, pluginVersion, reflectProtocol, reflectUnfiledCount, reflectionNudges, reflectionRoutes, listFiles, needsOperator, newState, nextHint, openChecklistItems, releaseGate, roadmapDone, roadmapDrop, roadmapOpenCount, roadmapOpenRows, roadmapBriefFor, roadmapPick, roadmapTidy, statusJson, subst, sq, featureTmpDir, foreignWorktreeLinks, validSlug, verifyGate, STAGE_EMOJI, type ReflectTarget, type Config, type FlowState, parseRowIds, DF_GITIGNORE } from "../core.ts";
+import { type ReflectFinding, parseSpec, specErrors, specFlow, type ReflectOpenCheck, ALLOW_REWRITE, forcePushInvocation, guardBash, guardPath, foldCallError, skipsChecks, perFlowDev, tierOneChecks, approveGate, versionArg, playbookVersionChoice, releaseCallQuestion, describeVersionChoice, applicableItems, appendRoadmapItem, checklistHash, claimBlocks, doneItemCount, detectForge, gateHelpJson, healthProbe, parseMergeStyle, investigationBrief, pluginVersion, reflectProtocol, reflectUnfiledCount, reflectionNudges, reflectionRoutes, listFiles, needsOperator, newState, nextHint, openChecklistItems, releaseGate, roadmapDone, roadmapDrop, roadmapOpenCount, roadmapOpenRows, roadmapBriefFor, roadmapPick, roadmapTidy, statusJson, subst, sq, featureTmpDir, foreignWorktreeLinks, validSlug, verifyGate, STAGE_EMOJI, type ReflectTarget, type Config, type FlowState, parseRowIds, DF_GITIGNORE, thinBrief, thinBriefNote } from "../core.ts";
 import { applyAnswers, buildDraft, doctorFindings, emptyFeatureDirs, ghostFeatureDirs, ghostInfo, lineDiff, loadProject, mdDigest, mdToConfig, parseAnswers, parseProjectMd } from "../projectmd.ts";
 import { linkedTag } from "../fold.ts";
 import { namesReleaseCall } from "./grants.ts";
@@ -329,6 +329,8 @@ export async function gateInit(o: GateCtx): Promise<RunResult> {
 		// re-init is the doctor's file-level check: findings are printed, the playbook is never regenerated —
 		// a draft cannot reproduce hand-written prose, items and keys. Edit the file, or flow init --write.
 		const loaded = loadProject(dfDir(root));
+		// specs = openspec set by hand, or a clone that never got openspec/: init is what sets it up (idempotent)
+		if (loaded.cfg.specs === "openspec") notes.push(...(await ensureOpenspecSetup(root)));
 		const findings = doctorFindings(root, loaded.cfg, loaded.md);
 		notes.push("project.md already exists — kept (edit it directly, flow init --answers key=value for one knob, --write-file to replace it, --force to redraft)", findings.length ? `doctor: ${findings.length} finding(s):` : "doctor: no findings", ...findings.map((x) => `  ${x}`));
 	}
@@ -406,6 +408,11 @@ export async function gateStart(o: GateCtx): Promise<RunResult> {
 	// tier-1 checks) can happen before approve — the plan stage cannot edit code — so a grant asked at start was
 	// a second question with the same decision in it. The approve gate names the mode in what it asks.
 	if (flag("patch") && flag("docs")) return { text: "--patch and --docs are exclusive — propose one", isError: true };
+	// --baseline: capture what the code does today into the OpenSpec baseline — a spec-only flow
+	if (flag("baseline")) {
+		if (cfg.specs !== "openspec") return { text: "--baseline captures the OpenSpec baseline — the playbook does not set specs = openspec (flow init --answers specs=openspec sets it up)", isError: true };
+		if (flag("patch") || flag("docs") || flag("ui")) return { text: "--baseline is a flow of its own: it changes no code and draws no screens — drop --patch, --docs and --ui", isError: true };
+	}
 	const mode = flag("patch") ? "patch" : flag("docs") ? "docs" : null;
 	// --ui adds the rendered-mockup gate to plan: stricter, never looser, so the agent turns it on itself
 	// whenever screens change — no operator grant (only turning it off is theirs)
@@ -465,7 +472,14 @@ export async function gateStart(o: GateCtx): Promise<RunResult> {
 	// the stamp is what ran, not what the disk claims (that mismatch is the warning above).
 	const state = newState(slugArg, flag("ui"), flag("patch"), flag("docs"), loadedVersion() ?? undefined);
 	// the plan's format is fixed for the flow's life: a playbook switch later never strands a plan half-written in the other
-	if (cfg.specs === "openspec") state.specs = "openspec";
+	if (cfg.specs === "openspec") {
+		state.specs = "openspec";
+		if (flag("baseline")) state.baseline = true;
+		// the worktree branches from the default branch: without openspec/ committed there, spec sync has no baseline to fold into
+		const base = (await sh(`git rev-parse --verify -q origin/${cfg.defaultBranch}`, root)).ok ? `origin/${cfg.defaultBranch}` : cfg.defaultBranch;
+		if (!(await sh(`git cat-file -e ${sq(`${base}:openspec/config.yaml`)}`, root)).ok)
+			notes.push(`${AGENT_MARK}specs = openspec, but ${base} has no openspec/config.yaml — the baseline is not set up in git yet: tell the operator to run flow init (it runs openspec init and ignores openspec/changes/) and commit openspec/ and .gitignore on ${cfg.defaultBranch}. Planning can start; flow spec sync at pre-release needs it.`);
+	}
 	if (linked.length) {
 		state.reflections = linked;
 		// a fold flow fixes rows: on a versioned project it always merges unreleased, so no release call is asked
@@ -479,12 +493,16 @@ export async function gateStart(o: GateCtx): Promise<RunResult> {
 	const planDir = path.join(featDir(root, slugArg), "plan");
 	if (ghost) notes.push(gi!.plan ? `adopted ghost .dev-flow/${slugArg}/ — its plan/ (${listFiles(planDir).join(", ") || "empty"}) is this feature's draft` : `adopted ghost .dev-flow/${slugArg}/ — kept ${gi!.entries.join(", ") || "nothing (it was empty)"}`);
 	mkdirSync(planDir, { recursive: true });
+	if (state.baseline && seedPlan(root, state, `Capture the OpenSpec baseline — plan (draft)`, "openspec/specs/ does not yet say what the system does today. This change captures current behavior as ADDED requirements, proven against the existing code; it changes no code.\n"))
+		notes.push(`baseline capture: plan/proposal.md seeded as a draft. The change ADDs requirements for what the code already does (no MODIFIED, REMOVED or RENAMED), each proven by run or test steps against the existing code; the branch ships openspec/specs/ (flow spec sync) and release prep, never code. Agree the areas to capture with the operator first — one capability per area, a few at a time is fine`);
 	// a roadmap item stamped for this slug carries its brief into the plan: the spin-off's context outlives the session that split it
 	const picked = roadmapBriefFor(readRoadmap(root), slugArg);
 	if (picked) {
 		const carried = `> Carried over from the roadmap: ${picked.item}${picked.brief ? `\n>\n${picked.brief.split("\n").map((l) => `> ${l}`.trimEnd()).join("\n")}` : ""}\n`;
 		if (seedPlan(root, state, `${slugArg} — plan (draft)`, carried)) {
 			notes.push(`roadmap item "${picked.item}" seeded plan/${path.basename(planMainFile(root, state))}${picked.brief ? " with its brief" : ""} — a draft: plan it out and approve as usual`);
+			const thin = !state.patch && !state.docs ? thinBrief(`${picked.item} ${picked.brief ?? ""}`) : null;
+			if (thin !== null) notes.push(AGENT_MARK + thinBriefNote(`roadmap item "${picked.item}"${picked.brief ? " and its brief" : ""}`, thin));
 		} else notes.push(`roadmap item "${picked.item}"${picked.brief ? ` — brief:\n${picked.brief}` : ""}`);
 	}
 	writeState(root, state);
@@ -506,7 +524,7 @@ export async function gateApprove(o: GateCtx): Promise<RunResult> {
 	const plan = readPlan(root, state!);
 	const planDoc = plan.exists ? plan.md : undefined;
 	// an openspec flow: dev-flow's own checks (files, sections, verify coverage by requirement name), then openspec validate --strict
-	const change = isOpenspecFlow(state!) ? (specFlow(state!) ? changeErrors(plan.files) : { errors: [], warn: [] }) : undefined;
+	const change = isOpenspecFlow(state!) ? (specFlow(state!) ? changeErrors(plan.files, { baseline: state!.baseline }) : { errors: [], warn: [] }) : undefined;
 	const errs = approveGate(state!, cfg, planFiles, planDoc, foreignWorktreeLinks(dfDir(root), state!.slug, mockupHtml), change);
 	if (change && specFlow(state!) && plan.exists) errs.push(...(await validateChange(root, state!.slug, plan.files)));
 	if (errs.length) return { text: `plan gate FAILED:\n- ${errs.join("\n- ")}`, isError: true };

@@ -195,6 +195,12 @@ specs = openspec
   `show`, `validate`) is fine.
 - A flow keeps the format it started with: switching the key never strands a plan half-written in
   the other format.
+- **Capturing what the code already does.** In an existing codebase the baseline starts empty.
+  `flow start <slug> --baseline` is a spec-only flow for filling it: its change only adds
+  requirements describing current behavior, each proven by `run` or `test` steps against the
+  existing code. `flow spec sync` is its only commit, and verify and release refuse a branch that
+  changes code. Capture a few areas per flow; behavior the code turns out to lack is parked as a
+  fix, not fixed there.
 - `flow doctor` flags a missing `openspec/config.yaml` or an `.gitignore` without
   `openspec/changes/`.
 

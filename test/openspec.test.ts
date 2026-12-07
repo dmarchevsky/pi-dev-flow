@@ -1,7 +1,7 @@
 /** OpenSpec changes as dev-flow plans (playbook `specs = openspec`): parsing, the gate's own checks, renders. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DEFAULTS, describeItem, openspecBashGuard, openspecWriteGuard, parseVerifyItem, prepOnlyChange, specDrift } from "../src/core.ts";
+import { DEFAULTS, baselineStray, noDeployPath, thinBrief, describeItem, openspecBashGuard, openspecWriteGuard, parseVerifyItem, prepOnlyChange, specDrift } from "../src/core.ts";
 import { bundleChange, changeErrors, changeSpecReqs, parseDelta, renderChange, resolveReqRef, changeReqs } from "../src/openspec.ts";
 import { change } from "./helpers/spec.ts";
 
@@ -114,4 +114,22 @@ test("a commit that only folds the baseline is release prep in an openspec proje
 	assert.ok(prepOnlyChange(cfg, ["openspec/specs/ui-theme/spec.md", "package.json"]));
 	assert.ok(!prepOnlyChange({ ...cfg, specs: undefined }, ["openspec/specs/ui-theme/spec.md"]));
 	assert.ok(!prepOnlyChange(cfg, ["openspec/specsx/a.md"]));
+});
+
+test("a brief under 30 words is thin: the plan stage clarifies before drafting", () => {
+	assert.equal(thinBrief("Users need to log in."), 5);
+	assert.equal(thinBrief("_(the issue has no description)_"), 0);
+	assert.equal(thinBrief("Jira: [DEV-1](https://x.atlassian.net/browse/DEV-1) fix it"), 3, "links are not words of the brief");
+	assert.equal(thinBrief(Array.from({ length: 30 }, (_, i) => `word${i}`).join(" ")), null);
+});
+
+test("a baseline capture only ADDs requirements, and its branch may carry the baseline and release prep alone", () => {
+	const files = change();
+	assert.deepEqual(changeErrors(files, { baseline: true }).errors, []);
+	const mod = { ...files, "specs/auth/spec.md": "## MODIFIED Requirements\n\n### Requirement: Login\nUsers SHALL log in.\n\n#### Scenario: s\n- **WHEN** a\n- **THEN** b\n" };
+	assert.match(changeErrors(mod, { baseline: true }).errors.join("\n"), /a baseline capture only ADDs requirements — MODIFIED "auth\/Login"/);
+	assert.match(changeErrors(files, { baseline: true }).warn.join(""), /prefer run and test steps/);
+	const cfg = { ...DEFAULTS, versioning: { ...DEFAULTS.versioning, file: "package.json" } };
+	assert.deepEqual(baselineStray(cfg, ["openspec/specs/ui/spec.md", "CHANGELOG.md", "package.json", "package-lock.json", "src/app.ts"]), ["src/app.ts"]);
+	assert.ok(noDeployPath(cfg, "openspec/specs/ui/spec.md"), "spec text needs no deploy");
 });
