@@ -65,8 +65,8 @@ export function isWeb(ctx: Pick<ExtensionContext, "mode">, env: NodeJS.ProcessEn
 	return env.NEXT_RUNTIME === "nodejs" || ctx.mode !== "tui";
 }
 
-/** Open /flow boards, per session: the redraw that re-reads the card's props, and the flow picked on it. */
-const BOARDS = new Map<string, { redraw: () => void; picked?: string }>();
+/** Open /flow boards, per session: the redraw that re-reads the card's props. */
+const BOARDS = new Map<string, { redraw: () => void }>();
 
 function refreshStatus(ctx: ExtensionContext, root: string): void {
 	if (!ctx.hasUI) return;
@@ -412,8 +412,8 @@ export default function devFlow(pi: ExtensionAPI) {
 	// Display only: the flow tool never waits on a dialog (#181). The pi CLI ignores the message.
 	pi.events.emit("pi-web/v1/tool-card", { tool: "flow", entry: "./web/flow-card.ts" });
 
-	/** `/flow board`: every open flow, and the one on show with its plan, mockups inline, and the question it
-	 *  waits on. In pi-web a card in a right-panel tab (the session stays idle beside it); in the CLI a text list.
+	/** `/flow board`: this session's flow — its stage, its plan with mockups inline, and the question it waits
+	 *  on; other sessions' flows are not shown. In pi-web a card in a right-panel tab (the session stays idle beside it); in the CLI a text list.
 	 *  An answer clicked on the card is sent as the operator's own chat message. */
 	const openBoard = async (ctx: ExtensionContext, root: string): Promise<void> => {
 		const sk = sessionKey(ctx);
@@ -425,7 +425,7 @@ export default function devFlow(pi: ExtensionAPI) {
 			ctx.ui.notify("The dev-flow board is already open.", "info");
 			return;
 		}
-		const board: { redraw: () => void; picked?: string } = { redraw: () => {} };
+		const board = { redraw: () => {} };
 		BOARDS.set(sk, board);
 		try {
 			await ctx.ui.custom<void>((tui, theme, _kb, done) => {
@@ -434,16 +434,11 @@ export default function devFlow(pi: ExtensionAPI) {
 				pi.events.emit("pi-web/v1/claim-ui", {
 					entry: "./web/board.ts",
 					placement: "panel",
-					props: () => boardProps(root, sk, board.picked),
+					props: () => boardProps(root, sk),
 					onMessage: (raw: unknown) => {
 						const m = parseBoardMessage(raw);
 						if (!m) return;
-						if (m.type === "select") {
-							board.picked = m.slug;
-							board.redraw();
-							return;
-						}
-						const words = boardAnswer(root, m);
+						const words = boardAnswer(root, sk, m);
 						if (!words) {
 							board.redraw(); // the question moved on: show what it is now
 							return;
@@ -452,7 +447,7 @@ export default function devFlow(pi: ExtensionAPI) {
 					},
 				});
 				return {
-					render: (width: number) => boardLines(boardProps(root, sk, board.picked)).map((l, i) => truncateToWidth(i === 0 ? theme.bold(l) : l, width)),
+					render: (width: number) => boardLines(boardProps(root, sk)).map((l, i) => truncateToWidth(i === 0 ? theme.bold(l) : l, width)),
 					handleInput: (data: string) => {
 						if (matchesKey(data, "escape")) done();
 					},

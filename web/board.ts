@@ -4,11 +4,11 @@
 // The plan and checklist HTML come from dev-flow's own renderer (src/planhtml.ts, which escapes the text), and
 // images arrive as data: URLs. A click is sent back; the extension turns an answer into the operator's message.
 
-type Flow = { slug: string; stage: string; line: string; ask?: string; bound: boolean };
+type Flow = { slug: string; stage: string; line: string };
 type Props = {
 	v: 1;
-	flows: Flow[];
-	slug?: string;
+	/** the flow this session is bound to */
+	flow?: Flow;
 	ask?: string;
 	askLine?: string;
 	answers: string[];
@@ -21,10 +21,7 @@ const CSS = `
 .b { display: flex; flex-direction: column; gap: 12px; padding: 12px; font-size: 13px; line-height: 1.5; color: var(--text); }
 .b-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .b-title { margin: 0; font-size: 15px; font-weight: 600; }
-.b-flows { display: flex; flex-direction: column; gap: 4px; }
-.b-flow { text-align: left; font: inherit; font-size: 12px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); background: none; color: var(--text-muted); cursor: pointer; }
-.b-flow:hover { background: var(--bg-hover); }
-.b-flow.on { border-color: var(--accent); color: var(--text); }
+.b-flow { font-size: 12px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--accent); color: var(--text); }
 .b-ask { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 8px; border: 1px solid var(--warning, var(--accent)); background: var(--bg-panel); }
 .b-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .b-btn { font: inherit; font-size: 12px; padding: 4px 14px; border-radius: 6px; border: 1px solid var(--border); background: none; color: var(--text); cursor: pointer; }
@@ -74,35 +71,27 @@ export default function boardCard(card: Card) {
 		const top = el("div", "b-top");
 		top.append(el("h1", "b-title", "dev-flow"), btn("Close", "", () => card.cancel()));
 		root.appendChild(top);
-		if (!p || !p.flows.length) {
-			root.appendChild(el("div", "b-muted", "No open flows."));
+		if (!p || !p.flow) {
+			const none = el("div", "b-muted");
+			none.append("No flow is bound to this session. Start one with ", el("code", "", "/flow start <slug>"), ", or bind one with ", el("code", "", "/flow use <slug>"), ".");
+			root.appendChild(none);
 			return;
 		}
-		const key = p.slug && p.ask ? `${p.slug}\u0000${p.ask}` : null;
+		const key = p.ask ? `${p.flow.slug}\u0000${p.ask}` : null;
 		if (sent && sent !== key) sent = null;
 
-		const flows = el("div", "b-flows");
-		for (const f of p.flows) {
-			const b = el("button", `b-flow${f.slug === p.slug ? " on" : ""}`) as HTMLButtonElement;
-			b.type = "button";
-			if (f.slug === p.slug) b.innerHTML = f.line; // dev-flow's inline renderer: escaped text, code and bold
-			else {
-				b.append(`${f.stage} · `, el("code", "", f.slug));
-				if (f.ask) b.append(" · ", el("strong", "", `waiting on you: ${f.ask}`));
-			}
-			b.addEventListener("click", () => card.send({ type: "select", slug: f.slug }));
-			flows.appendChild(b);
-		}
-		root.appendChild(flows);
+		const line = el("div", "b-flow on");
+		line.innerHTML = p.flow.line; // dev-flow's inline renderer: escaped text, code and bold
+		root.appendChild(line);
 
-		if (p.ask && p.slug) {
+		if (p.ask) {
 			const box = el("div", "b-ask");
-			const line = el("div");
-			line.innerHTML = p.askLine ?? p.ask;
-			box.appendChild(line);
+			const asked = el("div");
+			asked.innerHTML = p.askLine ?? p.ask;
+			box.appendChild(asked);
 			if (sent === key) box.appendChild(el("div", "b-sent", "Sent — the agent picks it up from the chat."));
 			else {
-				const slug = p.slug;
+				const slug = p.flow.slug;
 				const ask = p.ask;
 				const answer = (a: string, text?: string) => {
 					if (card.send({ type: "answer", slug, ask, answer: a, text })) {

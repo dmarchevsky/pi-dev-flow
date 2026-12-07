@@ -112,9 +112,10 @@ pi-web 0.21 and later draw dev-flow's own cards (pi-web's web cards for extensio
 the same information as text.
 
 - **`/flow board`** opens a tab beside the chat. Typing `/flow ` lists it with the other subcommands,
-  in pi-web's composer and in the pi CLI alike. It lists every open flow. For the flow on show (the
-  one you pick, else the session's own) it shows its stage, the checklist for the question it waits on,
-  and the plan with its mockups inline. The session stays free while the tab is open, and the tab
+  in pi-web's composer and in the pi CLI alike. It shows the flow this session is bound to, and only
+  that one: its stage, the checklist for the question it waits on, and the plan with its mockups
+  inline. Flows of other sessions are not shown or answered there. A session with no flow shows how to
+  start or bind one. The session stays free while the tab is open, and the tab
   updates after each turn.
 - **Answering on the board.** When a checkpoint is waiting (Approve?, Verified?, Release?, Finish?),
   the board shows **Yes**, **No, with this reason** and **Yolo**. A click is sent as your own chat

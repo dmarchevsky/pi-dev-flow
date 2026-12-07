@@ -4,6 +4,11 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.108.2] - 2026-12-07
+
+### Changed
+- **`/flow board` shows this session's flow only.** It listed every open flow in the repo and let you pick one, so a board could show, and answer, another session's question. Now it shows the flow the session is bound to, and an answer is accepted only for that flow. A session with no flow gets a line on how to start or bind one.
+
 ## [0.108.1] - 2026-12-07
 
 ### Added
