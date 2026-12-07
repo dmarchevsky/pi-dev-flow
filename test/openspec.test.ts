@@ -1,7 +1,7 @@
 /** OpenSpec changes as dev-flow plans (playbook `specs = openspec`): parsing, the gate's own checks, renders. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DEFAULTS, baselineStray, noDeployPath, thinBrief, describeItem, openspecBashGuard, openspecWriteGuard, parseVerifyItem, prepOnlyChange, specDrift } from "../src/core.ts";
+import { DEFAULTS, baselineStray, noDeployPath, thinBrief, describeItem, openspecBashGuard, openspecSetupGuard, openspecWriteGuard, parseVerifyItem, prepOnlyChange, specDrift } from "../src/core.ts";
 import { bundleChange, changeErrors, openTasksNote, taskProgress, changeSpecReqs, parseDelta, renderChange, resolveReqRef, changeReqs } from "../src/openspec.ts";
 import { change } from "./helpers/spec.ts";
 
@@ -107,6 +107,17 @@ test("the OpenSpec baseline and staging dir are dev-flow's to write; reads and t
 	assert.equal(openspecBashGuard("openspec show ui-theme --type spec"), null);
 	assert.equal(openspecBashGuard("cat openspec/specs/a/spec.md"), null);
 	assert.equal(openspecBashGuard("git commit -m 'touch openspec/specs later'"), null);
+});
+
+test("outside an openspec project, setting OpenSpec up by hand is refused and pointed at flow init", () => {
+	// the half-enabled repo: openspec init --tools pi by hand wrote openspec/ and OpenSpec's own skills, never the key
+	assert.match(openspecSetupGuard("cd /r && openspec init --tools pi --scope global --no-animation") ?? "", /flow init --answers specs=openspec/);
+	assert.match(openspecSetupGuard("npx openspec update") ?? "", /specs = openspec/);
+	assert.equal(openspecSetupGuard("openspec list --specs"), null);
+	assert.equal(openspecSetupGuard("openspec validate --specs --strict"), null);
+	assert.equal(openspecSetupGuard("openspec show ui --type spec"), null);
+	assert.equal(openspecSetupGuard("echo x > openspec/specs/a/spec.md"), null, "writing the baseline stays free until the switch is on — the doctor names the mismatch");
+	assert.equal(openspecSetupGuard("git commit -m 'run openspec init later'"), null, "quoted prose is no invocation");
 });
 
 test("a commit that only folds the baseline is release prep in an openspec project", () => {

@@ -201,8 +201,16 @@ specs = openspec
   existing code. `flow spec sync` is its only commit, and verify and release refuse a branch that
   changes code. Capture a few areas per flow; behavior the code turns out to lack is parked as a
   fix, not fixed there.
+- **Turning it on in a repo that already has `openspec/`**: `flow init --answers specs=openspec`
+  (previews), then `--confirmed --track`. An `openspec/` folder alone doesn't switch anything:
+  without the key, plans stay plan.md and no delta reaches the baseline. `flow status` says
+  which format plans use, and an OpenSpec flow's stage line shows `specs openspec`.
+- **Set up through dev-flow, not by hand.** In any dev-flow repo without the key, the agent can't run
+  `openspec init` or `update`. Running them by hand gives a half-enabled repo, and `--tools`
+  installs OpenSpec's own workflow skills, which plan, apply and archive outside the gates.
 - `flow doctor` flags a missing `openspec/config.yaml` or an `.gitignore` without
-  `openspec/changes/`.
+  `openspec/changes/`. It also flags the reverse: `openspec/config.yaml` in the repo while the
+  playbook doesn't say `specs = openspec`. `flow start` lists both under playbook gaps.
 
 ## Guard rules
 

@@ -23,6 +23,24 @@
   a delete offer — only on the operator's word. `flow doctor` is the
   read-only version.
 
+### OpenSpec: `specs = openspec`
+
+Specs kept with OpenSpec are a playbook key, and dev-flow does the setup.
+Asked to "set up", "init" or "enable" OpenSpec:
+
+1. Ask the operator, then run `flow init --answers specs=openspec`. It
+   previews the change and writes nothing.
+2. On their word, re-run it with `--confirmed --track`. That writes the key and
+   runs `openspec init --tools none` when `openspec/` is missing. It also adds
+   `openspec/changes/` to `.gitignore`: commit `openspec/` and `.gitignore`.
+3. Fill the baseline with `flow start <slug> --baseline`, a few
+   capabilities per flow, never in a `--docs` flow by hand.
+
+Never run `openspec init` or `update` yourself, and never install OpenSpec's
+own workflow skills (`--tools` other than `none`). They plan, apply and
+archive outside the gates. An `openspec/` folder does not mean the switch is
+on. `flow status` and the doctor say which format plans use.
+
 ### Starting a feature: `flow start <slug>`
 
 Report opening: **💬 pre-flow · new work** — mode proposal + why · detected

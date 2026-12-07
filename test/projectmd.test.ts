@@ -114,6 +114,19 @@ test("doctorFindings: a dev deploy with no health probe cannot be proven by veri
 	assert.equal(probed.some((f) => f.includes("dev deploy configured but no health check")), false, "a configured probe satisfies it");
 });
 
+test("doctorFindings: an openspec/ folder the playbook never switched on is a finding, both ways round", () => {
+	// lettuce: openspec/ was written by hand in a --docs flow and the key never set — every later flow planned
+	// plan.md, no delta folded, and nothing guarded the baseline, with no word from dev-flow
+	const half = fixtureRoot({ "openspec/config.yaml": "schema: spec-driven\n" });
+	const off = doctorFindings(half, buildConfig({ commands: { test: "npm test" } }), null);
+	assert.ok(off.some((f) => f.includes("does not say specs = openspec") && f.includes("flow init --answers specs=openspec")), "names the switch and how to flip it");
+	const on = doctorFindings(half, { ...buildConfig({ commands: { test: "npm test" } }), specs: "openspec" as const }, null);
+	assert.ok(!on.some((f) => f.includes("does not say specs = openspec")), "switched on: no mismatch");
+	assert.ok(on.some((f) => f.includes(".gitignore does not list openspec/changes/")), "the existing on-side check still runs");
+	const none = doctorFindings(fixtureRoot({}), buildConfig({ commands: { test: "npm test" } }), null);
+	assert.ok(!none.some((f) => f.includes("specs = openspec")), "a repo without openspec/ hears nothing");
+});
+
 test("loadProject: project.md is the only config source", () => {
 	const root = fixtureRoot({ ".dev-flow/project.md": MD });
 	assert.equal(loadProject(path.join(root, ".dev-flow")).cfg.defaultBranch, "trunk", "md drives config");

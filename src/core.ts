@@ -1694,6 +1694,17 @@ export function openspecBashGuard(command: string): string | null {
 	return null;
 }
 
+/** Why a bash call is refused in a dev-flow repo whose playbook does not say `specs = openspec`: setting OpenSpec
+ *  up by hand (`openspec init` / `update`) leaves the repo half-enabled — openspec/ committed, plans still plan.md,
+ *  no guard and no fold — and `--tools` installs OpenSpec's own workflow skills, which bypass the gates. */
+export function openspecSetupGuard(command: string): string | null {
+	for (const seg of bashSegments(command)) {
+		const m = maskQuoted(seg).match(/(?:^|[\s/;|&(])openspec\s+(init|update)\b/);
+		if (m) return `openspec ${m[1]} by hand does not turn OpenSpec on for dev-flow — the playbook's specs = openspec does. Ask the operator, then flow init --answers specs=openspec (previews; --confirmed --track on their word): it writes the key, runs openspec init --tools none and ignores openspec/changes/. Fill the baseline with flow start <slug> --baseline. Read commands (list, show, validate) are fine`;
+	}
+	return null;
+}
+
 /** True when a bash segment runs a command named `flow`. There is no flow CLI — gates live inside the
  *  session as the flow tool — and a bare 127 taught agents nothing, so the habit repeated.
  *  Head token of a masked segment only: `grep flow status`, `skills/dev-flow/SKILL.md` and a commit

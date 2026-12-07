@@ -335,7 +335,8 @@ To drop an unreleased feature, use `flow abort` instead.
 - `flow roadmap [add "<feature>" [--slug=] [--brief=] | pick <n> <slug> | done <n>[,<n>…] | drop <n>[,<n>…] | tidy]` — `<n>` is the row number the list prints; `done` leaves the others in place, `drop` and `tidy` renumber
   manages `.dev-flow/roadmap.md`. `pick` stamps an item for `flow start <slug>`, and `finish` checks
   it off when the feature ships.
-- `flow doctor ["<note>"]` is a read-only health report: playbook drift, dead commands, ghost
+- `flow doctor ["<note>"]` is a read-only health report: playbook drift, dead commands, an
+  `openspec/` folder the playbook never switched on (or a switch with no `openspec/`), ghost
   folders, empty feature folders, orphan worktrees and branches, and a review of every open
   reflection. It writes nothing, so it's safe at any stage and in CI. `flow init` removes an empty
   feature folder (no file anywhere inside) without asking, once it is ten minutes old.
