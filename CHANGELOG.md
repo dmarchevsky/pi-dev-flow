@@ -4,6 +4,10 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.107.0] - 2026-12-06
+
+**Parallel releases stop asking: the gate re-cuts the version prep when another flow takes the number.**
+
 ### Added
 - **A parallel release no longer costs you a question.** When another flow tags the number this branch had cut, the release gate re-cuts the prep itself. It merges the default branch in, then moves the version file (and `package-lock.json`), the new `versionSites` files and the changelog heading one step of your release call past the newest tag. Lines the default branch holds under Unreleased are folded into the entry. It commits that as `chore(release): <tag>` and carries on. This works before Release?, before the push, and when the PR turns conflicting during the CI wait. A conflict in anything beyond the release literal still stops, with the merge aborted.
 - **`versionSites`** (under `## pre-release`): files besides `versionFile` that carry the release literal, such as a compose image-tag default. They count as release prep, so commits that move them never re-ask Release?.
