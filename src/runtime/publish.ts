@@ -2,11 +2,12 @@
  *  open the PR, watch CI, merge in the playbook's style, tag and push the tag by hand; most of release.md was a
  *  list of past mistakes in those steps. `flow release` now runs them itself on GitHub. Every step first asks
  *  the forge whether it is already done, so a re-run resumes and a step done by hand is accepted. */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { newestTaggedVersion, parseVersion, pickReleaseNotes, prepOnlyChange, releaseCallProof, reqList, sq } from "../core.ts";
+import { bumpVersion, isBumpKind, newestTaggedVersion, parseVersion, pickReleaseNotes, prepOnlyChange, releaseCallProof, reqList, sq } from "../core.ts";
 import type { Config, FlowState } from "../core.ts";
 import { featDir, gateCwd, mergeBase, releaseTags, sh, tail, writeState } from "./base.ts";
+import { recutChangelog, resolveVersionHunks, setLockVersion, setManifestVersion, stepKind, withVersionCore } from "../recut.ts";
 
 /** How long the gate waits on a PR's CI; a seam so tests run in milliseconds (same shape as artifactWait). */
 export const publishWait = {
@@ -246,6 +247,121 @@ async function callAt(ref: string, base: string | null, state: FlowState, cfg: C
 
 export type PublishResult = { ok: true; log: string } | { ok: false; text: string };
 
+/** Local date as YYYY-MM-DD — a changelog heading's date. */
+const today = () => new Date().toLocaleDateString("sv-SE");
+
+/**
+ * A parallel release took this branch's number: merge the default branch in and cut the prep again, one step of
+ * the release call past the newest tag. The call is a kind of step, never a number, so this is no news for the
+ * operator — the word given (Approve?, Verified?, Release?) stands.
+ *
+ * Runs only on a branch that already carries a cut (its version file differs from the merge base's) and a clean
+ * worktree. Conflicts in the version file, its lock and the changelog take the default branch's side (they are
+ * rewritten here); a conflict in a version site (`versionSites`) resolves when the two sides differ only in the
+ * release literal. Anything else aborts the merge and is returned: a real conflict is the agent's to resolve.
+ * `skip` = nothing to re-cut (no cut yet, nothing moved); `error` = could not, the tree is as it was.
+ */
+export async function recutReleasePrep(root: string, state: FlowState, cfg: Config): Promise<{ line: string } | { skip: string } | { error: string }> {
+	const file = cfg.versioning.file;
+	const changelog = cfg.release.changelog;
+	const call = state.versionChoice;
+	if (!file || state.noVersion || !call || call === "unreleased") return { skip: "unversioned" };
+	if (!isBumpKind(call) && call !== "next") return { skip: `release call ${call}` };
+	const wt = gateCwd(root, state);
+	const d = cfg.defaultBranch;
+	const dirty = await sh("git status --porcelain", wt);
+	if (!dirty.ok || dirty.out.trim()) return { error: "the worktree has uncommitted changes" };
+	const base = await mergeBase(wt, d);
+	const baseVer = base ? await versionAt(base, file, wt) : null;
+	const ourVer = await versionAt("HEAD", file, wt);
+	if (!ourVer || ourVer === baseVer) return { skip: "the branch carries no release cut yet" };
+	if (!(await sh(`git fetch -q origin ${sq(d)}`, wt, 5 * 60_000)).ok) return { error: `cannot fetch origin/${d}` };
+	const tags = await releaseTags(root);
+	if (tags === null) return { error: "cannot list tags on origin" };
+	const mainRef = `origin/${d}`;
+	const mainVer = await versionAt(mainRef, file, wt);
+	const newest = newestTaggedVersion(cfg.versioning.pattern, tags);
+	const kind = isBumpKind(call) ? call : stepKind(baseVer, ourVer);
+	const nextCore = bumpVersion(newest ?? mainVer ?? baseVer, kind);
+	if (!nextCore) return { error: "no version to count from" };
+	const next = withVersionCore(mainVer ?? ourVer, nextCore);
+	const behind = (await sh(`git rev-list --count HEAD..${sq(mainRef)}`, wt)).out.trim();
+	if (next === ourVer && behind === "0") return { skip: "the cut already holds" };
+	const ourLog = changelog ? (await sh(`git show ${sq(`HEAD:${changelog}`)} 2>/dev/null`, wt)).out : "";
+	const lock = file === "package.json" ? "package-lock.json" : "";
+	const sites = cfg.versioning.sites ?? [];
+	// merge the default branch in: the prep files take its side (rewritten below), a site only a moved literal
+	let merged = "";
+	if (behind !== "0") {
+		const m = await sh(`git merge --no-ff --no-commit ${sq(mainRef)}`, wt);
+		const conflicted = (await sh("git diff --name-only --diff-filter=U", wt)).out.split("\n").map((f) => f.trim()).filter(Boolean);
+		if (!m.ok && !conflicted.length) {
+			await sh("git merge --abort", wt);
+			return { error: `git merge ${mainRef} failed: ${tail(m.out, 3)}` };
+		}
+		const stuck: string[] = [];
+		for (const f of conflicted) {
+			if (f === file || f === changelog || f === lock) {
+				await sh(`git checkout --theirs -- ${sq(f)}`, wt);
+				continue;
+			}
+			if (sites.includes(f) && mainVer) {
+				const fixed = resolveVersionHunks(readFileSync(path.join(wt, f), "utf8"), ourVer, mainVer);
+				if (fixed !== null) {
+					writeFileSync(path.join(wt, f), fixed);
+					continue;
+				}
+			}
+			stuck.push(f);
+		}
+		if (stuck.length) {
+			await sh("git merge --abort", wt);
+			return { error: `conflicts beyond the release literal in ${stuck.join(", ")}` };
+		}
+		await sh(`git add -- ${conflicted.map(sq).join(" ")}`, wt);
+		const c = await sh(`git commit -q --no-edit -m ${sq(`Merge ${mainRef} into ${state.branch} (release prep re-cut)`)}`, wt);
+		if (!c.ok) {
+			await sh("git merge --abort", wt);
+			return { error: `committing the merge failed: ${tail(c.out, 3)}` };
+		}
+		merged = `; merged ${mainRef}`;
+	}
+	// the cut, again: the version file (and its lock), every site, the changelog section
+	const write = (f: string, text: string) => writeFileSync(path.join(wt, f), text);
+	const read = (f: string) => readFileSync(path.join(wt, f), "utf8");
+	write(file, setManifestVersion(file, read(file), next));
+	if (lock && existsSync(path.join(wt, lock))) write(lock, setLockVersion(read(lock), next));
+	for (const f of sites) {
+		if (!existsSync(path.join(wt, f))) continue;
+		const text = read(f);
+		const moved = [mainVer, ourVer].filter((v): v is string => !!v && v !== next).reduce((t, v) => t.split(v).join(next), text);
+		if (moved !== text) write(f, moved);
+	}
+	if (changelog && ourLog && existsSync(path.join(wt, changelog))) {
+		const mainLog = (await sh(`git show ${sq(`${mainRef}:${changelog}`)} 2>/dev/null`, wt)).out;
+		const cl = recutChangelog(ourLog, mainLog || read(changelog), ourVer, next, today());
+		if (cl !== null) write(changelog, cl);
+	}
+	const tag = cfg.versioning.pattern.replace("{version}", next);
+	const touched = [file, lock, changelog, ...sites].filter((f): f is string => !!f && existsSync(path.join(wt, f)));
+	const undo = async () => void (await sh(`git checkout HEAD -- ${touched.map(sq).join(" ")}`, wt));
+	const add = await sh(`git add -- ${touched.map(sq).join(" ")}`, wt);
+	if (!add.ok) {
+		await undo();
+		return { error: `staging the re-cut failed: ${tail(add.out, 3)}` };
+	}
+	const staged = (await sh("git diff --cached --name-only", wt)).out.trim();
+	if (staged) {
+		const c = await sh(`git commit -q -m ${sq(`chore(release): ${tag}\n\nRe-cut after a parallel release took ${ourVer}: the release call (${call}) counted from the newest tag.`)}`, wt);
+		if (!c.ok) {
+			await sh("git reset -q", wt);
+			await undo();
+			return { error: `committing the re-cut failed: ${tail(c.out, 3)}` };
+		}
+	}
+	return { line: `release prep re-cut: ${ourVer} → ${next} (${kind} past ${newest ? `the newest tag, ${newest}` : `${d}'s ${mainVer}`})${merged} — the release call stands, no question to ask` };
+}
+
 /** gh#259: the files a merge of `HEAD` into `origin/<default>` would conflict in, from a fresh fetch — [] when it
  *  merges clean, null when this git cannot say (merge-tree --write-tree needs git 2.38) or origin is unreachable.
  *  A conflict was found by gh pr merge after the whole CI wait, though it was true before the push. */
@@ -274,7 +390,7 @@ export async function publishRelease(root: string, state: FlowState, cfg: Config
 	const steps: string[] = [];
 	const stop = (why: string, next: string): PublishResult => ({ ok: false, text: `publish stopped — ${why}${steps.length ? `\ndone so far: ${steps.join(" · ")}` : ""}\n↪ next: ${next}; then re-run flow release — it resumes where it stopped` });
 	if (!br) return stop("the feature has no branch on record", "check flow status");
-	const head = (await sh("git rev-parse HEAD", wt)).out.trim();
+	let head = (await sh("git rev-parse HEAD", wt)).out.trim();
 	const find = async (): Promise<{ merged?: Pr; open?: Pr } | null> => {
 		const prs = await prsFor(br, wt);
 		if (!prs) return null;
@@ -288,17 +404,29 @@ export async function publishRelease(root: string, state: FlowState, cfg: Config
 	else {
 		// gh#259: a conflict with the default branch is known before the push — never spend the CI wait to learn it
 		const d = cfg.defaultBranch;
-		const conflicts = await mergeConflicts(wt, d);
+		const conflicts0 = await mergeConflicts(wt, d);
 		// the call, proven on what would merge: a flow that released since Release? moves the number, and the branch
 		// must say so before anything is pushed — never a tag that disagrees with the version file it lands on
 		const versioned = !state.noVersion && !!cfg.versioning.file;
 		const tagsNow = versioned ? await releaseTags(root) : [];
 		if (tagsNow === null) return stop("cannot list tags on origin", "check the network and git credentials");
-		const atHead = versioned ? await callAt("HEAD", await mergeBase(wt, d), state, cfg, tagsNow, wt) : null;
+		let atHead = versioned ? await callAt("HEAD", await mergeBase(wt, d), state, cfg, tagsNow, wt) : null;
+		let conflicts = conflicts0;
+		// a parallel release took the number (or holds the prep files): re-cut instead of stopping
+		let recutWhy = "";
+		if (versioned && (conflicts?.length || atHead?.bad?.want)) {
+			const r = await recutReleasePrep(root, state, cfg);
+			if ("line" in r) {
+				steps.push(r.line);
+				head = (await sh("git rev-parse HEAD", wt)).out.trim();
+				conflicts = await mergeConflicts(wt, d);
+				atHead = await callAt("HEAD", await mergeBase(wt, d), state, cfg, tagsNow, wt);
+			} else if ("error" in r) recutWhy = ` (the gate could not re-cut the release prep itself: ${r.error})`;
+		}
 		const want = atHead?.bad?.want ? ` and set ${cfg.versioning.file} to ${atHead.bad.want} (the release call, ${state.versionChoice}, counted from the newest tag)${cfg.release.changelog ? ` with its ${cfg.release.changelog} heading` : ""}` : "";
 		const resolve = `merge origin/${d} into ${br} in the worktree (git merge origin/${d}), resolve the conflicts — keep both sides' changelog lines${want || (versioned ? "; the version file stays one step of the release call past the newest tag" : "")} — and commit`;
-		if (conflicts?.length) return stop(`${br} conflicts with origin/${d} in ${conflicts.join(", ")} — the merge would be refused after the CI wait, so nothing was pushed`, resolve);
-		if (atHead?.bad) return stop(`${atHead.bad.error} — nothing was merged`, atHead.bad.want ? `set ${cfg.versioning.file} to ${atHead.bad.want}${cfg.release.changelog ? ` and its ${cfg.release.changelog} heading` : ""} on ${br} (merge origin/${d} first if it moved) and commit` : "fix the version on the branch and commit");
+		if (conflicts?.length) return stop(`${br} conflicts with origin/${d} in ${conflicts.join(", ")} — the merge would be refused after the CI wait, so nothing was pushed${recutWhy}`, resolve);
+		if (atHead?.bad) return stop(`${atHead.bad.error} — nothing was merged${recutWhy}`, atHead.bad.want ? `set ${cfg.versioning.file} to ${atHead.bad.want}${cfg.release.changelog ? ` and its ${cfg.release.changelog} heading` : ""} on ${br} (merge origin/${d} first if it moved) and commit` : "fix the version on the branch and commit");
 		const remote = await sh(`git ls-remote origin ${sq(`refs/heads/${br}`)}`, wt, 60_000);
 		if (!remote.ok) return stop(`cannot reach origin:\n${tail(remote.out, 5)}`, "check the network and git credentials");
 		if (remote.out.split(/\s/)[0] === head) steps.push("branch already on origin");
@@ -324,7 +452,15 @@ export async function publishRelease(root: string, state: FlowState, cfg: Config
 		state.publish = { ...state.publish, pr: pr.number };
 		writeState(root, state);
 		// the forge's view too: the default branch can move between the local check and the PR
-		if (await prConflicting(pr.number, wt)) return stop(`PR #${pr.number} has merge conflicts with ${d} — the merge would be refused after the CI wait`, resolve);
+		if (await prConflicting(pr.number, wt)) {
+			// another flow merged while this PR waited: re-cut, push, and wait for CI on the re-cut head
+			const r = versioned ? await recutReleasePrep(root, state, cfg) : { skip: "unversioned" };
+			if (!("line" in r)) return stop(`PR #${pr.number} has merge conflicts with ${d} — the merge would be refused after the CI wait${"error" in r ? ` (the gate could not re-cut the release prep itself: ${r.error})` : ""}`, resolve);
+			const push = await sh(`git push -u origin ${sq(br)}`, wt);
+			if (!push.ok) return stop(`${r.line}, but pushing it failed:\n${tail(push.out, 8)}`, `push the branch yourself`);
+			steps.push(r.line, "re-cut pushed");
+			return { ok: false, text: `publish waiting — CI runs again on the re-cut head${steps.length ? `\ndone so far: ${steps.join(" · ")}` : ""}\n↪ next: re-run flow release to keep waiting — do not end the turn on a promise to watch` };
+		}
 		const ci = await awaitPrChecks(pr.number, wt);
 		if (!("why" in ci)) steps.push(ci.note);
 		else if (ci.state === "running") return { ok: false, text: `publish waiting — ${ci.why}${steps.length ? `\ndone so far: ${steps.join(" · ")}` : ""}\n↪ next: re-run flow release to keep waiting — do not end the turn on a promise to watch` };

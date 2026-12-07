@@ -73,6 +73,7 @@ const KEYMAP: Record<string, Record<string, string>> = {
 	release: {
 		versionFile: "versioning.file",
 		versionTag: "versioning.pattern",
+		versionSites: "versioning.sites", // files besides versionFile that carry the release literal (moved with every bump)
 		review: "release.review",
 		changelog: "release.changelog",
 		releases: "release.releases",
@@ -360,7 +361,12 @@ function mergeInto(c: Config, r: Record<string, unknown>): void {
 	if (typeof r.forge === "string") c.forge = r.forge;
 	if (r.bashTimeout === "require" || r.bashTimeout === "inject") c.bashTimeout = r.bashTimeout;
 	if (typeof r.commands === "object" && r.commands) Object.assign(c.commands, r.commands);
-	if (typeof r.versioning === "object" && r.versioning) Object.assign(c.versioning, r.versioning);
+	if (typeof r.versioning === "object" && r.versioning) {
+		Object.assign(c.versioning, r.versioning);
+		const sites = (r.versioning as { sites?: unknown }).sites;
+		if (typeof sites === "string") c.versioning.sites = sites.split(/[\s,]+/).filter(Boolean);
+		else if (Array.isArray(sites)) c.versioning.sites = sites.map(String);
+	}
 	if (typeof r.release === "object" && r.release) Object.assign(c.release, r.release);
 	// playbook values arrive as strings; a junk healthWait must not make the gate wait forever
 	const wait = toSeconds(r.healthWait);
@@ -462,7 +468,7 @@ const ANSWER_STAGE: Record<string, MdStage> = {
 	setup: "implement", test: "implement", build: "implement", run: "implement", seedData: "implement", health: "implement", dev: "implement", healthWait: "implement", devLockWait: "implement",
 	port: "implement", parallelDev: "implement", instanceMem: "implement", instanceDisk: "implement", devDown: "implement", servedBuild: "implement",
 	specs: "plan",
-	versionFile: "pre-release", versionTag: "pre-release", changelog: "pre-release", review: "pre-release",
+	versionFile: "pre-release", versionTag: "pre-release", versionSites: "pre-release", changelog: "pre-release", review: "pre-release",
 	releases: "release", artifact: "release", preflight: "release", merge: "release", yolo: "release", reflect: "release",
 };
 /** The draft's placeholder comment per key (buildDraft) — stale once the key has an answer. */

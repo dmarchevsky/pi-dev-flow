@@ -255,6 +255,7 @@ These go under `## pre-release` or `## release`. Either section works.
 |---|---|---|
 | `versionFile` | — | the version manifest (`package.json`, `VERSION`, …). Without it, releases are unversioned. |
 | `versionTag` | `v{version}` | tag format |
+| `versionSites` | — | other files that carry the release literal and move with every bump (a compose image-tag default, an install snippet). They count as release prep, and when a parallel release takes the number the gate rewrites them along with `versionFile` and the changelog. |
 | `changelog` | `CHANGELOG.md` | set it empty (`changelog =` or `changelog = ""`) to opt out |
 | `merge` | *(asked)* | how a PR lands: `squash`, `merge`, `rebase` or `any`. See below. |
 | `version` | `ask` | who makes the release call: `ask` (you, at Approve? — the kind of bump, changeable until the tag), or `versioned` / `unversioned` for every flow |

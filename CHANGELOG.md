@@ -4,6 +4,14 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+### Added
+- **A parallel release no longer costs you a question.** When another flow tags the number this branch had cut, the release gate re-cuts the prep itself. It merges the default branch in, then moves the version file (and `package-lock.json`), the new `versionSites` files and the changelog heading one step of your release call past the newest tag. Lines the default branch holds under Unreleased are folded into the entry. It commits that as `chore(release): <tag>` and carries on. This works before Release?, before the push, and when the PR turns conflicting during the CI wait. A conflict in anything beyond the release literal still stops, with the merge aborted.
+- **`versionSites`** (under `## pre-release`): files besides `versionFile` that carry the release literal, such as a compose image-tag default. They count as release prep, so commits that move them never re-ask Release?.
+
+### Fixed
+- **Release? answers itself after your own Verified?, even with a standing yolo.** Under `yolo = until-release`, a flow approved with a yolo was always asked Release?, even when you had answered Verified? yourself and only release prep landed since. The docs already said otherwise. Only a Verified? the yolo answered still holds Release? back.
+- **The release call is shown as a step, not a fixed number.** "a patch release (1.0.1 if nothing else releases first)" replaces "(1.0.0 → 1.0.1)". The old wording read like a promise of that exact number, so agents asked again when a parallel release moved it.
+
 ## [0.106.2] - 2026-12-06
 
 ### Fixed

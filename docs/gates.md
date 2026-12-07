@@ -231,7 +231,8 @@ only by `yolo = until-release` is asked like any flow, so your chat answer stand
 
 It still asks when:
 - code changed after Verified? (a CI fix, a late review fix: news you haven't seen);
-- a standing yolo reaches it and the playbook sets `yolo = until-release` (a Verified? you gave yourself is not held back);
+- a standing yolo reaches it and the playbook sets `yolo = until-release`, and that yolo also answered
+  Verified?. If you answered Verified? yourself, Release? answers itself as on any flow;
 - it's a major bump the playbook made rather than you.
 
 A session running an older dev-flow build than the install is a note on the release output, not a
@@ -250,10 +251,15 @@ On GitHub, the same `flow release` call then publishes. Your Release? answer is 
    wrote one, else the changelog entry. If the repo has a pull-request template
    (`.github/pull_request_template.md`), the gate refuses until `pr-body.md` exists, before
    Release? is asked, so the template's sections are filled before the merge.
-2. Checks the branch merges cleanly into the default branch. On a conflict it names the files and pushes nothing.
-   It also checks the version again against the newest tag: if another release landed since Release?, it
-   names the number to re-bump to (with the conflict, when there is one) and merges nothing until the branch
-   carries it.
+2. Checks the branch merges cleanly into the default branch, and checks the version again against the
+   newest tag. If another release landed since the prep was cut, the gate **re-cuts the prep itself**. It
+   merges the default branch in, then sets the version file (and `package-lock.json`), every `versionSites`
+   literal and the changelog heading to one step of your call past the newest tag. Any lines the default
+   branch holds under Unreleased are folded into the entry. It commits that as `chore(release): <tag>` and
+   carries on. This isn't a new question: your call is the kind of step, and the gate names the new number.
+   A conflict in anything beyond the release literal aborts the merge: it names the files, pushes nothing,
+   and leaves the merge to the agent. The release gate re-cuts the same way before Release?, and so does a PR
+   that turns conflicting during the CI wait (it pushes the re-cut and waits for CI again).
 3. Waits for the PR's CI, up to 30 minutes. A repo with no CI is given a minute for checks to show up. A check pending for 5 minutes has its Actions job asked directly: GitHub can leave a check run `in_progress` after its job finished, and the job's result is used then.
 4. Merges in the playbook's `merge` style.
 5. Waits for the merge commit's own CI to go green, because the tag publishes from that commit. If it's red, the

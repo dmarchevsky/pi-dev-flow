@@ -37,10 +37,16 @@ and settle the scheme with the operator; never invent one.
    unreleased* — no bump, the line goes under `Unreleased`. A project whose
    versions carry more than x.y.z (a `v` prefix, a suffix) keeps those parts;
    the call governs the x.y.z.
-   - **Another release landed first** (`flow release` stops: conflict, or "must
-     be <x.y.z>") → merge the default branch in, set the version file and its
-     changelog heading to the number the gate names, commit, re-run. Never
-     tag by hand around it: the gate tags the merged tree's own version.
+   - **Another release landed first** → the gate re-cuts the prep itself
+     (`release prep re-cut: <old> → <new>`). It merges the default branch,
+     moves the version file, the `versionSites` literals and the changelog
+     heading one step of the call past the newest tag, and keeps going. A
+     number moved this way is **not a new question**: the operator's word was
+     the kind of step, so don't ask them to confirm the new number. Mention it
+     in your report. Only when it stops (a conflict beyond the release
+     literal) merge by hand: resolve, set the number the gate names, commit,
+     re-run. Never tag by hand around it: the gate tags the merged tree's
+     own version.
    - **The changelog writer reviews the branch, not its commit list**: read
      `git log <default>..HEAD` *and* `git diff <default>...HEAD`, then write
      what the branch delivers in the reader's terms (what was broken, what
