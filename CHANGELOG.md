@@ -4,6 +4,11 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.107.1] - 2026-12-07
+
+### Fixed
+- **Plan screenshots show inline on Jira again after a one-off refusal.** Atlassian once refused LET-16's plan comment with "This HTML would lose inline media", a transient failure: the same comment posts fine now. dev-flow read that as a site that takes no HTML comments and posted every later plan version as markdown, each screenshot reduced to an `[image: …, attached]` line. Only a real "HTML not enabled" error turns inline images off now. A media refusal is retried once after a few seconds. If it holds, only that plan version goes as markdown with its images attached, and the next version tries inline again. Flows already switched off by this bug try inline again on their next plan version.
+
 ## [0.107.0] - 2026-12-06
 
 **Parallel releases stop asking: the gate re-cuts the version prep when another flow takes the number.**
