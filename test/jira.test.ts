@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { DEFAULT_WATCH, parseDuration, parseJiraBlock, renderJiraBlock, setJiraBlock, stageOfStatus, suggestMapping } from "../src/jira/config.ts";
+import { abortStatusFor } from "../src/runtime/jira.ts";
 import { classifyActivity, formatComment, MARKER, nextCheckDelay, shouldMirror, slugFromIssue } from "../src/jira/sync.ts";
 import { McpClient, parseSse, type FetchLike } from "../src/jira/mcp.ts";
 import { adfText } from "../src/jira/client.ts";
@@ -1182,6 +1183,119 @@ test("a one-off media refusal is retried, and a lasting one costs only that vers
 		resetJiraClients();
 		cleanup();
 	}
+});
+
+test("aborting a linked flow moves its issue to Done with a comment that says aborted, not finished", async () => {
+	const fake = fakeAtlassian();
+	const { repo, creds, cleanup } = makeRepo();
+	jiraSeams.fetch = fake.fetch;
+	jiraSeams.credsFile = creds;
+	jiraSeams.env = {};
+	resetJiraClients();
+	try {
+		const md = path.join(repo, ".dev-flow", "project.md");
+		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), CFG));
+		const s = sess();
+		await runFlow(["start", "drop-me", "--jira=DEV-7"], repo, ui, s);
+		assert.equal(fake.status, "To Do");
+		const r = await runFlow(["abort", "drop-me", "--confirmed"], repo, ui, s);
+		assert.ok(!r.isError, r.text);
+		assert.match(r.text, /Jira DEV-7 → Done/);
+		assert.match(r.text, /Jira DEV-7: abort noted/);
+		assert.equal(fake.status, "Done");
+		const last = fake.comments.at(-1)!.body;
+		assert.match(last, /dev-flow feature `drop-me` was aborted at the plan stage and dropped — nothing was built\./);
+		assert.ok(!fake.comments.some((c) => /finished\./.test(c.body)), "never reported as finished");
+	} finally {
+		delete jiraSeams.fetch;
+		delete jiraSeams.credsFile;
+		delete jiraSeams.env;
+		resetJiraClients();
+		cleanup();
+	}
+});
+
+test("an abort past the plan stage moves the issue to Done and disarms its watch; flow use resumes it and moves it back", async () => {
+	const fake = fakeAtlassian();
+	const { repo, creds, cleanup } = makeRepo();
+	jiraSeams.fetch = fake.fetch;
+	jiraSeams.credsFile = creds;
+	jiraSeams.env = {};
+	resetJiraClients();
+	try {
+		const md = path.join(repo, ".dev-flow", "project.md");
+		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), CFG));
+		const s = sess();
+		await runFlow(["start", "feat", "--jira=DEV-7"], repo, ui, s);
+		writeFileSync(path.join(repo, ".dev-flow", "feat", "plan", "plan.md"), MIN_PLAN);
+		const ap = await runFlow(["approve", "--confirmed"], repo, ui, s);
+		assert.ok(!ap.isError, ap.text);
+		assert.equal(fake.status, "In Progress");
+		const stFile = path.join(repo, ".dev-flow", "feat", "state.json");
+		const armed = JSON.parse(readFileSync(stFile, "utf8"));
+		writeFileSync(stFile, JSON.stringify({ ...armed, jira: { ...armed.jira, watch: { ask: "Verified?", since: new Date().toISOString(), checks: 0 } } }));
+
+		const r = await runFlow(["abort", "feat"], repo, ui, s);
+		assert.ok(!r.isError, r.text);
+		assert.equal(fake.status, "Done");
+		assert.match(fake.comments.at(-1)!.body, /was aborted at the implement stage — work stopped and nothing from it was released\. Its branch and worktree are kept: `flow use feat` resumes it, and moves this issue back\./);
+		const after = JSON.parse(readFileSync(stFile, "utf8"));
+		assert.ok(after.aborted, "the state stays, marked aborted");
+		assert.equal(after.jira.watch, undefined, "nobody answers an abandoned flow's question");
+		const n = fake.comments.length;
+		assert.ok(!(await runFlow(["abort", "feat"], repo, ui, s)).isError);
+		assert.equal(fake.comments.length, n, "aborting it again posts nothing new");
+
+		const u = await runFlow(["use", "feat"], repo, ui, s);
+		assert.match(u.text, /resumed: it was marked aborted/);
+		assert.equal(JSON.parse(readFileSync(stFile, "utf8")).aborted, undefined);
+		assert.equal(fake.status, "In Progress", "back to the stage's status");
+		assert.match(fake.comments.at(-1)!.body, /dev-flow feature `feat` was resumed at the implement stage\./);
+	} finally {
+		delete jiraSeams.fetch;
+		delete jiraSeams.credsFile;
+		delete jiraSeams.env;
+		resetJiraClients();
+		cleanup();
+	}
+});
+
+test("abort --purge of a linked flow moves its issue to Done and says what was removed", async () => {
+	const fake = fakeAtlassian();
+	const { repo, creds, cleanup } = makeRepo();
+	jiraSeams.fetch = fake.fetch;
+	jiraSeams.credsFile = creds;
+	jiraSeams.env = {};
+	resetJiraClients();
+	try {
+		const md = path.join(repo, ".dev-flow", "project.md");
+		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), CFG));
+		const s = sess();
+		await runFlow(["start", "feat", "--jira=DEV-7"], repo, ui, s);
+		writeFileSync(path.join(repo, ".dev-flow", "feat", "plan", "plan.md"), MIN_PLAN);
+		assert.ok(!(await runFlow(["approve", "--confirmed"], repo, ui, s)).isError);
+		const r = await runFlow(["abort", "feat", "--purge", "--confirmed"], repo, ui, s);
+		assert.ok(!r.isError, r.text);
+		assert.match(r.text, /purged feat/);
+		assert.equal(fake.status, "Done");
+		assert.match(fake.comments.at(-1)!.body, /was aborted and purged at the implement stage — its worktree, branch and plan were removed, and nothing from it was released\./);
+		assert.ok(!fake.comments.some((c) => /finished\./.test(c.body)));
+	} finally {
+		delete jiraSeams.fetch;
+		delete jiraSeams.credsFile;
+		delete jiraSeams.env;
+		resetJiraClients();
+		cleanup();
+	}
+});
+
+test("an aborted flow's issue goes to a cancel-like Done status where the type maps one", () => {
+	const cfg = (done: string[]): JiraConfig => ({ ...CFG, status: { Story: { ...CFG.status.Story, done } } });
+	assert.equal(abortStatusFor(cfg(["Done", "Won't Do"]), "Story"), "Won't Do");
+	assert.equal(abortStatusFor(cfg(["Closed", "Cancelled"]), "Story"), "Cancelled");
+	assert.equal(abortStatusFor(cfg(["Done"]), "Story"), "Done", "no cancel-like status: the Done one");
+	assert.equal(abortStatusFor(cfg([]), "Story"), undefined);
+	assert.equal(abortStatusFor(CFG, "Bug"), undefined, "a type with no mapping");
 });
 
 test("a mirrored Verified? carries the plan's checklist; a mirrored Release? names the checks still owed", async () => {

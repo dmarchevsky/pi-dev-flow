@@ -251,11 +251,26 @@ export async function linkFlow(root: string, cfg: Config, slug: string, key: str
 /** Move a linked flow's issue to the status mapped to `stage`; the line for the gate output, or null when there
  *  is nothing to do. Records the new status so the watch does not read dev-flow's own move as the operator's. */
 export async function moveToStage(root: string, cfg: Config, slug: string, stage: JiraStage, link?: JiraLink): Promise<string | null> {
-	const st = readState(root, slug);
-	const l = link ?? st?.jira;
+	const l = link ?? readState(root, slug)?.jira;
 	if (!cfg.jira || !l) return null;
 	const target = statusForStage(cfg.jira, l.type, stage);
 	if (!target) return null;
+	return moveToStatus(root, cfg, slug, target, `stage ${stage}`, l);
+}
+
+/** A cancel-like name among a type's Done statuses ("Won't Do", "Cancelled", …): where an aborted flow's issue goes. */
+const CANCELLED = /won.?t|cancel|reject|declin|abandon|obsolete|dropped|not (?:done|doing|needed)/i;
+
+/** The Done status an aborted flow's issue moves to: a cancel-like one the type maps to done, else its first. */
+export function abortStatusFor(cfg: JiraConfig, type: string): string | undefined {
+	const done = cfg.status[type]?.done ?? [];
+	return done.find((n) => CANCELLED.test(n)) ?? done[0];
+}
+
+/** Move a linked flow's issue to `target`; `why` names the reason in a failure line. */
+async function moveToStatus(root: string, cfg: Config, slug: string, target: string, why: string, l: JiraLink): Promise<string | null> {
+	if (!cfg.jira) return null;
+	const st = readState(root, slug);
 	if (l.lastStatus && l.lastStatus.toLowerCase() === target.toLowerCase()) return null;
 	const c = jiraClient(cfg.jira);
 	if ("error" in c) return `${AGENT_MARK}jira: ${l.key} not moved to "${target}" — ${c.error}`;
@@ -265,7 +280,7 @@ export async function moveToStage(root: string, cfg: Config, slug: string, stage
 		return null;
 	}
 	const r = await c.client.moveTo(l.key, target);
-	if (!r.ok) return `${AGENT_MARK}jira: ${l.key} not moved to "${target}" (stage ${stage}): ${r.error} — move it by hand if it matters; the flow is unaffected`;
+	if (!r.ok) return `${AGENT_MARK}jira: ${l.key} not moved to "${target}" (${why}): ${r.error} — move it by hand if it matters; the flow is unaffected`;
 	const fresh = readState(root, slug);
 	if (fresh?.jira) writeState(root, { ...fresh, jira: { ...fresh.jira, lastStatus: r.value } });
 	return `Jira ${l.key} → ${r.value}`;
@@ -287,19 +302,47 @@ async function postFinalChange(root: string, cfg: Config, st: FlowState): Promis
 	return `Jira ${st.jira.key}: final OpenSpec change attached (${b.name})`;
 }
 
+/** A linked flow as it stood before a gate ran. */
+export interface LinkedBefore {
+	stage: string;
+	link: JiraLink;
+	aborted?: boolean;
+}
+
 /** Stage of each linked flow, before a gate runs. */
-export function linkedStages(root: string): Map<string, { stage: string; link: JiraLink }> {
-	const m = new Map<string, { stage: string; link: JiraLink }>();
-	for (const s of unfinishedStates(root)) if (s.jira) m.set(s.slug, { stage: s.stage, link: s.jira });
+export function linkedStages(root: string): Map<string, LinkedBefore> {
+	const m = new Map<string, LinkedBefore>();
+	for (const s of unfinishedStates(root)) if (s.jira) m.set(s.slug, { stage: s.stage, link: s.jira, aborted: !!s.aborted });
 	return m;
 }
 
-/** After a gate: move the issue of every linked flow whose stage changed (finish removes the state: done). */
-export async function syncStageMoves(root: string, cfg: Config, before: Map<string, { stage: string; link: JiraLink }>): Promise<string[]> {
+/** What an abort did to a flow, for the issue's comment. */
+function abortNote(slug: string, b: LinkedBefore, st: FlowState | null): string {
+	if (!st && b.stage === "plan") return `dev-flow feature \`${slug}\` was aborted at the plan stage and dropped — nothing was built.`;
+	if (!st) return `dev-flow feature \`${slug}\` was aborted and purged at the ${b.stage} stage — its worktree, branch and plan were removed, and nothing from it was released.`;
+	return `dev-flow feature \`${slug}\` was aborted at the ${st.stage} stage — work stopped and nothing from it was released. Its branch and worktree are kept: \`flow use ${slug}\` resumes it, and moves this issue back.`;
+}
+
+/** After a gate: move the issue of every linked flow whose stage changed (finish removes the state: done). An abort
+ *  — the feature dropped, purged, or stopped and marked aborted — moves the issue to its Done status (a cancel-like
+ *  one where the type maps one) with a comment saying it was aborted, not finished; `use` on an aborted flow
+ *  resumes it and moves the issue back to its stage's status. */
+export async function syncStageMoves(root: string, cfg: Config, before: Map<string, LinkedBefore>, sub = ""): Promise<string[]> {
 	if (!cfg.jira || !before.size) return [];
 	const out: string[] = [];
 	for (const [slug, b] of before) {
 		const st = readState(root, slug);
+		if (sub === "abort" && (!st || (st.aborted && !b.aborted))) {
+			out.push(...(await syncAbort(root, cfg, slug, b, st)));
+			continue;
+		}
+		if (st && b.aborted && !st.aborted) {
+			const line = await moveToStage(root, cfg, slug, st.stage, st.jira ?? b.link);
+			if (line) out.push(line);
+			const c = jiraClient(cfg.jira);
+			if (!("error" in c)) await c.client.comment(b.link.key, formatComment({ slug, text: `dev-flow feature \`${slug}\` was resumed at the ${st.stage} stage.` }));
+			continue;
+		}
 		const stage: JiraStage | null = !st ? "done" : st.stage !== b.stage ? st.stage : null;
 		if (!stage) continue;
 		const line = await moveToStage(root, cfg, slug, stage, st?.jira ?? b.link);
@@ -316,6 +359,27 @@ export async function syncStageMoves(root: string, cfg: Config, before: Map<stri
 			const c = jiraClient(cfg.jira);
 			if (!("error" in c)) await c.client.comment(b.link.key, formatComment({ slug, text: `dev-flow feature \`${slug}\` finished.` }));
 		}
+	}
+	return out;
+}
+
+/** An aborted flow's issue: to its Done status, with a comment that says it was aborted; its watch disarmed. */
+async function syncAbort(root: string, cfg: Config, slug: string, b: LinkedBefore, st: FlowState | null): Promise<string[]> {
+	if (!cfg.jira) return [];
+	const link = st?.jira ?? b.link;
+	if (st?.jira?.watch) disarmWatch(root, slug); // nobody answers an abandoned flow's question
+	const out: string[] = [];
+	const target = abortStatusFor(cfg.jira, link.type);
+	const moved = target ? await moveToStatus(root, cfg, slug, target, "aborted", link) : null;
+	if (moved) out.push(moved);
+	const c = jiraClient(cfg.jira);
+	if ("error" in c) return [...out, `${AGENT_MARK}jira: the abort was not noted on ${link.key} — ${c.error}`];
+	const r = await c.client.comment(link.key, formatComment({ slug, text: abortNote(slug, b, st) }));
+	if (!r.ok) out.push(`${AGENT_MARK}jira: the abort was not noted on ${link.key}: ${r.error}`);
+	else {
+		const fresh = readState(root, slug);
+		if (fresh?.jira && r.value) writeState(root, { ...fresh, jira: { ...fresh.jira, posted: [...fresh.jira.posted, r.value] } });
+		out.push(`Jira ${link.key}: abort noted${target ? "" : " (no Done status is mapped for its type, so it was not moved)"}`);
 	}
 	return out;
 }

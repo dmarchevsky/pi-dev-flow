@@ -82,7 +82,7 @@ export async function runFlow(args: string[], root: string, ui: Ui, sess: Sessio
 		const lines = await startWithoutKey(root, cfg, slugArg).catch((e) => [`${AGENT_MARK}jira: ${(e as Error).message}`]);
 		if (lines.length) return { ...res, text: `${res.text}\n${lines.join("\n")}` };
 	}
-	const moves = before.size ? await syncStageMoves(root, cfg, before).catch((e) => [`${AGENT_MARK}jira: status sync failed: ${(e as Error).message}`]) : [];
+	const moves = before.size ? await syncStageMoves(root, cfg, before, sub).catch((e) => [`${AGENT_MARK}jira: status sync failed: ${(e as Error).message}`]) : [];
 	return moves.length ? { ...res, text: `${res.text}\n${moves.join("\n")}` } : res;
 }
 
@@ -985,11 +985,15 @@ export async function gateUse(o: GateCtx): Promise<RunResult> {
 	sess.rename(slugArg);
 	// a checkpoint that was still unanswered belongs to whoever asked; a session taking the feature over
 	// must not inherit a 💬 for a question it never posed
-	if (st.pendingAsk) {
+	// binding an aborted flow resumes it: the stamp goes (the doctor checks its worktree again), and the Jira sync
+	// moves a linked issue back to the stage's status
+	const resumed = !!st.aborted;
+	if (st.pendingAsk || st.aborted) {
 		delete st.pendingAsk;
+		delete st.aborted;
 		writeState(root, st);
 	}
-	return { text: `this session is now bound to ${slugArg} (stage ${st.stage})${st.worktree ? ` — work in its worktree: ${st.worktree} (branch ${st.branch})` : ""}; session renamed to ${slugArg}${takeover}` };
+	return { text: `this session is now bound to ${slugArg} (stage ${st.stage})${resumed ? " — resumed: it was marked aborted" : ""}${st.worktree ? ` — work in its worktree: ${st.worktree} (branch ${st.branch})` : ""}; session renamed to ${slugArg}${takeover}` };
 }
 
 export async function gateAbort(o: GateCtx): Promise<RunResult> {
