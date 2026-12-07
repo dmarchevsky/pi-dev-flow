@@ -106,6 +106,25 @@ In an initialized repo, the footer shows the bound feature:
 An unbound session shows `💬 N flow(s) open` or `💬 no flows`. In pi-web, the footer is a chip you
 can click to see the other open flows. `flow status` spells all of it out.
 
+## In pi-web
+
+pi-web 0.21 and later draw dev-flow's own cards (pi-web's web cards for extensions). The pi CLI shows
+the same information as text.
+
+- **`/flow board`** opens a tab beside the chat. It lists every open flow. For the flow on show (the
+  one you pick, else the session's own) it shows its stage, the checklist for the question it waits on,
+  and the plan with its mockups inline. The session stays free while the tab is open, and the tab
+  updates after each turn.
+- **Answering on the board.** When a checkpoint is waiting (Approve?, Verified?, Release?, Finish?),
+  the board shows **Yes**, **No, with this reason** and **Yolo**. A click is sent as your own chat
+  message, such as `Approve? — let-16-…: yes`, so it counts as your answer exactly as typing it would.
+  If the question moved on since the board was drawn, the click is dropped and the board redraws.
+- **`flow` calls in the transcript** show as a card: the stage as a step bar, the result's lines, and
+  the question it waits on. The card only displays. The agent's gate calls never wait on a dialog.
+- **Images on the board** come from the feature folder or the repo only, up to about 2 MB per view.
+  An image past that, or outside the repo, is named instead of shown. The card has no network
+  access, so an image from a URL does not load.
+
 ## Limitations
 
 These guards stop the common mistakes an agent makes. They are **not a security sandbox**.

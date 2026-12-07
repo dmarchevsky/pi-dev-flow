@@ -1,6 +1,6 @@
 {
 	"name": "pi-dev-flow",
-	"version": "0.107.1",
+	"version": "0.108.0",
 	"description": "Enforced feature workflow for Pi: plan → implement → pre-release → release, gated checkpoints, self-improvement reflections, one git worktree per feature, changelog + publish as part of the release",
 	"type": "module",
 	"keywords": [
@@ -25,6 +25,7 @@
 	},
 	"files": [
 		"extensions/",
+		"web/",
 		"src/",
 		"skills/",
 		"docs/",

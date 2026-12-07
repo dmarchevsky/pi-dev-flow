@@ -709,7 +709,7 @@ function isSeed(root: string, st: FlowState, link: JiraLink): boolean {
 
 /** The verification checklist a Verified? or Release? comment carries: at Verified?, what the operator checks
  *  and what nobody can check here (from the plan's flow-verify block); at Release?, the checks still owed. */
-function checklistFor(root: string, st: FlowState): string {
+export function checklistFor(root: string, st: FlowState): string {
 	if (st.pendingAsk === "Verified?") {
 		const v = readPlanVerifyOf(root, st);
 		const looks = v?.items.filter((i) => i.kind === "look") ?? [];

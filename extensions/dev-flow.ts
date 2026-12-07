@@ -28,7 +28,8 @@ import { openspecBashGuard, openspecWriteGuard, ALLOW_REWRITE, OPERATOR_CONFIRME
 import { loadProject } from "../src/projectmd.ts";
 import { bashTimeout, requireTimeout, timeoutClass } from "../src/timeouts.ts";
 import { AGENT_MARK, operatorCommandAsks, operatorCommandCorrection, viewHeader, askLine, type GateView } from "../src/present.ts";
-import { Text } from "@earendil-works/pi-tui";
+import { Text, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
+import { boardAnswer, boardLines, boardProps, parseBoardMessage } from "../src/runtime/board.ts";
 import { CONTEXT_EMITTED, COPIES, GATE_HELP, SELF_BUILD, SKILL_DIR, type Ui, WEB_CHIP_KEYS, LEGACY_CHIP_KEYS, nextChipKeys, baseSeams, bindings, boundFeature, claimBlocker, claimFile, compacting, compactionTakeover, coreInjected, coreStale, currentBranch, dfDir, featDir, featureRefs, flowCompactInstructions, flowRoot, guardsAreMine, initiated, lastContext, loadedVersion, maybeCompactNow, noteFriction, now, readClaim, readReflections, readReflectionsText, readRoadmap, readState, registerCopy, releaseSession, sessionKey, sh, skillCore, unfinishedStates, worktreeAbs, writeClaim, writeState } from "../src/runtime/base.ts";
 import { type Session, presentRun, worktreeFingerprint } from "../src/runtime/checks.ts";
 import { isSelfRepo } from "../src/runtime/setup.ts";
@@ -55,9 +56,21 @@ export const testSeams = { ...baseSeams, piweb: { meta: piwebWorkerMeta, stamp: 
  *  folder gets nothing: the status is cleared. In pi-web the footer text is not clickable, so there the
  *  footer IS a widget: one chip labelled with the footer text whose panel lists every open flow, one lean
  *  line each (no lines → a plain, non-expandable chip). Pure read — rendering never binds or claims anything. */
+/** Is this extension running inside pi-web? pi-web ≥ 0.21 binds extensions with `ctx.mode` "tui" (its ADR
+ *  0008, point 10), so the mode no longer tells. pi-web hosts extensions in its Next.js server, whose `next`
+ *  launcher sets NEXT_RUNTIME in that process; pi-web strips NEXT_* from every child it starts, so a pi CLI run
+ *  from its terminal does not inherit it. The mode check stays for older pi-web. */
+export function isWeb(ctx: Pick<ExtensionContext, "mode">, env: NodeJS.ProcessEnv = process.env): boolean {
+	return env.NEXT_RUNTIME === "nodejs" || ctx.mode !== "tui";
+}
+
+/** Open /flow boards, per session: the redraw that re-reads the card's props, and the flow picked on it. */
+const BOARDS = new Map<string, { redraw: () => void; picked?: string }>();
+
 function refreshStatus(ctx: ExtensionContext, root: string): void {
 	if (!ctx.hasUI) return;
-	const web = ctx.mode !== "tui";
+	BOARDS.get(sessionKey(ctx))?.redraw();
+	const web = isWeb(ctx);
 	const sk = sessionKey(ctx);
 	// Old keys are cleared on EVERY repaint, not once — a clear the browser missed while its event stream
 	// was down (pi-web never re-syncs widgets on reconnect) is re-sent until the history ages it out.
@@ -326,6 +339,10 @@ export default function devFlow(pi: ExtensionAPI) {
 				pi.sendMessage({ customType: "flow", content: await jiraLogin(ctx, root, cmd[2]), display: true });
 				return;
 			}
+			if (cmd[0] === "board") {
+				await openBoard(ctx, root);
+				return;
+			}
 			const res = await runFlow(cmd, root, uiFrom(ctx), sessFor(ctx, root), { ...finishReflectHook("flow-finish", ctx, root), jira: jiraHooks(ctx, root) });
 			// gate output belongs to the conversation, not a toast: display:true renders a [flow] box (TUI + web), no triggerTurn so no model turn fires.
 			// bare reflect is the exception: its whole output is instructions for the agent — displayed without a turn, they would never execute.
@@ -388,6 +405,61 @@ export default function devFlow(pi: ExtensionAPI) {
 		},
 	});
 	pi.registerTool(flowTool);
+	// pi-web (ADR 0008): its card draws a flow call's result — the stage bar, the lines, the question waiting.
+	// Display only: the flow tool never waits on a dialog (#181). The pi CLI ignores the message.
+	pi.events.emit("pi-web/v1/tool-card", { tool: "flow", entry: "./web/flow-card.ts" });
+
+	/** `/flow board`: every open flow, and the one on show with its plan, mockups inline, and the question it
+	 *  waits on. In pi-web a card in a right-panel tab (the session stays idle beside it); in the CLI a text list.
+	 *  An answer clicked on the card is sent as the operator's own chat message. */
+	const openBoard = async (ctx: ExtensionContext, root: string): Promise<void> => {
+		const sk = sessionKey(ctx);
+		if (!ctx.hasUI || !initiated(root)) {
+			pi.sendMessage({ customType: "flow", content: initiated(root) ? "flow board needs an interactive session." : "flow board: no .dev-flow here — flow init first.", display: true });
+			return;
+		}
+		if (BOARDS.has(sk)) {
+			ctx.ui.notify("The dev-flow board is already open.", "info");
+			return;
+		}
+		const board: { redraw: () => void; picked?: string } = { redraw: () => {} };
+		BOARDS.set(sk, board);
+		try {
+			await ctx.ui.custom<void>((tui, theme, _kb, done) => {
+				board.redraw = () => tui.requestRender();
+				// pi-web: before the factory's first await, this request is drawn by web/board.ts in a tab
+				pi.events.emit("pi-web/v1/claim-ui", {
+					entry: "./web/board.ts",
+					placement: "panel",
+					props: () => boardProps(root, sk, board.picked),
+					onMessage: (raw: unknown) => {
+						const m = parseBoardMessage(raw);
+						if (!m) return;
+						if (m.type === "select") {
+							board.picked = m.slug;
+							board.redraw();
+							return;
+						}
+						const words = boardAnswer(root, m);
+						if (!words) {
+							board.redraw(); // the question moved on: show what it is now
+							return;
+						}
+						pi.sendUserMessage(words, ctx.isIdle() ? undefined : { deliverAs: "followUp" });
+					},
+				});
+				return {
+					render: (width: number) => boardLines(boardProps(root, sk, board.picked)).map((l, i) => truncateToWidth(i === 0 ? theme.bold(l) : l, width)),
+					handleInput: (data: string) => {
+						if (matchesKey(data, "escape")) done();
+					},
+					invalidate: () => {},
+				};
+			});
+		} finally {
+			BOARDS.delete(sk);
+		}
+	};
 
 	/** Driver sessions with a worker running right now — one worker per session at a time. */
 	const runningWorkers = new Set<string>();
