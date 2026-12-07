@@ -196,21 +196,20 @@ test("pi-web cards: the flow tool's card is registered; /flow board claims a pan
 	};
 	const open = pi.cmds.flow.handler("board", ctx);
 	await new Promise((r) => setImmediate(r));
-	const claim = pi.events.find((e) => e.channel === "pi-web/v1/claim-ui")?.data as { entry: string; placement: string; props: () => { slug?: string; ask?: string }; onMessage: (m: unknown) => void };
+	const claim = pi.events.find((e) => e.channel === "pi-web/v1/claim-ui")?.data as { entry: string; placement: string; props: () => { flow?: { slug: string }; ask?: string }; onMessage: (m: unknown) => void };
 	assert.ok(claim, "the board claims its custom() for pi-web, before the factory returns");
 	assert.equal(claim.entry, "./web/board.ts");
 	assert.equal(claim.placement, "panel", "a tab beside the chat: the session stays idle while it is open");
 	assert.ok(tuiLines.some((l) => l.includes("demo")), "the CLI (and pi-web's fallback) gets the flow list");
-	assert.deepEqual([claim.props().slug, claim.props().ask], ["demo", "Approve?"]);
+	assert.deepEqual([claim.props().flow?.slug, claim.props().ask], ["demo", "Approve?"], "the session's own flow");
+	const before = renders;
 	claim.onMessage({ type: "answer", slug: "demo", ask: "Verified?", answer: "yes" });
 	assert.equal(pi.userMessages.length, 0, "an answer to a question the flow no longer asks is dropped");
+	assert.ok(renders > before, "and the card redraws with the question it asks now");
 	claim.onMessage({ type: "answer", slug: "demo", ask: "Approve?", answer: "yes" });
 	assert.deepEqual(pi.userMessages, [{ content: "Approve? — demo: yes", options: undefined }], "a real user message: the grant check counts it (gh#190)");
-	const before = renders;
 	await pi.cmds.flow.handler("board", ctx); // a second board in the same session is refused, not stacked
-	await pi.cmds.flow.handler("status", makeCtx(repo, true) as never).catch(() => {});
-	claim.onMessage({ type: "select", slug: "demo" });
-	assert.ok(renders > before, "picking a flow redraws the card");
+	assert.equal(pi.events.filter((e) => e.channel === "pi-web/v1/claim-ui").length, 1, "one board per session");
 	close();
 	await open;
 });
