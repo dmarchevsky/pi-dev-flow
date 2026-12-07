@@ -110,6 +110,10 @@ More detail, and what this deliberately is *not*, is in
   from an issue, each question goes to the issue as a comment (each new round of the plan in the
   comment itself, mockups shown inline), and you can answer there by commenting or by moving the issue.
   [More](https://github.com/dmarchevsky/pi-dev-flow/blob/main/docs/jira.md)
+- **In pi-web, a board beside the chat.** `/flow board` opens a tab with every open flow and the plan
+  on show, mockups inline. When a checkpoint is waiting, you can answer it there with one click.
+  Each `flow` call in the transcript shows as a stage bar with the question it waits on.
+  [More](https://github.com/dmarchevsky/pi-dev-flow/blob/main/docs/guardrails.md#in-pi-web)
 - **A roadmap.** `.dev-flow/roadmap.md` is a backlog of future features. `flow start <slug>` can
   pick one up.
 

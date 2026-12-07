@@ -25,6 +25,7 @@
 	},
 	"files": [
 		"extensions/",
+		"web/",
 		"src/",
 		"skills/",
 		"docs/",

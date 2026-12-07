@@ -29,6 +29,10 @@ interface Stub {
 	entries: { type: string; customType?: string; data?: unknown }[];
 	/** The session display name as last set through pi.setSessionName (undefined = still unnamed). */
 	sessionName?: string;
+	/** What the extension emitted on pi's event bus (pi-web's channels among them). */
+	events: { channel: string; data: unknown }[];
+	/** User messages the extension sent on the operator's behalf (a /flow board answer). */
+	userMessages: { content: unknown; options?: unknown }[];
 }
 
 /** How many operator views the wrapped flow tool checked — the closing test proves the check ran at all. */
@@ -57,7 +61,7 @@ function markReviewed(cwd: string) {
 
 function makePi(opts: { review?: boolean } = {}): Stub & ((...a: never[]) => void) {
 	const autoReview = opts.review !== false;
-	const stub = { cmds: {}, tools: {}, handlers: {}, entries: [] } as Stub;
+	const stub = { cmds: {}, tools: {}, handlers: {}, entries: [], events: [], userMessages: [] } as Stub;
 	let cmdCtx: { notices?: string[]; sent?: { triggerTurn?: boolean }[] } | undefined; // last command's ctx — sendMessage output lands in its notices
 	const api = {
 		registerCommand: (n: string, o: unknown) => {
@@ -94,6 +98,10 @@ function makePi(opts: { review?: boolean } = {}): Stub & ((...a: never[]) => voi
 			return () => {};
 		},
 		registerShortcut: () => {},
+		events: {
+			emit: (channel: string, data: unknown) => void stub.events.push({ channel, data }),
+			on: () => () => {},
+		},
 		appendEntry: (customType: string, data?: unknown) => {
 			stub.entries.push({ type: "custom", customType, data });
 		},
@@ -101,6 +109,7 @@ function makePi(opts: { review?: boolean } = {}): Stub & ((...a: never[]) => voi
 		setSessionName: (name: string) => {
 			stub.sessionName = name;
 		},
+		sendUserMessage: (content: unknown, options?: unknown) => void stub.userMessages.push({ content, options }),
 		sendMessage: (m: { content: string }, opts?: { triggerTurn?: boolean }) => {
 			if (cmdCtx) {
 				(cmdCtx.notices ??= []).push(m.content);
@@ -153,7 +162,58 @@ test("bare reflect from the command bar wakes the model; other commands stay dis
 	assert.notEqual(ctx.sent.at(-1)?.triggerTurn, true, "gate output stays display-only");
 });
 
-/** project.md is un-ignored now — the finish dirty-check demands the playbook committed like everything else.
+test("pi-web cards: the flow tool's card is registered; /flow board claims a panel card whose answers are the operator's messages", async () => {
+	const pi = makePi() as unknown as Stub;
+	assert.deepEqual(
+		pi.events.filter((e) => e.channel === "pi-web/v1/tool-card").map((e) => e.data),
+		[{ tool: "flow", entry: "./web/flow-card.ts" }],
+	);
+	const repo = makeRepo();
+	initPlaybook(repo);
+	await pi.cmds.flow.handler("start demo", makeCtx(repo));
+	writeFileSync(path.join(repo, ".dev-flow", "demo", "state.json"), JSON.stringify({ ...JSON.parse(readFileSync(path.join(repo, ".dev-flow", "demo", "state.json"), "utf8")), pendingAsk: "Approve?" }, null, 2));
+	let renders = 0;
+	let close: () => void = () => {};
+	let tuiLines: string[] = [];
+	const ctx = {
+		...makeCtx(repo, true),
+		isIdle: () => true,
+		ui: {
+			notify: () => {},
+			confirm: async () => true,
+			setStatus: () => {},
+			setWidget: () => {},
+			// pi calls the factory and waits for done, as ctx.ui.custom does
+			custom: (factory: (tui: unknown, theme: unknown, kb: unknown, done: () => void) => { render(w: number): string[]; handleInput?(d: string): void }) =>
+				new Promise<void>((resolve) => {
+					close = resolve;
+					const c = factory({ requestRender: () => void renders++ }, { bold: (t: string) => t }, {}, resolve);
+					tuiLines = c.render(80);
+				}),
+		},
+	};
+	const open = pi.cmds.flow.handler("board", ctx);
+	await new Promise((r) => setImmediate(r));
+	const claim = pi.events.find((e) => e.channel === "pi-web/v1/claim-ui")?.data as { entry: string; placement: string; props: () => { slug?: string; ask?: string }; onMessage: (m: unknown) => void };
+	assert.ok(claim, "the board claims its custom() for pi-web, before the factory returns");
+	assert.equal(claim.entry, "./web/board.ts");
+	assert.equal(claim.placement, "panel", "a tab beside the chat: the session stays idle while it is open");
+	assert.ok(tuiLines.some((l) => l.includes("demo")), "the CLI (and pi-web's fallback) gets the flow list");
+	assert.deepEqual([claim.props().slug, claim.props().ask], ["demo", "Approve?"]);
+	claim.onMessage({ type: "answer", slug: "demo", ask: "Verified?", answer: "yes" });
+	assert.equal(pi.userMessages.length, 0, "an answer to a question the flow no longer asks is dropped");
+	claim.onMessage({ type: "answer", slug: "demo", ask: "Approve?", answer: "yes" });
+	assert.deepEqual(pi.userMessages, [{ content: "Approve? — demo: yes", options: undefined }], "a real user message: the grant check counts it (gh#190)");
+	const before = renders;
+	await pi.cmds.flow.handler("board", ctx); // a second board in the same session is refused, not stacked
+	await pi.cmds.flow.handler("status", makeCtx(repo, true) as never).catch(() => {});
+	claim.onMessage({ type: "select", slug: "demo" });
+	assert.ok(renders > before, "picking a flow redraws the card");
+	close();
+	await open;
+});
+
+/** project.md is un-ignored now/** project.md is un-ignored now — the finish dirty-check demands the playbook committed like everything else.
  *  The DEV_FLOW_ALLOW_MAIN env is the sanctioned override of the pre-commit hook the tests' own init installed. */
 function trackPlaybook(repo: string) {
 	execFileSync("git", ["-C", repo, "add", ".dev-flow/project.md"]);
@@ -755,7 +815,7 @@ test("session name follows the flow: start names the session, use re-names, unbi
 	assert.equal(pi.sessionName, "name-one", "unbind keeps the name as the trace of what the session held");
 	// a host whose API lacks the naming methods (older pi): the gate must still pass, rename a silent no-op
 	const legacyTools: Record<string, { execute: (...a: unknown[]) => Promise<{ content: [{ text: string }]; isError?: boolean }> }> = {};
-	const legacy = { registerCommand: () => {}, registerTool: (t: { name: string }) => void (legacyTools[t.name] = t as never), on: () => () => {}, appendEntry: () => {} };
+	const legacy = { registerCommand: () => {}, registerTool: (t: { name: string }) => void (legacyTools[t.name] = t as never), on: () => () => {}, appendEntry: () => {}, events: { emit: () => {}, on: () => () => {} } };
 	devFlow(legacy as never);
 	const legacyRes = await legacyTools.flow.execute("id", { args: ["use", "name-two"] }, undefined, undefined, ctx);
 	assert.ok(!legacyRes.isError && /bound to name-two/.test(legacyRes.content[0].text), `a host without setSessionName still binds: ${legacyRes.content[0].text}`);

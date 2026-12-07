@@ -69,3 +69,19 @@ test("every stage has a playbook file and the map names it", () => {
 	// gh#134: the release recipe must send the agent to green CI before merging — local gates cannot run CI-only jobs
 	assert.match(readFileSync(path.join(SKILL_DIR, "references", "release.md"), "utf8"), /gh pr checks <n> --watch/, "merge only once CI is green — say so where the merge command is printed");
 });
+
+// pi-web (ADR 0008) serves a card's module with Node's type stripping and imports it from a blob URL in a
+// sandboxed frame: one file, erasable syntax only, no imports, and it ships in the tarball.
+test("pi-web card modules are self-contained, type-strippable and published", async () => {
+	const { stripTypeScriptTypes } = (await import("node:module")) as unknown as { stripTypeScriptTypes(code: string): string };
+	const ext = readFileSync(path.join(root, "extensions", "dev-flow.ts"), "utf8");
+	const entries = [...ext.matchAll(/entry: "\.\/(web\/[\w-]+\.ts)"/g)].map((m) => m[1]);
+	assert.deepEqual(entries.sort(), ["web/board.ts", "web/flow-card.ts"], "every card the extension names");
+	assert.ok(files.includes("web/"), 'package.json files must list "web/" or pi-web finds no card in the installed package');
+	for (const f of entries) {
+		const src = readFileSync(path.join(root, f), "utf8");
+		assert.doesNotMatch(src, /^\s*import\s/m, `${f}: a card's imports do not resolve in pi-web's frame`);
+		const js = stripTypeScriptTypes(src);
+		assert.match(js, /export default function/, `${f}: the card is the module's default export`);
+	}
+});

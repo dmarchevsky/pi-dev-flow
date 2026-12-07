@@ -717,6 +717,7 @@ test("extension: a settled question is mirrored with the plan, the pi-web lease 
 			registerCommand: () => {},
 			registerTool: (t: never) => void (tools[(t as { name: string }).name] = t),
 			registerShortcut: () => {},
+			events: { emit: () => {}, on: () => () => {} },
 			on: (e: string, h: never) => void (handlers[e] ??= []).push(h),
 			appendEntry: () => {},
 			getSessionName: () => undefined,
