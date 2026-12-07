@@ -25,7 +25,10 @@ and settle the scheme with the operator; never invent one.
      the worktree's `openspec/specs/` (from the default branch's baseline,
      with `openspec archive`) and commits it — the baseline ships with the
      feature. Run it again after any edit to the change; `flow release`
-     refuses a change that moved since. Never edit `openspec/specs/` by hand.
+     refuses a change that moved since. It refuses while `tasks.md` has
+     an unticked task: tick what landed; a task that won't land in this
+     flow is removed (or parked with `flow roadmap add`) with the
+     operator's word. Never edit `openspec/specs/` by hand.
 3. **Changelog + bump** — manifest, changelog heading and tag must agree;
    commit the prep on the feature branch. The release call made at Approve?
    decides which: its kind of step, counted from the newest tag (the gate

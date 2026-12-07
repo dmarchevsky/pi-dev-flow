@@ -95,7 +95,8 @@ project command and asks only the question.
   requirement added or changed since Approve?. OpenSpec project: add the
   `### Requirement:` (with a scenario, `(added mid-stage)` in its text) to the
   change's delta spec in `.dev-flow/<slug>/plan/specs/`, its step to
-  `tasks.md`'s flow-verify block, and tick `tasks.md` boxes as tasks land.
+  `tasks.md`'s flow-verify block, and tick `tasks.md` boxes as tasks land
+  (Verified? lists the open ones; `flow spec sync` refuses while any is open).
 - **Different problem** → once the operator agrees to split it, park it:
   `flow roadmap add "<title>" --slug=<new-slug> --brief=<notes>`; finish this
   feature, then `flow start <new-slug>` seeds its plan from the brief. Never

@@ -4,6 +4,7 @@
  * committed baseline lives in `openspec/specs/`. Pure: parsing, the gate's own checks, and the renders Jira gets.
  * Running the openspec CLI (validate, archive) is src/runtime/openspec.ts.
  */
+import path from "node:path";
 import { parsePlanVerify, type PlanVerify, type SpecReq } from "./core.ts";
 
 /** A change's text files, path relative to plan/ (forward slashes) → content. Images and mockup HTML are not here. */
@@ -122,6 +123,33 @@ export function changeVerify(files: ChangeFiles): PlanVerify | null {
 	return parsePlanVerify(files["tasks.md"] ?? "") ?? parsePlanVerify(files["design.md"] ?? "");
 }
 
+/** tasks.md's checkbox tasks outside fenced code (the flow-verify steps carry no box), and the ones still open. */
+export function taskProgress(files: ChangeFiles): { total: number; open: string[] } {
+	const open: string[] = [];
+	let total = 0;
+	let fence: string | null = null;
+	for (const line of (files["tasks.md"] ?? "").split("\n")) {
+		const f = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+		if (f) {
+			fence = fence ? (f[1][0] === fence ? null : fence) : f[1][0];
+			continue;
+		}
+		if (fence) continue;
+		const t = line.match(/^\s*[-*+]\s+\[([ xX])\]\s+(.*)$/);
+		if (!t) continue;
+		total++;
+		if (t[1] === " ") open.push(t[2].trim());
+	}
+	return { total, open };
+}
+
+/** "N of M tasks open in tasks.md: …", or "" when every task is ticked. */
+export function openTasksNote(files: ChangeFiles): string {
+	const { total, open } = taskProgress(files);
+	if (!open.length) return "";
+	return `${open.length} of ${total} task${total > 1 ? "s" : ""} open in plan/tasks.md: ${open.slice(0, 5).join("; ")}${open.length > 5 ? ` +${open.length - 5}` : ""}`;
+}
+
 /** The change's title: proposal.md's `# ` heading, else null. */
 export const changeTitle = (files: ChangeFiles): string | null => (files["proposal.md"] ?? "").match(/^# (.+)$/m)?.[1]?.trim() ?? null;
 
@@ -220,10 +248,22 @@ export function renderChange(files: ChangeFiles): string {
 	const proposal = files["proposal.md"];
 	if (proposal !== undefined) parts.push(proposal.trim());
 	if (files["design.md"] !== undefined) parts.push(`## Design\n\n${demote(files["design.md"])}`);
-	for (const f of Object.keys(files).filter((x) => deltaCap(x)).sort()) parts.push(`## Spec delta: ${deltaCap(f)}\n\n${demote(files[f])}`);
+	for (const f of Object.keys(files).filter((x) => deltaCap(x)).sort()) parts.push(`## Spec delta: ${deltaCap(f)}\n\n${demote(rebaseImages(f, files[f]))}`);
 	if (files["tasks.md"] !== undefined) parts.push(`## Tasks\n\n${demote(files["tasks.md"])}`);
-	for (const f of Object.keys(files).filter((x) => x.endsWith(".md") && !(CHANGE_DOCS as readonly string[]).includes(x) && !deltaCap(x)).sort()) parts.push(`## ${f}\n\n${demote(files[f])}`);
+	for (const f of Object.keys(files).filter((x) => x.endsWith(".md") && !(CHANGE_DOCS as readonly string[]).includes(x) && !deltaCap(x)).sort()) parts.push(`## ${f}\n\n${demote(rebaseImages(f, files[f]))}`);
 	return `${parts.join("\n\n")}\n`;
+}
+
+/** A nested file's relative image refs, rewritten relative to plan/: the rendered change is one document read from
+ *  plan/, so `![x](../../mockups/a.png)` in specs/ui/spec.md becomes `mockups/a.png`. URLs and absolute paths stay. */
+function rebaseImages(file: string, md: string): string {
+	const dir = path.posix.dirname(file);
+	if (dir === ".") return md;
+	return md.replace(/(!\[[^\]]*\]\(\s*<?)([^\s)>]+)/g, (m, pre: string, ref: string) => {
+		if (/^[a-z][\w+.-]*:/i.test(ref) || ref.startsWith("/") || ref.startsWith("#")) return m;
+		const rel = path.posix.normalize(path.posix.join(dir, ref));
+		return rel.startsWith("../") ? m : `${pre}${rel}`;
+	});
 }
 
 /** A document's headings one level down, its own `# title` dropped — it becomes a section of renderChange's

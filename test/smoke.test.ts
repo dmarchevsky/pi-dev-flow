@@ -5530,6 +5530,15 @@ test("specs = openspec: init sets OpenSpec up, Approve? validates the change, sp
 	assert.match(specSyncOwed(repo, st1) ?? "", /not folded into the baseline yet/);
 	writeFileSync(path.join(wt, "work.txt"), "dark\n");
 	commitWt(repo, "dark");
+	await flow(["check"]);
+	await flow(["review", "done", "PASS"]);
+	const ver = await flow(["verify"]);
+	assert.match(ver.content[0].text, /Verified\?[\s\S]*1 of 1 task open in plan\/tasks\.md: 1\.1 Add the toggle[^—]*\(tick what landed; flow spec sync refuses while any is open\)/, ver.content[0].text);
+	const open = await flow(["spec", "sync"]);
+	assert.ok(open.isError);
+	assert.match(open.content[0].text, /1 of 1 task open in plan\/tasks\.md: 1\.1 Add the toggle/, "archive --yes would fold over it: the gate refuses");
+	const tf = path.join(repo, ".dev-flow", "dark", "plan", "tasks.md");
+	writeFileSync(tf, readFileSync(tf, "utf8").replace("- [ ] 1.1", "- [x] 1.1"));
 	const sync = await flow(["spec", "sync"]);
 	assert.ok(!sync.isError, sync.content[0].text);
 	assert.match(sync.content[0].text, /spec sync: 2 added — committed/);
@@ -5598,6 +5607,8 @@ test("flow start --baseline: a spec-only flow captures current behavior, folds i
 	await flow(["check"]);
 	await flow(["review", "done", "PASS"]);
 	assert.match((await flow(["verify"])).content[0].text, /not folded into the baseline yet[\s\S]*a baseline capture's fold is what it ships/);
+	const tf = path.join(repo, ".dev-flow", "cap", "plan", "tasks.md");
+	writeFileSync(tf, readFileSync(tf, "utf8").replace("- [ ] 1.1", "- [x] 1.1"));
 	assert.ok(!(await flow(["spec", "sync"])).isError);
 	const wt = path.join(repo, ".dev-flow", "cap", "worktree");
 	writeFileSync(path.join(wt, "app.sh"), "echo light\n");

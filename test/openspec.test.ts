@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DEFAULTS, baselineStray, noDeployPath, thinBrief, describeItem, openspecBashGuard, openspecWriteGuard, parseVerifyItem, prepOnlyChange, specDrift } from "../src/core.ts";
-import { bundleChange, changeErrors, changeSpecReqs, parseDelta, renderChange, resolveReqRef, changeReqs } from "../src/openspec.ts";
+import { bundleChange, changeErrors, openTasksNote, taskProgress, changeSpecReqs, parseDelta, renderChange, resolveReqRef, changeReqs } from "../src/openspec.ts";
 import { change } from "./helpers/spec.ts";
 
 test("parseDelta reads ADDED, MODIFIED, REMOVED and RENAMED blocks and counts scenarios; fenced code does not count", () => {
@@ -132,4 +132,18 @@ test("a baseline capture only ADDs requirements, and its branch may carry the ba
 	const cfg = { ...DEFAULTS, versioning: { ...DEFAULTS.versioning, file: "package.json" } };
 	assert.deepEqual(baselineStray(cfg, ["openspec/specs/ui/spec.md", "CHANGELOG.md", "package.json", "package-lock.json", "src/app.ts"]), ["src/app.ts"]);
 	assert.ok(noDeployPath(cfg, "openspec/specs/ui/spec.md"), "spec text needs no deploy");
+});
+
+test("task progress counts tasks.md boxes outside fences; nested image refs render relative to plan/", () => {
+	const files = change();
+	assert.deepEqual(taskProgress(files), { total: 1, open: ["1.1 Add the toggle and verify with a test"] });
+	assert.equal(openTasksNote(files), "1 of 1 task open in plan/tasks.md: 1.1 Add the toggle and verify with a test");
+	const done = { ...files, "tasks.md": files["tasks.md"].replace("- [ ] 1.1", "- [x] 1.1").replace("```flow-verify", "```flow-verify\n- [ ] not a task") };
+	assert.deepEqual(taskProgress(done), { total: 1, open: [] });
+	assert.equal(openTasksNote(done), "");
+	const img = { ...files, "specs/ui-theme/spec.md": `${files["specs/ui-theme/spec.md"]}\n![dark](../../mockups/dark.png) ![x](https://e.com/a.png) ![up](../../../out.png)\n` };
+	const md = renderChange(img);
+	assert.match(md, /!\[dark\]\(mockups\/dark\.png\)/);
+	assert.match(md, /!\[x\]\(https:\/\/e\.com\/a\.png\)/);
+	assert.match(md, /!\[up\]\(\.\.\/\.\.\/\.\.\/out\.png\)/, "a ref leaving plan/ is left as written");
 });
