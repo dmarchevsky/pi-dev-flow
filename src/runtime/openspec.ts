@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { listFiles, sq } from "../core.ts";
-import { type ChangeFiles, isChangeText } from "../openspec.ts";
+import { type ChangeFiles, baselineBlocks, isChangeText, touchedBaselineIds } from "../openspec.ts";
 import { featDir, sh } from "./base.ts";
 
 /** The CLI's env: no telemetry, no update check — dev-flow pins the version it runs. */
@@ -137,4 +137,27 @@ export async function ensureOpenspecSetup(root: string): Promise<string[]> {
 		notes.push(".gitignore: added openspec/changes/ — commit it with openspec/");
 	}
 	return notes;
+}
+
+/** What the baseline at `rev` says for each requirement the change rewrites or drops: `<cap>/<name>` → a digest of
+ *  its block ("" when the baseline has no such requirement). Approve? records it; spec sync compares, so a delta
+ *  copied from a baseline another flow has since changed is never folded over that flow's edit. */
+export async function baselineDigests(cwd: string, rev: string, files: ChangeFiles): Promise<Record<string, string>> {
+	const out: Record<string, string> = {};
+	const specs = new Map<string, Map<string, string>>();
+	for (const t of touchedBaselineIds(files)) {
+		if (!specs.has(t.cap)) {
+			const r = await sh(`git show ${sq(`${rev}:openspec/specs/${t.cap}/spec.md`)}`, cwd);
+			specs.set(t.cap, r.ok ? baselineBlocks(r.out) : new Map());
+		}
+		const block = specs.get(t.cap)!.get(t.name);
+		out[t.id] = block === undefined ? "" : createHash("sha1").update(block).digest("hex").slice(0, 16);
+	}
+	return out;
+}
+
+/** The baseline tree at `rev` (`openspec/specs`), or "none" — spec sync records it, release compares. */
+export async function baselineTree(cwd: string, rev: string): Promise<string> {
+	const r = await sh(`git rev-parse -q --verify ${sq(`${rev}:openspec/specs`)}`, cwd);
+	return r.ok && r.out.trim() ? r.out.trim() : "none";
 }

@@ -11,7 +11,7 @@ import { GATE_HELP, planFormat, SELF_BUILD, refreshDocsCode, type Ui, manifestAt
 import { type RunResult, type Session, ago, behindNote, devLockHolder, releaseDevSlot, pendingChecks, probeHealth, readDevPorts, runChecks, stampChecks, triedNote } from "./checks.ts";
 import { planMainFile, readPlan, seedPlan, isOpenspecFlow } from "./plandoc.ts";
 import { changeErrors } from "../openspec.ts";
-import { ensureOpenspecSetup, validateChange } from "./openspec.ts";
+import { baselineDigests, ensureOpenspecSetup, validateChange } from "./openspec.ts";
 import { GIT_TRACK_NOTE, isSelfRepo, renderQuestions, setupQuestions, tagPatternEvidence } from "./setup.ts";
 import { foldRows, foldView, legacyPluginRows, pluginUpstream, reflectDeferNote, reflectDoneNote, reflectList, reflectMoveNote, reflectNote, reflectPlanNote, reflectReopenNote, reflectSameNote, reflectTidy } from "./reflect.ts";
 import { gateFinish, gateRelease, gateReleaseDone, gateSpec, gateVerify } from "./ship.ts";
@@ -598,6 +598,8 @@ export async function gateApprove(o: GateCtx): Promise<RunResult> {
 	state!.approvals.plan = now();
 	// the requirements as the operator approved them: a change after this point is named at Verified?
 	if (specFlow(state!) && planDoc !== undefined) state!.approvedReqs = Object.fromEntries(plan.reqs.map((r) => [r.id, r.text]));
+	// what the baseline said for each requirement the change rewrites: another flow folding over it later is caught at spec sync
+	if (state!.specs === "openspec" && plan.kind === "openspec" && plan.exists) state!.baselineAt = await baselineDigests(wt, "HEAD", plan.files);
 	if (call) recordReleaseCall(root, state!, cfg, call);
 	// gh#299: an operator answer that names no kind accepts the plan, not the agent's proposed call — kept, marked
 	const proposed = flag("confirmed") && !!relArg.choice && !namesReleaseCall(sess.operatorText ?? null, relArg.choice);

@@ -120,7 +120,11 @@ knobs · merge-policy state.
   change in `plan/` (`plan/plan.md` under `specs = plan`).
 - `--patch` — a small change to release now (one-file fix, version chore):
   no plan file, one chat line is the plan, every other gate identical.
-  Approve? reads "approve this as a patch: <one line>".
+  Approve? reads "approve this as a patch: <one line>". In an OpenSpec
+  repo, Verified? names the baseline's capabilities when the patch changes
+  code: if a requirement no longer holds, write a delta-only change in
+  `plan/` (proposal.md, specs/<cap>/spec.md with the MODIFIED block) and
+  `flow spec sync` it before release.
 - `--docs` — docs only: no plan file and no tier-1 checks; worktree and the
   full release stay.
 - A change that grows past one line or touches behavior is a normal feature.

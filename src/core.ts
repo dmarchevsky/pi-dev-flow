@@ -87,6 +87,12 @@ export interface FlowState {
 	/** the change digest `flow spec sync` folded into the worktree's openspec/specs/ — Release? refuses when the
 	 *  change moved since (or was never folded) */
 	specSynced?: string;
+	/** the default branch's baseline tree (`openspec/specs`) that fold was made over — a rebase onto a baseline
+	 *  that moved since asks for the fold again */
+	specSyncedBase?: string;
+	/** at Approve?, what the baseline said for each requirement the change MODIFIES, REMOVES or RENAMES
+	 *  (`<cap>/<name>` → digest): spec sync refuses to fold a delta whose baseline another flow changed since */
+	baselineAt?: Record<string, string>;
 	/** what the last Verified? stands on, step by step: `pass` — the gate ran or found it; `looked` — the operator's
 	 *  word; `owed` — a look a yolo answered without anyone looking; `deferred` — a defer step, checked nowhere yet.
 	 *  Owed and deferred steps are named at Release?, in the PR body, on Jira and at finish. */
@@ -510,7 +516,7 @@ export function approveGate(state: FlowState, cfg: Config, planFiles: string[], 
 		// ![alt](mockups/screen-390.png) with an optional "title" tolerated; matching is case-insensitive
 		const embeds = [...planDoc.matchAll(/!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)].map((m) => m[1].toLowerCase());
 		const unembedded = planFiles.filter((f) => IMG_EXT.test(f) && !embeds.some((e) => e === f.toLowerCase() || e.endsWith("/" + f.toLowerCase())));
-		if (unembedded.length) errs.push(`${change ? "the change (design.md)" : "plan.md"} must embed every render — missing embed: ${unembedded.join(", ")} (write ![<screen> — width](mockups/<file>) under the screen's section, or delete the file if that screen/variant was dropped)`);
+		if (unembedded.length) errs.push(`${change ? "the change must embed every render (in design.md by convention; an embed in any of its files is shown)" : "plan.md must embed every render"} — missing embed: ${unembedded.join(", ")} (write ![<screen> — width](mockups/<file>) under the screen's section, or delete the file if that screen/variant was dropped)`);
 		// the naming plan.md prescribes (screen.html → screen-<width>.png): a mockups/*.html with no
 		// embedded shot of its own was never rendered
 		const unrendered = planFiles

@@ -4,6 +4,15 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.111.1] - 2026-12-07
+
+### Fixed
+- **Two flows rewriting one OpenSpec requirement could undo each other.** A MODIFIED, REMOVED or RENAMED delta copies the baseline as Approve? saw it. Folded after another flow changed that requirement, it silently replaced the other flow's edit. Approve? now records what the baseline said, and `flow spec sync` refuses a delta whose baseline moved, naming the requirement; `--rebased` folds it once the delta is rewritten from the current text.
+- **A fold could go stale after a rebase.** `flow spec sync` now records the baseline it folded over, and `flow release` asks for the fold again when the branch was rebased onto a default branch where another fold landed.
+- **Verify stopped on a rebase whose only conflicts were in `openspec/specs/`**, with "rebase by hand". It now drops the flow's own fold commit, rebases the rest and asks for `flow spec sync` again.
+- **Patch and fold flows changed code without a word about the spec.** When one changes code in a repo whose baseline describes capabilities, the Verified? question now names them. A delta-only change in `plan/` is folded by `flow spec sync`, and `flow release` refuses until it is.
+- The mockup embed message for an OpenSpec plan named design.md while any file of the change counts; it now says so.
+
 ## [0.111.0] - 2026-12-07
 
 ### Changed

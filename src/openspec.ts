@@ -297,3 +297,42 @@ export function bundleChange(slug: string, files: ChangeFiles): string {
 	}
 	return out.join("\n");
 }
+
+/** A baseline spec's requirement blocks by name (`### Requirement: <name>` to the next heading of that level or
+ *  higher). Fenced code does not count. */
+export function baselineBlocks(md: string): Map<string, string> {
+	const out = new Map<string, string>();
+	let name: string | null = null;
+	let lines: string[] = [];
+	let fence: string | null = null;
+	const close = () => {
+		if (name !== null) out.set(name, lines.join("\n").trim());
+		name = null;
+		lines = [];
+	};
+	for (const line of md.split("\n")) {
+		const f = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+		if (f) fence = fence ? (f[1][0] === fence ? null : fence) : f[1][0];
+		if (!fence && !f) {
+			const req = line.match(/^###\s+Requirement:\s*(.+?)\s*$/);
+			if (req) {
+				close();
+				name = req[1];
+			} else if (/^#{1,3}\s/.test(line)) close();
+		}
+		if (name !== null) lines.push(line);
+	}
+	close();
+	return out;
+}
+
+/** The baseline requirements a change rewrites or drops (MODIFIED, REMOVED, a RENAMED's old name), as
+ *  `<cap>/<name>` — the ones another flow's fold can change under it. */
+export function touchedBaselineIds(files: ChangeFiles): { cap: string; name: string; id: string }[] {
+	return changeReqs(files)
+		.filter((r) => r.op !== "ADDED")
+		.map((r) => {
+			const name = r.op === "RENAMED" ? (r.from ?? r.name) : r.name;
+			return { cap: r.cap, name, id: `${r.cap}/${name}` };
+		});
+}

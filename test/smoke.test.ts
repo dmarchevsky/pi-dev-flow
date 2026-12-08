@@ -16,7 +16,10 @@ import { publishWait } from "../src/runtime/publish.ts";
 import { bindings } from "../src/runtime/base.ts";
 import { commandish, viewHeader, type GateView } from "../src/present.ts";
 import { MIN_PLAN, change, spec } from "./helpers/spec.ts";
-import { specSyncOwed } from "../src/runtime/ship.ts";
+import { baselineMoved, specSyncOwed } from "../src/runtime/ship.ts";
+import { catchUp } from "../src/runtime/checks.ts";
+import { readState } from "../src/runtime/base.ts";
+import { loadProject } from "../src/projectmd.ts";
 import { verificationSection } from "../src/runtime/publish.ts";
 
 type Handler = (event: { toolName?: string; input?: Record<string, unknown> }, ctx: unknown) => Promise<{ block?: boolean; reason?: string } | undefined>;
@@ -5746,6 +5749,107 @@ test("OpenSpec by default: a flow follows the playbook until Approve? (LET-23), 
 	assert.match(files, /^\.gitignore$/m);
 	assert.match(readFileSync(path.join(wt, ".gitignore"), "utf8"), /^openspec\/changes\/$/m);
 	assert.equal(execFileSync("git", ["-C", wt, "status", "--porcelain"], { encoding: "utf8" }).trim(), "", "nothing of the setup is left uncommitted");
+});
+
+test("OpenSpec: two flows rewriting one requirement — a moved baseline asks for the fold again, a conflicting fold is dropped on rebase, and a stale delta is never folded over the other flow's edit", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	const git = (cwd: string, ...a: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.email=t@t", "-c", "user.name=t", ...a], { encoding: "utf8", env: { ...process.env, DEV_FLOW_ALLOW_MAIN: "1" } });
+	await flow(["init", "--write", TEST_MD.replace("## implement", "## plan\n\n```flow\nspecs = openspec\n```\n\n## implement"), "--track"]);
+	// the baseline on main: one requirement both flows will rewrite
+	mkdirSync(path.join(repo, "openspec", "specs", "ui-theme"), { recursive: true });
+	writeFileSync(path.join(repo, "openspec", "specs", "ui-theme", "spec.md"), "# ui-theme\n\n## Purpose\n\nThe app's look.\n\n## Requirements\n\n### Requirement: Theme selection\nThe app SHALL support theme selection.\n\n#### Scenario: Theme selection works\n- **WHEN** the user asks for it\n- **THEN** it happens\n");
+	git(repo, "add", "openspec");
+	git(repo, "commit", "-qm", "baseline");
+	const modified = (where: string) => {
+		const files = change({ reqs: ["Theme selection"] });
+		files["specs/ui-theme/spec.md"] = `## MODIFIED Requirements\n\n### Requirement: Theme selection\nThe app SHALL support theme selection ${where}.\n\n#### Scenario: Theme selection works\n- **WHEN** the user asks for it\n- **THEN** it happens\n`;
+		files["tasks.md"] = files["tasks.md"].replace("- [ ] 1.1", "- [x] 1.1");
+		return files;
+	};
+	// cc folds another capability: its rebase over aa is clean, but its fold stood on the old baseline
+	await flow(["start", "cc"]);
+	const fonts = change({ reqs: ["Font size"], cap: "ui-font" });
+	fonts["tasks.md"] = fonts["tasks.md"].replace("- [ ] 1.1", "- [x] 1.1");
+	writeChange(repo, "cc", fonts);
+	assert.ok(!(await flow(["approve", "cc", "--confirmed"])).isError);
+	writeFileSync(path.join(repo, ".dev-flow", "cc", "worktree", "cc.txt"), "cc\n");
+	commitWt(repo, "cc");
+	assert.ok(!(await flow(["spec", "sync", "cc"])).isError);
+	for (const [slug, where] of [["aa", "in the header"], ["bb", "in settings"]] as const) {
+		await flow(["start", slug]);
+		writeChange(repo, slug, modified(where));
+		const ok = await flow(["approve", slug, "--confirmed"]);
+		assert.ok(!ok.isError, ok.content[0].text);
+		assert.deepEqual(Object.keys(JSON.parse(readFileSync(path.join(repo, ".dev-flow", slug, "state.json"), "utf8")).baselineAt), ["ui-theme/Theme selection"]);
+		writeFileSync(path.join(repo, ".dev-flow", slug, "worktree", `${slug}.txt`), `${slug}\n`);
+		commitWt(repo, slug);
+		const sync = await flow(["spec", "sync", slug]);
+		assert.ok(!sync.isError, sync.content[0].text);
+	}
+	// aa ships first: its fold reaches main
+	git(repo, "merge", "-q", "--no-ff", "-m", "merge aa", "feat/aa");
+	const cfg = loadProject(path.join(repo, ".dev-flow")).cfg;
+	// a clean rebase moves cc onto aa's baseline: the fold it made over the old one is asked for again
+	assert.equal(await baselineMoved(repo, readState(repo, "cc")!, cfg), null, "not rebased yet: the fold stands on its own base");
+	const ccNote = await catchUp(repo, readState(repo, "cc")!, cfg, false);
+	assert.match((ccNote as { note: string }).note, /^rebased onto main/);
+	assert.match((await baselineMoved(repo, readState(repo, "cc")!, cfg)) ?? "", /baseline on main moved since flow spec sync folded this change/);
+	assert.ok(!(await flow(["spec", "sync", "cc"])).isError);
+	assert.equal(await baselineMoved(repo, readState(repo, "cc")!, cfg), null);
+	// verify's rebase: both folds rewrote the same block — bb's fold commit is dropped, its code commit kept
+	const st = readState(repo, "bb")!;
+	const caught = await catchUp(repo, st, cfg, false);
+	assert.ok(!("text" in caught && caught.isError), JSON.stringify(caught));
+	assert.match((caught as { note: string }).note, /fold conflicted with another flow's fold on the baseline, so its commit was dropped: run flow spec sync/);
+	const wtB = path.join(repo, ".dev-flow", "bb", "worktree");
+	assert.ok(existsSync(path.join(wtB, "bb.txt")), "the code commit survived the rebase");
+	assert.match(readFileSync(path.join(wtB, "openspec", "specs", "ui-theme", "spec.md"), "utf8"), /in the header/, "the branch carries aa's edit now");
+	assert.equal(readState(repo, "bb")!.specSynced, undefined, "the fold is owed again");
+	// bb's delta still copies the text from before aa: folding it would undo aa's edit
+	const stale = await flow(["spec", "sync", "bb"]);
+	assert.ok(stale.isError, stale.content[0].text);
+	assert.match(stale.content[0].text, /"ui-theme\/Theme selection" changed on main since Approve\? \(another flow folded it\)[\s\S]*flow spec sync --rebased/);
+	// rewritten from the current block, keeping bb's change
+	writeChange(repo, "bb", modified("in the header and in settings"));
+	const again = await flow(["spec", "sync", "bb", "--rebased"]);
+	assert.ok(!again.isError, again.content[0].text);
+	assert.match(readFileSync(path.join(wtB, "openspec", "specs", "ui-theme", "spec.md"), "utf8"), /in the header and in settings/);
+	assert.equal(await baselineMoved(repo, readState(repo, "bb")!, cfg), null);
+});
+
+test("OpenSpec: a patch flow that changes code is asked about the spec at Verified?, and a delta it carries is folded before release", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	const git = (cwd: string, ...a: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.email=t@t", "-c", "user.name=t", ...a], { encoding: "utf8", env: { ...process.env, DEV_FLOW_ALLOW_MAIN: "1" } });
+	await flow(["init", "--write", TEST_MD.replace("## implement", "## plan\n\n```flow\nspecs = openspec\n```\n\n## implement"), "--track"]);
+	mkdirSync(path.join(repo, "openspec", "specs", "ui-theme"), { recursive: true });
+	writeFileSync(path.join(repo, "openspec", "specs", "ui-theme", "spec.md"), "# ui-theme\n\n## Purpose\n\nThe look.\n\n## Requirements\n\n### Requirement: Theme selection\nThe app SHALL support theme selection.\n\n#### Scenario: Theme selection works\n- **WHEN** the user asks for it\n- **THEN** it happens\n");
+	git(repo, "add", "openspec");
+	git(repo, "commit", "-qm", "baseline");
+	await flow(["start", "fix", "--patch"]);
+	assert.ok(!(await flow(["approve", "--confirmed"])).isError);
+	const wt = path.join(repo, ".dev-flow", "fix", "worktree");
+	writeFileSync(path.join(wt, "app.sh"), "echo fixed\n");
+	commitWt(repo, "fix");
+	await flow(["check"]);
+	await flow(["review", "done", "PASS"]);
+	const ver = await flow(["verify"]);
+	assert.match(ver.content[0].text, /spec: this patch flow changes code \(app\.sh\) and carries no OpenSpec delta; if it changes behavior the baseline describes \(ui-theme\)/, ver.content[0].text);
+	// the operator says the spec changed: a delta-only change in plan/, folded before release
+	const files = change({ reqs: ["Theme selection"] });
+	files["specs/ui-theme/spec.md"] = "## MODIFIED Requirements\n\n### Requirement: Theme selection\nThe app SHALL support theme selection, fixed.\n\n#### Scenario: Theme selection works\n- **WHEN** the user asks for it\n- **THEN** it happens\n";
+	files["tasks.md"] = files["tasks.md"].replace("- [ ] 1.1", "- [x] 1.1");
+	writeChange(repo, "fix", files);
+	assert.match(specSyncOwed(repo, readState(repo, "fix")!) ?? "", /not folded into the baseline yet/);
+	const sync = await flow(["spec", "sync"]);
+	assert.ok(!sync.isError, sync.content[0].text);
+	assert.equal(specSyncOwed(repo, readState(repo, "fix")!), null);
+	assert.match(readFileSync(path.join(wt, "openspec", "specs", "ui-theme", "spec.md"), "utf8"), /theme selection, fixed/);
 });
 
 test("specs = openspec set by hand: start says the baseline is missing on main, a plain flow init sets it up", async () => {

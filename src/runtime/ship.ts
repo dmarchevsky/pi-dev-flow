@@ -1,9 +1,9 @@
 /** dev-flow runtime — The gates that ship: verify, release, release-done, finish. Moved out of extensions/dev-flow.ts as is (exports added). */
 import { openTasksNote } from "../openspec.ts";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isOpenspecFlow, readPlan } from "./plandoc.ts";
-import { archiveInto, changeDigest, ensureOpenspecSetup } from "./openspec.ts";
+import { archiveInto, baselineDigests, baselineTree, changeDigest, ensureOpenspecSetup } from "./openspec.ts";
 import { baselineStray, missingTestName, isPrepFile, OPENSPEC_BASELINE, specFlow, foldCallError, nonBehaviourPath, skipsChecks, applicableItems, changelogVersionsBetween, normalizeReleaseBody, pendingEntryLines, pickReleaseNotes, checklistHash, checklistPending, cmpVersions, freshenChecks, healthProbe, mergeShapeProof, preReleaseGate, reflectionNudges, conflictMarkerLines, isReleaseOnly, looksLikeShellError, needsOperator, newestTaggedVersion, nextHint, releaseGate, parseVersion, roadmapDoneForSlug, sq, tagNotesCommand, verifyGate, versionTagGate, servedBuildMatches, prepFiles, versionArg, playbookVersionChoice, describeVersionChoice, majorBump, releaseCallQuestion, releaseCallProof, cmpRelease, versionCore, resolvedDevEnv, reviewOwed, localDefaultAhead, failTail, operatorDirt, deployScope, noDeployPath, perFlowDev, tierOneChecks, type DeployScope, describeItem, owedChecks, parseSpec, specDrift, type VerifyItem } from "../core.ts";
 import type { Config, FlowState } from "../core.ts";
 import { AGENT_MARK } from "../present.ts";
@@ -61,7 +61,9 @@ async function appendVerifyRecord(root: string, state: FlowState, event: string,
 /** Why an openspec flow cannot release yet: its change holds deltas `flow spec sync` has not folded into the
  *  worktree's openspec/specs/, or the change moved since the fold. null when nothing is owed. */
 export function specSyncOwed(root: string, state: FlowState): string | null {
-	if (!isOpenspecFlow(state) || !specFlow(state)) return null;
+	if (!isOpenspecFlow(state) || state.docs) return null;
+	// a patch or fold flow owes a fold only when it carries a change (a delta-only one, written when it changes
+	// behavior the baseline describes)
 	const plan = readPlan(root, state);
 	if (!plan.exists || plan.skipSpecs || !plan.reqs.length) return null;
 	const digest = changeDigest(plan.files);
@@ -69,6 +71,34 @@ export function specSyncOwed(root: string, state: FlowState): string | null {
 	return state.specSynced
 		? "the OpenSpec change moved since flow spec sync folded it into openspec/specs/ — run flow spec sync again (it re-folds from the default branch's baseline and commits)"
 		: "the OpenSpec change is not folded into the baseline yet — run flow spec sync: it applies the deltas to openspec/specs/ in the worktree and commits them, so the baseline ships with the feature";
+}
+
+/** A patch or fold flow carries no written plan, so no delta: when it changes code in a repo whose baseline
+ *  describes capabilities, Verified? says so — the spec may now be wrong, and only the operator can say. Its
+ *  answer: nothing the spec says changed, or a delta-only change in plan/ that flow spec sync folds before release. */
+async function planlessSpecNote(root: string, state: FlowState, cfg: Config): Promise<string> {
+	if (!isOpenspecFlow(state) || specFlow(state) || state.docs || readPlan(root, state).exists) return "";
+	const wt = gateCwd(root, state);
+	const specsDir = path.join(wt, OPENSPEC_BASELINE);
+	const caps = existsSync(specsDir) ? readdirSync(specsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name) : [];
+	if (!caps.length) return "";
+	const base = await mergeBase(wt, cfg.defaultBranch);
+	if (!base) return "";
+	const changed = (await sh(`git diff --name-only ${sq(base)}..HEAD`, wt)).out.split("\n").filter(Boolean);
+	const code = changed.filter((f) => !nonBehaviourPath(f) && !isPrepFile(prepFiles(cfg), f) && !f.startsWith("openspec/") && !f.startsWith(".dev-flow/"));
+	if (!code.length) return "";
+	return ` — spec: this ${state.patch ? "patch" : "fold"} flow changes code (${code.slice(0, 4).join(", ")}${code.length > 4 ? ` +${code.length - 4}` : ""}) and carries no OpenSpec delta; if it changes behavior the baseline describes (${caps.slice(0, 8).join(", ")}${caps.length > 8 ? ` +${caps.length - 8}` : ""}), write a delta-only change in .dev-flow/${state.slug}/plan/ (proposal.md, specs/<cap>/spec.md with the MODIFIED block) and run flow spec sync before release — else say the spec still holds`;
+}
+
+/** The default branch's baseline moved under the fold (a rebase onto another flow's fold): the fold was made over
+ *  the old one, so it is made again. null when it stands, or when nothing was folded. */
+export async function baselineMoved(root: string, state: FlowState, cfg: Config): Promise<string | null> {
+	if (!state.specSynced || !state.specSyncedBase) return null;
+	const wt = gateCwd(root, state);
+	const base = await mergeBase(wt, cfg.defaultBranch);
+	if (!base) return null;
+	const tree = await baselineTree(wt, base);
+	return tree === state.specSyncedBase ? null : `the OpenSpec baseline on ${cfg.defaultBranch} moved since flow spec sync folded this change (another flow's fold landed, and the branch was rebased onto it) — run flow spec sync again: it re-folds over the baseline as it is now and checks no requirement this change rewrites was edited meanwhile`;
 }
 
 /** Why a baseline-capture flow cannot verify or release: the change is not folded (the fold is its deliverable and
@@ -126,6 +156,14 @@ export async function gateSpec(o: GateCtx): Promise<RunResult> {
 	// fold from the default branch's baseline every time: a second sync over an already-folded tree would apply ADDED twice
 	const base = await mergeBase(wt, o.cfg.defaultBranch);
 	if (!base) return { text: "spec sync FAILED:\n- no merge base with the default branch — fetch it, then retry", isError: true };
+	// a MODIFIED/REMOVED/RENAMED delta is a copy of the baseline as Approve? saw it: folded over a baseline another
+	// flow has changed since, openspec archive would replace that flow's edit without a word
+	const now = await baselineDigests(wt, base, plan.files);
+	const was = st.baselineAt ?? {};
+	const moved = Object.keys(now).filter((id) => id in was && was[id] !== now[id]);
+	if (moved.length && !rest.includes("--rebased"))
+		return { text: `spec sync FAILED:\n- ${moved.map((m) => `"${m}"`).join(", ")} changed on ${o.cfg.defaultBranch} since Approve? (another flow folded it) — this change's delta still copies the old text, and folding it would undo that edit. Read the current block (git show ${base.slice(0, 12)}:openspec/specs/<cap>/spec.md), rewrite the delta from it keeping this flow's change, then run flow spec sync --rebased`, isError: true };
+	st.baselineAt = { ...was, ...now };
 	const had = (await sh(`git cat-file -e ${sq(`${base}:${OPENSPEC_BASELINE}`)}`, wt)).ok;
 	rmSync(path.join(wt, OPENSPEC_BASELINE), { recursive: true, force: true });
 	const reset = had ? await sh(`git checkout ${sq(base)} -- ${OPENSPEC_BASELINE}`, wt) : { ok: true, out: "" };
@@ -146,6 +184,7 @@ export async function gateSpec(o: GateCtx): Promise<RunResult> {
 		committed = `committed ${staged.split("\n").length} file(s): ${staged.split("\n").slice(0, 6).join(", ")}`;
 	}
 	st.specSynced = digest;
+	st.specSyncedBase = await baselineTree(wt, base);
 	writeState(root, st);
 	const t = r.totals;
 	return { text: `spec sync: ${["added", "modified", "removed", "renamed"].filter((k) => t[k]).map((k) => `${t[k]} ${k}`).join(", ") || "no requirement change"} — ${committed}. The change stays in .dev-flow/${st.slug}/plan/ (not in git); flow release refuses if it moves again before the release.\n${AGENT_MARK}next: ${nextHint(st, o.cfg)}` };
@@ -465,7 +504,7 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 			const steps = looks.length ? ` — the operator checks (plan's flow-verify): ${looks.map((t, i) => `${i + 1}. ${shown(t)}`).join(" ")}` : "";
 			const deferNote = defers.length ? ` — not checked here (carried to Release? as owed): ${defers.map(shown).join("; ")}` : "";
 			const openTasks = isOpenspecFlow(state!) ? openTasksNote(readPlan(root, state!).files) : "";
-			const drift = `${driftLine(root, state!)}${openTasks ? ` — ${openTasks} (tick what landed; flow spec sync refuses while any is open)` : ""}`;
+			const drift = `${driftLine(root, state!)}${openTasks ? ` — ${openTasks} (tick what landed; flow spec sync refuses while any is open)` : ""}${await planlessSpecNote(root, state!, cfg)}`;
 			let since = "";
 			if (reverify && state!.verifiedHead) {
 				const log = await sh(`git log --oneline --no-decorate ${sq(state!.verifiedHead)}..HEAD`, cwd);
@@ -591,7 +630,7 @@ export async function gateRelease(o: GateCtx): Promise<RunResult> {
 	if (state!.reverifyAsked)
 		return { text: `release gate FAILED:\n- flow verify asked the operator Verified? over the review fixes (${ago(state!.reverifyAsked)}) and no answer is recorded — once they answer in chat, run flow verify --confirmed (an unchanged tree is not deployed again); if they said no, fix it and run flow verify again`, isError: true };
 	// an openspec flow ships its deltas folded into the baseline: never a change the baseline has not taken
-	const noSync = specSyncOwed(root, state!) ?? (await baselineProblem(root, state!, cfg));
+	const noSync = specSyncOwed(root, state!) ?? (await baselineMoved(root, state!, cfg)) ?? (await baselineProblem(root, state!, cfg));
 	if (noSync) return { text: `release gate FAILED:\n- ${noSync}`, isError: true };
 	// gh#233: the review step ran (or the operator waived it) before anything slow or anything ships
 	const noReview = reviewOwed(state!, cfg);
