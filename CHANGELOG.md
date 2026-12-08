@@ -4,6 +4,13 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.111.2] - 2026-12-07
+
+0.111.1 was tagged but never published: its release build failed on this fix's own test. Everything listed under 0.111.1 ships in this version.
+
+### Fixed
+- **Verify's rebase didn't drop the fold commit on newer git.** Since git 2.48 the rebase todo list reads `pick <sha> # <subject>`, so the fold commit wasn't recognized, and a rebase whose only conflicts were in `openspec/specs/` still stopped with "rebase by hand". Both forms are recognized now.
+
 ## [0.111.1] - 2026-12-07
 
 ### Fixed

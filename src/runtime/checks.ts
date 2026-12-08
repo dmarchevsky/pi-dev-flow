@@ -449,7 +449,7 @@ export async function catchUp(root: string, state: FlowState, cfg: Config, confi
 		// another flow's fold landed on the same spec: the fold commits are dev-flow's own output, made again from the
 		// new baseline — drop them, rebase the rest, and have spec sync fold once more (it checks nothing was overwritten)
 		if (conflicts.length && conflicts.every((f) => f.startsWith("openspec/specs/")) && state.specSynced) {
-			const drop = `sed -i -E '/^pick [0-9a-f]+ spec: fold ${state.slug.replace(/[^\w-]/g, ".")} into the OpenSpec baseline/s/^pick/drop/'`;
+			const drop = `sed -i -E '/^pick [0-9a-f]+ (# )?spec: fold ${state.slug.replace(/[^\w-]/g, ".")} into the OpenSpec baseline/s/^pick/drop/'`;
 			const again = await sh(`GIT_SEQUENCE_EDITOR=${sq(drop)} git rebase -i ${sq(base)}`, cwd, 120_000);
 			if (again.ok) {
 				state.specSynced = undefined;
