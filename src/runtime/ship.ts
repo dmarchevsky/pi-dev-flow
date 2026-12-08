@@ -425,8 +425,12 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 	const reverify = state!.stage === "pre-release";
 	const yoloWord = takeYoloWord(state!);
 	if (yoloWord) return { text: yoloWord, isError: true };
-	let audit = flag("confirmed") ? " (confirmed by operator instruction)" : state!.yolo && !reverify ? " (yolo: pre-confirmed)" : "";
-	const askPending = !flag("confirmed") && (!state!.yolo || reverify);
+	// A spec capture proves itself: Approve? read the exact text `flow spec sync` commits, and every verify step is a
+	// run or test the gate just ran green. With nothing to look at, nothing deferred, no checklist item, no requirement
+	// changed since Approve? and no release call still open, Verified? would only re-confirm — it answers itself.
+	const proved = !!state!.baseline && !reverify && !flag("confirmed") && !state!.yolo && gateSteps.length > 0 && !looks.length && !defers.length && !items.length && !driftLine(root, state!) && !versionQuestion(root, state!, cfg);
+	let audit = flag("confirmed") ? " (confirmed by operator instruction)" : state!.yolo && !reverify ? " (yolo: pre-confirmed)" : proved ? " (auto-answered: a spec capture whose every step is a run or test that passed, over the text approved at Approve?)" : "";
+	const askPending = !flag("confirmed") && !proved && (!state!.yolo || reverify);
 	if (askPending) {
 		// what the operator is about to look at: the tree as the deploy left it (build output included)
 		const fpDeployed = noDeploy ? null : await worktreeFingerprint(gateCwd(root, state!));
@@ -498,7 +502,7 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 	// the operator answered a Verified? that showed the proposed call (or changed it): it is their word now (gh#299)
 	if (askPending || flag("confirmed")) delete state!.versionProposed;
 	const choiceNote = choice ? `\nrelease call: ${describeVersionChoice(choice, state!.versionFrom)}${was && was !== choice ? ` (changed from ${describeVersionChoice(was)})` : ""}` : "";
-	state!.verifiedBy = flag("confirmed") ? "operator" : "yolo";
+	state!.verifiedBy = flag("confirmed") ? "operator" : proved ? "proved" : "yolo";
 	const before = state!.stage;
 	state!.stage = "pre-release";
 	// gh#254: what the operator says after this point is said over a tree they verified — the release gate reads it
@@ -769,9 +773,12 @@ export async function gateRelease(o: GateCtx): Promise<RunResult> {
 	// to release under — a --confirmed that arrives before the gate asked answers nothing: it is a replayed
 	// flag, and the "by operator choice" record would name a choice nobody was offered. The gate asks first; the
 	// answer to that ask (an operator message after it — the grant ledger's rule) is what stands.
+	// until-release guards a version cut under an earlier word: a flow that merges unversioned (docs, a spec capture)
+	// cuts nothing, so a standing yolo carries it through Release? like any other checkpoint
+	const untilRelease = cfg.release.yolo === "until-release" && !state!.noVersion;
 	const holdWhy = !state!.yolo
 		? ""
-		: cfg.release.yolo === "until-release"
+		: untilRelease
 			? "the playbook sets yolo = until-release: a yolo given earlier never answers Release? — ask it"
 			: postVerify
 				? "a yolo given earlier does not cover commits that landed after Verified? — ask Release? with them named"
@@ -787,7 +794,7 @@ export async function gateRelease(o: GateCtx): Promise<RunResult> {
 	// this session after that point lets the flag stand, and only a true replay is asked first.
 	const vm = state!.verifiedAtMessage;
 	const spokeSinceVerify = !!vm && vm.key === sess.key && typeof sess.operatorMessages === "number" && sess.operatorMessages > vm.users;
-	const untilReleaseOnly = cfg.release.yolo === "until-release" && !postVerify;
+	const untilReleaseOnly = untilRelease && !postVerify;
 	const mustAskFirst = !!holdWhy && !(untilReleaseOnly && (!flag("yolo") || spokeSinceVerify));
 	const confirmed = flag("confirmed") && !(mustAskFirst && !ui.hasUI && state!.pendingAsk !== "Release?");
 	const yoloHeld = confirmed ? "" : holdWhy;
@@ -795,7 +802,7 @@ export async function gateRelease(o: GateCtx): Promise<RunResult> {
 	// is on record, nothing but release prep landed since, and no other question (stale build, a major bump) is open
 	// a yolo held back only by until-release, over a Verified? the operator gave themselves, is no yolo here: Release?
 	// answers itself on-change like on any flow — the word that covers the tree is theirs, not the standing yolo's
-	const yoloStands = !!state!.yolo && !(cfg.release.yolo === "until-release" && state!.verifiedBy === "operator");
+	const yoloStands = !!state!.yolo && !(untilRelease && state!.verifiedBy === "operator");
 	const onChange = cfg.release.ask !== "always" && !confirmed && !yoloStands;
 	const askWhy = !onChange
 		? ""

@@ -4,6 +4,15 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.110.1] - 2026-12-07
+
+### Changed
+- **A spec capture runs on one word.** A `flow start <slug> --baseline` flow changes no code and proves each requirement with a test or command step, yet it still owed a code review and asked Verified? over text you had already approved. Now:
+  - it owes no review, like a docs flow;
+  - Verified? answers itself when every verify step is a `run` or `test` that passed, nothing is deferred, no checklist item applies, no requirement changed since Approve? and no release call is open;
+  - its pre-release hint asks only for the fold and the release, not for review fixes or docs.
+- **`yolo = until-release` holds only a flow that cuts a version.** The hold guards a release tagged under an earlier word. A flow that merges unreleased cuts nothing, so a standing yolo now carries it through Release?.
+
 ## [0.110.0] - 2026-12-07
 
 ### Fixed

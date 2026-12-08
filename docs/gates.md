@@ -145,6 +145,10 @@ plan.md. Your answer:
 - `--failed="R2: nothing shows"` records what failed and keeps the flow in implement, with the
   instance up for the fix.
 - A standing yolo answers Verified? without anyone looking, so its looks are recorded as **owed**.
+- A spec capture (`--baseline`) answers Verified? itself when every verify step is a `run` or `test`
+  that passed, nothing is deferred, no checklist item applies, no requirement changed since Approve?
+  and no release call is still open. You read the exact text at Approve?, and the steps prove it, so
+  the question would only re-confirm. Anything else still asks.
 
 Owed looks and `defer` steps are named in the Release? question, the release output, the PR body's
 `## Verification` section, the Jira comment and the finish output.
@@ -169,7 +173,8 @@ by default) runs in implement, once `flow check` is green, and the first `flow v
 it is on record: a `flow_stage` review worker records itself, and an inline review is recorded with
 `flow review done "<verdict>"`. Run after Verified?, every review finding changed the tree you had
 already approved and you were asked again. Reviewed first, your one look covers the tree that ships.
-Docs flows and release-only cuts owe none, `review = ""` under `## release` turns it off, and
+Docs flows, spec captures (`--baseline`: no code, every requirement proved by its steps) and
+release-only cuts owe none, `review = ""` under `## release` turns it off, and
 skipping it is your call (`flow review --skip`, asked as **Skip review?**). Behaviour committed after
 `flow review done` re-arms it: verify names the files and refuses until the review is recorded again
 (docs and tests committed after it do not).
@@ -232,7 +237,7 @@ only by `yolo = until-release` is asked like any flow, so your chat answer stand
 It still asks when:
 - code changed after Verified? (a CI fix, a late review fix: news you haven't seen);
 - a standing yolo reaches it and the playbook sets `yolo = until-release`, and that yolo also answered
-  Verified?. If you answered Verified? yourself, Release? answers itself as on any flow;
+  Verified?. A flow that merges unreleased (`--no-version`) cuts no version, so the hold doesn't apply. If you answered Verified? yourself, Release? answers itself as on any flow;
 - it's a major bump the playbook made rather than you.
 
 A session running an older dev-flow build than the install is a note on the release output, not a
@@ -363,6 +368,7 @@ Answering **yolo** at any checkpoint runs that gate with `--yolo --confirmed`. T
 question and pre-confirms the rest, so the agent runs the remaining gates back to back, following
 any wishes you added ("yolo, patch bump"). Every check and guard still applies. Yolo never answers:
 - the re-verify at pre-release;
-- Release? when code changed after Verified?, or when the playbook sets `yolo = until-release`;
+- Release? when code changed after Verified?, or when the playbook sets `yolo = until-release` and the
+  flow cuts a version;
 - a `merge = merge` policy violation at finish;
 - skipping the closing reflection.

@@ -272,7 +272,7 @@ These go under `## pre-release` or `## release`. Either section works.
 | `publish` | `gate` | `gate`: on GitHub, `flow release` pushes, opens the PR, waits for CI, merges and tags itself. `manual`: the agent runs those steps. Other forges are always manual. |
 | `tagWait` | `ci` | `ci`: the gate cuts the tag only once the merge commit's CI is green. The tag publishes from that commit, so a red build is never released. `none`: tag right after the merge. |
 | `recheck` | `prep-skip` | `prep-skip`: checks stay green across a commit that holds only the version bump and changelog. `always`: re-run them. |
-| `yolo` | `all` | `until-release`: a yolo given earlier never answers Release?. The gate asks, and only your answer to that question releases. |
+| `yolo` | `all` | `until-release`: a yolo given earlier never answers Release? for a flow that cuts a version. The gate asks, and only your answer to that question releases. A flow that merges unreleased goes through. |
 | `reflect` | `on-friction` | `always`: run the closing reflection on every finish |
 | `review` | `/flow-review` | the review step, run in implement before Verified?. `flow verify` requires one on record (see [gates](gates.md#verify-verified)), and so does `flow release`; set it empty to turn that off. |
 | `preflight` | — | runs in the worktree at `flow release` before anything ships, for example `docker build .` |
