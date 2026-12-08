@@ -4,6 +4,8 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.111.0] - 2026-12-07
+
 ### Changed
 - **Plans are OpenSpec changes by default.** A playbook with no `specs` key now plans every feature as an OpenSpec change (proposal, delta specs, design, tasks) whose deltas fold into the committed `openspec/specs/` baseline. `specs = plan` under `## plan` keeps plan.md.
 - **A repo needs no OpenSpec setup up front.** The first flow's `flow spec sync` creates `openspec/config.yaml`, the baseline and the `openspec/changes/` line in `.gitignore` on its branch, and commits them with the fold. `flow init` only sets OpenSpec up in the main checkout when the playbook names `specs = openspec`.
