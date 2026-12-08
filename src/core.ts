@@ -65,7 +65,7 @@ export interface FlowState {
 	 *  yolo = until-release, a message after it is the operator's own Release? word, not a replayed plan-stage yolo */
 	verifiedAtMessage?: { key: string; users: number };
 	/** who answered the last Verified?: the operator's own word, or a standing yolo that pre-confirmed it */
-	verifiedBy?: "operator" | "yolo";
+	verifiedBy?: "operator" | "yolo" | "proved";
 	/** a docs flow's changed paths that are not documentation (its branch vs the default branch, plus uncommitted):
 	 *  any at all and the tier-1 checks apply to it as to any flow — docs mode skips them for docs, not for code */
 	docsCode?: string[];
@@ -791,7 +791,8 @@ export function releaseCallProof(choice: string, manifest: string | null, newest
  *  no review because nothing recorded whether one ran. A docs flow and a release-only cut (nothing on the
  *  branch to read) owe none; `release.review = ""` opts the project out. Null when nothing is owed. */
 export function reviewOwed(state: FlowState, cfg: Config): string | null {
-	if (!cfg.release.review || state.docs || state.releaseOnly || state.review) return null;
+	// a spec capture changes no code: its run/test steps prove each requirement, and Approve? read the exact text
+	if (!cfg.release.review || state.docs || state.baseline || state.releaseOnly || state.review) return null;
 	return `no review is recorded for this flow — run the playbook's review step (${cfg.release.review}, or flow_stage op "review"), fix what it finds, then record it: flow review done "<verdict in a line>" (a review worker records itself). To ship without a review, ask the operator; on their word: flow review --skip --confirmed`;
 }
 
@@ -1202,7 +1203,7 @@ export function resolvedDevEnv(cmd: string, env: Record<string, string>): string
  *  deploy and health at implement, so the implement items that check the running app stand down there too:
  *  only the ones tagged "(docs)" apply (gh#207). */
 export function applicableItems(cfg: Config, state: FlowState, stage: string): ChecklistItem[] {
-	return (cfg.checklist[stage] ?? []).filter((i) => (!i.uiOnly || state.ui) && (!i.versionedOnly || !state.noVersion) && (!state.docs || stage !== "implement" || !!i.docs));
+	return (cfg.checklist[stage] ?? []).filter((i) => (!i.uiOnly || state.ui) && (!i.versionedOnly || !state.noVersion) && (!(state.docs || state.baseline) || stage !== "implement" || !!i.docs));
 }
 
 /** gh#207: an open tier-2 count names its items and where they live — "tier-2 3 open" alone could not be found
@@ -3222,6 +3223,8 @@ function stageHint(state: FlowState, cfg: Config): string {
 			// gh#254: the gate is the one that asks Release? — asked in chat first, the gate never saw the question and
 			// put it again (a yolo or until-release hold), so the operator answered twice
 			const gateAsks = `${auto} — the gate asks Release? when it needs the operator's word (NEEDS-OPERATOR Release?): ask it then, never before the call`;
+			// a spec capture has no review and no fixes to make: its fold is what it ships
+			if (state.baseline) return `${spec}${vc && vc !== "unreleased" ? `prepare the release the call names (${vc}: changelog and version), ` : ""}then run flow release${gateAsks}`;
 			if (vc === "unreleased")
 				return `${review}${spec}fix must/should${state.docs ? "" : " (a fix that changes behaviour: flow verify redeploys and re-asks Verified? over it)"}, update docs${cfg.release.changelog && !state.docs ? `, add this flow's line under Unreleased in ${cfg.release.changelog} (the call is merge unreleased: no bump)` : ""}; show the PR summary, then run flow release${gateAsks}`;
 			const prep = [cfg.release.changelog ? `prepare ${cfg.release.changelog} (fold Unreleased lines verbatim)` : "", cfg.versioning.file ? `bump version in ${cfg.versioning.file}${isBumpKind(vc) ? ` one ${vc} step past the newest tag (${bumpVersion(state.versionFrom, vc) ?? `the next ${vc}`} as of approval — a flow that released since moves it; flow release names the number)` : ""}` : ""].filter(Boolean).join(" and ");

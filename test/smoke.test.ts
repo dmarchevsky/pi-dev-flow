@@ -5734,7 +5734,7 @@ test("flow start --baseline: a spec-only flow captures current behavior, folds i
 	assert.ok(!ap.isError, ap.content[0].text);
 	assert.match(ap.content[0].text, /baseline capture: change no code — run flow spec sync/);
 	await flow(["check"]);
-	await flow(["review", "done", "PASS"]);
+	// no review: a spec capture changes no code, and its run/test steps prove each requirement
 	assert.match((await flow(["verify"])).content[0].text, /not folded into the baseline yet[\s\S]*a baseline capture's fold is what it ships/);
 	const tf = path.join(repo, ".dev-flow", "cap", "plan", "tasks.md");
 	writeFileSync(tf, readFileSync(tf, "utf8").replace("- [ ] 1.1", "- [x] 1.1"));
@@ -5744,10 +5744,17 @@ test("flow start --baseline: a spec-only flow captures current behavior, folds i
 	commitWt(repo, "cap", "a fix slipped in");
 	assert.match((await flow(["verify"])).content[0].text, /a baseline capture changes no code, and the branch touches app\.sh/);
 	execFileSync("git", ["-C", wt, "-c", "user.email=t@t", "-c", "user.name=t", "revert", "--no-edit", "HEAD"], { stdio: "ignore" });
-	await flow(["review", "done", "PASS"]);
 	const v = await flow(["verify"]);
-	assert.doesNotMatch(v.content[0].text, /baseline capture changes no code|not folded/, v.content[0].text);
+	assert.doesNotMatch(v.content[0].text, /baseline capture changes no code|not folded|no review is recorded/, v.content[0].text);
 	assert.match(v.content[0].text, /1 run\/test step\(s\) pass/, v.content[0].text);
+	// every step a run or test that passed, over the text approved at Approve?: Verified? answers itself
+	assert.ok(!v.isError, v.content[0].text);
+	assert.match(v.content[0].text, /^verified \(auto-answered: a spec capture/);
+	assert.doesNotMatch(v.content[0].text, /review on record|fix must\/should/, "the hint asks for no review and no fixes");
+	assert.match(v.content[0].text, /auto-answered: a spec capture whose every step is a run or test that passed/);
+	const vs = JSON.parse(readFileSync(path.join(repo, ".dev-flow", "cap", "state.json"), "utf8"));
+	assert.equal(vs.stage, "pre-release");
+	assert.equal(vs.verifiedBy, "proved");
 });
 
 test("until-release holds back only a yolo-answered Verified?: after the operator's own Verified?, Release? answers itself on-change", async () => {
@@ -5763,6 +5770,15 @@ test("until-release holds back only a yolo-answered Verified?: after the operato
 	await yolo.prep("1.0.1");
 	const asked = await yolo.flow(["release"]);
 	assert.ok(asked.isError && /^NEEDS-OPERATOR Release\? — ready to publish \(the playbook sets yolo = until-release/.test(asked.content[0].text), asked.content[0].text);
+});
+
+test("until-release holds only a flow that cuts a version: a yolo carries a merge-unreleased flow through Release?", async () => {
+	const nv = await versionedFlow("ynov", "yolo = until-release\n", ["--yolo", "--no-version"]);
+	assert.match((await nv.flow(["verify"])).content[0].text, /yolo: pre-confirmed/);
+	await nv.prep(null, null);
+	const r = await nv.flow(["release"]);
+	assert.doesNotMatch(r.content[0].text, /NEEDS-OPERATOR|until-release/, r.content[0].text);
+	assert.match(r.content[0].text, /release approved \(yolo: pre-confirmed\)/, r.content[0].text);
 });
 
 test("versionSites: two releases took the numbers while this flow waited — the gate re-cuts VERSION, the changelog and the site literal past the newest tag", async () => {

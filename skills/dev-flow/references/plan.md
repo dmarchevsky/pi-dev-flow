@@ -118,6 +118,8 @@ No code edits before approval. Reads are always allowed.
      each with `run` or `test` steps against the existing code (a look only
      for what needs a person). The branch changes no code: at implement,
      `flow spec sync` is its commit, and verify/release refuse code changes.
+     It owes no review, and Verified? answers itself when every step is a
+     `run` or `test` that passed — so Approve? is the operator's real read.
      A behavior the code turns out not to have is dropped from the capture
      or parked as a fix with `flow roadmap add`, never fixed in this flow.
 4. **UI feature?** Mockups in `plan/mockups/`, one `<screen>.html` per
