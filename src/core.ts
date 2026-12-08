@@ -1705,6 +1705,17 @@ export function openspecSetupGuard(command: string): string | null {
 	return null;
 }
 
+/** A test step names its test as a path — `describe › … › test` — the way runners print it, but the file holds each
+ *  part as its own string literal, never the joined path (LET-17's verify failed on exactly that). Each part must
+ *  appear in the source; the first one missing is returned, null when all are there or no name was given. */
+export function missingTestName(source: string, parts: string[]): string | null {
+	for (const raw of parts) {
+		const part = raw.replace(/^["'`]|["'`]$/g, "").trim();
+		if (part && !source.includes(part)) return part;
+	}
+	return null;
+}
+
 /** True when a bash segment runs a command named `flow`. There is no flow CLI — gates live inside the
  *  session as the flow tool — and a bare 127 taught agents nothing, so the habit repeated.
  *  Head token of a masked segment only: `grep flow status`, `skills/dev-flow/SKILL.md` and a commit

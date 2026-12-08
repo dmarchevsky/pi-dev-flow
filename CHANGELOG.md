@@ -4,6 +4,11 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.109.2] - 2026-12-07
+
+### Fixed
+- **A verify test step can name its test the way the runner prints it.** A step like `test R4: tools.test.ts › curated Google tools › every tool a curated tool needs exists` failed with "has no test named". The gate searched the file for the whole path, but the file holds the `describe` name and the test name as separate strings. LET-17's verify failed this way and the agent had to rewrite the step. Now each part of the path must be in the file; a bare test name works as before.
+
 ## [0.109.1] - 2026-12-07
 
 ### Fixed

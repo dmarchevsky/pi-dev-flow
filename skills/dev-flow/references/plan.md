@@ -49,7 +49,7 @@ No code edits before approval. Reads are always allowed.
      - `run` — a command the gate runs in the worktree after the deploy,
        with `$DEV_FLOW_PORT`, `$DEV_FLOW_SUFFIX`… set; exit 0 passes. Prefer
        it wherever a command can decide: the gate reruns it every verify.
-     - `test` — `<file> › <test name>`: an automated test `flow check` runs;
+     - `test` — `<file> › <test name>` (or `<file> › <describe> › <test name>`): an automated test `flow check` runs;
        the gate checks it exists.
      - `look` — what the operator checks at Verified?, in the words they
        will see. Only what needs a person.

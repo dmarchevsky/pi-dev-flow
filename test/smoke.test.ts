@@ -5535,7 +5535,10 @@ test("a failing run step or a missing test refuses before Verified? is asked; --
 	const planMd = path.join(repo, ".dev-flow", "sf", "plan", "plan.md");
 	writeFileSync(planMd, readFileSync(planMd, "utf8").replace("echo nope; exit 3", "true"));
 	assert.match((await flow(["verify"])).content[0].text, /plan step failed — test R2: test\/missing\.test\.ts › b: test\/missing\.test\.ts is not in the tree/);
-	writeFileSync(planMd, readFileSync(planMd, "utf8").replace("test R2: test/missing.test.ts › b", "test R2: work.txt › sf"));
+	writeFileSync(planMd, readFileSync(planMd, "utf8").replace("test R2: test/missing.test.ts › b", "test R2: work.txt › nope"));
+	assert.match((await flow(["verify"])).content[0].text, /plan step failed — test R2: work\.txt › nope: work\.txt has no test named "nope"/);
+	// a describe › test path, as a runner prints it, passes when each part is in the file
+	writeFileSync(planMd, readFileSync(planMd, "utf8").replace("test R2: work.txt › nope", "test R2: work.txt › sf › sf"));
 	assert.match((await flow(["verify"])).content[0].text, /NEEDS-OPERATOR Verified\?/);
 	const no = await flow(["verify", "--failed=R2: nothing shows"]);
 	assert.ok(!no.isError, no.content[0].text);

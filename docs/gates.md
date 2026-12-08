@@ -61,7 +61,7 @@ the session. It also takes over a feature another session holds. Nothing binds a
   - **Requirements** are numbered lines, each a checkable outcome: `R1. Settings → About shows Codex CLI 0.174.0`.
   - **Verify** holds a `flow-verify` block. Each step says what kind it is and which requirements it proves:
     - `run R1: <command>` — the gate runs it;
-    - `test R1: <file> › <test name>` — an automated test;
+    - `test R1: <file> › <test name>` — an automated test (a `<describe> › <test name>` path works: each part must be in the file);
     - `look R2: <what you see>` — you check it at Verified?;
     - `defer R3 (<why>): <what>` — nobody can check it in this flow.
   - Approve? refuses when a requirement has no step, a step names an unknown requirement, or a step
