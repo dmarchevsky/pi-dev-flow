@@ -4,6 +4,8 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.111.1] - 2026-12-07
+
 ### Fixed
 - **Two flows rewriting one OpenSpec requirement could undo each other.** A MODIFIED, REMOVED or RENAMED delta copies the baseline as Approve? saw it. Folded after another flow changed that requirement, it silently replaced the other flow's edit. Approve? now records what the baseline said, and `flow spec sync` refuses a delta whose baseline moved, naming the requirement; `--rebased` folds it once the delta is rewritten from the current text.
 - **A fold could go stale after a rebase.** `flow spec sync` now records the baseline it folded over, and `flow release` asks for the fold again when the branch was rebased onto a default branch where another fold landed.
