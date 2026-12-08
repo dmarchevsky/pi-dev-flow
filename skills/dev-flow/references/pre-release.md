@@ -29,6 +29,11 @@ and settle the scheme with the operator; never invent one.
      an unticked task: tick what landed; a task that won't land in this
      flow is removed (or parked with `flow roadmap add`) with the
      operator's word. Never edit `openspec/specs/` by hand.
+     It refuses a MODIFIED/REMOVED/RENAMED delta whose baseline another
+     flow changed since Approve?: read the current block, rewrite the delta
+     from it keeping this flow's change, then `flow spec sync --rebased`.
+     After verify rebases onto another flow's fold, run it again (release
+     says so).
 3. **Changelog + bump** — manifest, changelog heading and tag must agree;
    commit the prep on the feature branch. The release call made at Approve?
    decides which: its kind of step, counted from the newest tag (the gate

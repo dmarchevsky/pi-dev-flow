@@ -198,6 +198,19 @@ probes on the current tree and asks Verified? again. A standing yolo never answe
 - It refuses while `tasks.md` has an unticked task (`openspec archive --yes` would fold over it
   with only a warning). Tick what landed; remove or park what won't. `flow verify` lists the open
   tasks in the Verified? question.
+- **Two flows rewriting one requirement.** A MODIFIED, REMOVED or RENAMED delta is a copy of the
+  baseline as Approve? saw it, and Approve? records what that baseline said. When another flow's
+  fold has changed the requirement since, `spec sync` refuses and names it: folding the old copy
+  would undo that flow's edit. Rewrite the delta from the current block, then run
+  `flow spec sync --rebased`.
+- **A rebase onto a moved baseline.** The fold records the baseline it was made over. When verify
+  rebases the branch onto a default branch where another fold landed, `flow release` asks for
+  `flow spec sync` again. If the two folds conflict, verify drops this flow's fold commit, rebases
+  the rest and says so; the next `spec sync` folds again.
+- **Patch and fold flows** carry no written plan, so no delta. When one changes code in a repo whose
+  baseline describes capabilities, the Verified? question names them: the spec may now be wrong. If
+  it is, the flow writes a delta-only change in `plan/` (proposal.md and the MODIFIED block) and
+  `flow release` refuses until `spec sync` folds it.
 - Running it again is safe: it always folds from the default branch's baseline.
 - A commit touching only `openspec/specs/` counts as release prep, so it doesn't re-ask Release?.
 

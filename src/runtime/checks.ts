@@ -440,14 +440,31 @@ export async function catchUp(root: string, state: FlowState, cfg: Config, confi
 	// untracked build output (a deploy's artifacts) does not stop a rebase; uncommitted tracked edits do
 	const dirty = await sh("git status --porcelain --untracked-files=no", cwd);
 	if (dirty.ok && dirty.out.trim()) return { text: `verify gate FAILED:\n- the branch is ${behind} commit(s) behind ${base} and has uncommitted changes — commit them, then re-run flow verify (it rebases before the review deploy)`, isError: true };
-	const rb = await sh(`git rebase ${sq(base)}`, cwd, 120_000);
+	let rb = await sh(`git rebase ${sq(base)}`, cwd, 120_000);
+	let refold = "";
+	let conflicts: string[] = [];
 	if (!rb.ok) {
-		const conflicts = (await sh("git diff --name-only --diff-filter=U", cwd)).out.split("\n").filter(Boolean);
+		conflicts = (await sh("git diff --name-only --diff-filter=U", cwd)).out.split("\n").filter(Boolean);
 		await sh("git rebase --abort", cwd);
+		// another flow's fold landed on the same spec: the fold commits are dev-flow's own output, made again from the
+		// new baseline — drop them, rebase the rest, and have spec sync fold once more (it checks nothing was overwritten)
+		if (conflicts.length && conflicts.every((f) => f.startsWith("openspec/specs/")) && state.specSynced) {
+			const drop = `sed -i -E '/^pick [0-9a-f]+ spec: fold ${state.slug.replace(/[^\w-]/g, ".")} into the OpenSpec baseline/s/^pick/drop/'`;
+			const again = await sh(`GIT_SEQUENCE_EDITOR=${sq(drop)} git rebase -i ${sq(base)}`, cwd, 120_000);
+			if (again.ok) {
+				state.specSynced = undefined;
+				state.specSyncedBase = undefined;
+				writeState(root, state);
+				rb = again;
+				refold = " — the OpenSpec fold conflicted with another flow's fold on the baseline, so its commit was dropped: run flow spec sync to fold this change again over the baseline as it is now";
+			} else await sh("git rebase --abort", cwd);
+		}
+	}
+	if (!rb.ok) {
 		return { text: `verify gate FAILED:\n- the branch is ${behind} commit(s) behind ${base} and the rebase stopped on conflicts${conflicts.length ? ` (${conflicts.join(", ")})` : ""} — aborted, the branch is as it was. Rebase by hand in ${state.worktree} (git rebase ${base}), resolve, then re-run flow verify\n${tail(rb.out)}`, isError: true };
 	}
 	const pushed = hasOrigin && state.branch && (await sh(`git rev-parse --verify -q ${sq(`refs/remotes/origin/${state.branch}`)}`, cwd)).ok;
-	return { note: `rebased onto ${base} (was ${behind} commit(s) behind)${fetchNote}${pushed ? ` — origin/${state.branch} now differs: the next push needs --force-with-lease (dev-flow asks the operator)` : ""}` };
+	return { note: `rebased onto ${base} (was ${behind} commit(s) behind)${refold}${fetchNote}${pushed ? ` — origin/${state.branch} now differs: the next push needs --force-with-lease (dev-flow asks the operator)` : ""}` };
 }
 
 /** Tier-1 checks the gate still has to see green. Entering a stage — and every edit of the worktree —
