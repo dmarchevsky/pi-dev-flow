@@ -4,6 +4,8 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.111.3] - 2026-12-08
+
 ### Fixed
 - **A yolo given at Verified? recorded the plan's looks as checked.** The gate took `--yolo --confirmed` as a plain yes, so a look nobody made was missing from the owed checks at Release?, in the PR, on Jira and at finish. A yolo at the checkpoint now answers it with the looks owed, as a standing yolo does, and counts as the yolo's word (so `yolo = until-release` still holds Release?).
 - **A release call named before a refused approve was recorded as the agent's proposal.** The gate read only the operator's newest message: "approve minor", refused for a gate reason, then "go", lost the kind. It now reads every operator message since the plan last changed.
