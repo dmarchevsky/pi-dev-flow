@@ -4,6 +4,8 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.110.1] - 2026-12-07
+
 ### Changed
 - **A spec capture runs on one word.** A `flow start <slug> --baseline` flow changes no code and proves each requirement with a test or command step, yet it still owed a code review and asked Verified? over text you had already approved. Now:
   - it owes no review, like a docs flow;
