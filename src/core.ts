@@ -162,8 +162,9 @@ export interface Versioning {
 	sites?: string[];
 }
 
-/** A dev-flow stage, plus `done` (the flow finished), as a Jira status mapping target. */
-export type JiraStage = Stage | "done";
+/** A dev-flow stage, plus `done` (the flow finished) and `dropped` (the flow was aborted — never a flow stage, only
+ *  where an aborted flow's issue goes), as a Jira status mapping target. */
+export type JiraStage = Stage | "done" | "dropped";
 
 /** project.md ` ```flow-jira ` block (src/jira/config.ts) — the opt-in Jira sync; absent = off. */
 export interface JiraConfig {

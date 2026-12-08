@@ -27,11 +27,12 @@ status.Story.implement = In Progress
 status.Story.pre-release = In Review
 status.Story.release = Ready for Release
 status.Story.done = Done
+status.Story.dropped = Won't Do
 ```
 
 | Key | Meaning |
 |---|---|
-| `status.<Type>.<stage>` | Statuses that mean that stage: `plan`, `implement`, `pre-release`, `release` or `done`. dev-flow moves the issue to the first one listed. |
+| `status.<Type>.<stage>` | Statuses that mean that stage: `plan`, `implement`, `pre-release`, `release`, `done` (the flow finished) or `dropped` (the flow was aborted). dev-flow moves the issue to the first one listed. `flow jira init` suggests a cancel-style status (Won't Do, Cancelled, Dropped…) for `dropped`, and never for `done`. |
 | `answerers` | Whose comments answer dev-flow's questions and can approve its gates: Jira account ids, or `token` for the token's own account. The default is `token`. Set it when dev-flow posts as a bot account and you answer as yourself; otherwise your comments are shown as information only. An account id is the last part of your Jira profile URL (`…/jira/people/<id>`). |
 | `mirror` | `asks` (the default) posts the agent's closing message when it asks you something. `all` posts every closing message. |
 | `watch` | How long to wait between checks for your reply after a question: `30m, 1h, 2h, 4h` by default. The last interval repeats. |
@@ -55,16 +56,16 @@ status.Story.done = Done
 - **The approved plan always reaches the issue.** When the plan is approved, dev-flow posts it to the issue as a new version, unless that exact version is already there. This covers approvals that never passed through a mirrored question: you approved in chat, or the issue was created or linked at the moment you approved. If the identical plan was already posted with the Approve? question, the approval comment links to it. A flow linked to an issue after approval gets its plan posted at link time.
 - **Answering in Jira:**
   - **Comment**, for example "Approved", "Verified", or a change request. Only comments from the `answerers` accounts count as your answer: by default the token's owner, which is you when the token is your own. Other people's comments are shown in the session as information and never approve anything.
-  - **Move the issue** to the status mapped to the next stage. A move to `implement` answers Approve?, `pre-release` answers Verified?, `release` answers Release?, and `done` answers Finish?. This holds even when the agent asked in its own words and has not formally asked yet: moving the issue into the next stage's status answers the checkpoint the flow's current stage ends on. If a different question is pending, only that question is answered. Any other move is shown as information.
+  - **Move the issue** to the status mapped to the next stage. A move to `implement` answers Approve?, `pre-release` answers Verified?, `release` answers Release?, and `done` answers Finish?. A move to `dropped` answers nothing: the agent asks you whether to abort the flow. This holds even when the agent asked in its own words and has not formally asked yet: moving the issue into the next stage's status answers the checkpoint the flow's current stage ends on. If a different question is pending, only that question is answered. Any other move is shown as information.
 
   Your answer arrives in the session as your own message, so the gates treat it exactly like a chat reply.
 - **dev-flow moves the issue too.** When a stage changes (approve, verify, release, finish), it moves the issue to the mapped status if the workflow allows that transition. If it can't, it says so and the flow carries on.
-- **An aborted flow closes its issue.** `flow abort` moves the issue to the type's `done` status and comments that the feature was aborted, not finished, and what that left behind:
+- **An aborted flow drops its issue.** `flow abort` moves the issue to the type's `dropped` status, never to `done`, and comments that the feature was aborted, not finished, and what that left behind:
   - at the plan stage: the feature is dropped, and nothing was built;
   - with `--purge`: its worktree, branch and plan were removed;
   - a plain abort later on: work stopped, and the branch and worktree are kept.
 
-  If the `done` list holds a cancel-style status (such as Won't Do or Cancelled), the issue goes there instead of the first one. Any watch on the issue stops. `flow use <slug>` on an aborted flow resumes it: the issue moves back to its stage's status, with a comment saying so.
+  With no `dropped` status mapped, the issue stays where it is and the abort says so. A playbook from before `dropped` existed still works: a cancel-style status in its `done` list is used. Re-running `flow jira init` moves it to `dropped`. If the workflow has no cancel-style status, add one in Jira (or map any status with `--map=<Type>.dropped=<Status>`). Any watch on the issue stops. `flow use <slug>` on an aborted flow resumes it: the issue moves back to its stage's status, with a comment saying so.
 
 ## Watching for your reply
 

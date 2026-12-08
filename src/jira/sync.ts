@@ -117,7 +117,8 @@ export function classifyActivity(o: {
 		// the gate — the checkpoint the flow's stage ends on. Moving the issue on is the operator saying so.
 		const ask = state.pendingAsk ?? STAGE_ASK[state.stage as JiraStage];
 		const ans = ask ? MOVE_ANSWERS[ask] : undefined;
-		if (ans && to === ans.stage) relays.push({ kind: "answer", text: `[Jira ${link.key} moved to "${o.status}" (mapped to ${to}) — the operator's answer to ${ask}${state.pendingAsk ? "" : " (not asked formally yet: run the gate, and ask in chat only for what it still needs, such as the release call)"}] ${ans.word}` });
+		if (to === "dropped") relays.push({ kind: "info", text: `[Jira ${link.key} moved to "${o.status}" (mapped to dropped); the flow is at ${state.stage} — information only: ask the operator whether to abort the flow, never abort on a status move alone]` });
+		else if (ans && to === ans.stage) relays.push({ kind: "answer", text: `[Jira ${link.key} moved to "${o.status}" (mapped to ${to}) — the operator's answer to ${ask}${state.pendingAsk ? "" : " (not asked formally yet: run the gate, and ask in chat only for what it still needs, such as the release call)"}] ${ans.word}` });
 		else relays.push({ kind: "info", text: `[Jira ${link.key} moved from "${link.lastStatus}" to "${o.status}"${to ? ` (mapped to ${to})` : ""}; the flow is at ${state.stage}${state.pendingAsk ? `, waiting on ${state.pendingAsk}` : ""} — information only]` });
 	}
 	return { relays, seenUntil: seen, seenCommentId: seenId, lastStatus: o.status || link.lastStatus || "" };

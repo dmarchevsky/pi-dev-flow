@@ -4,6 +4,12 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+### Fixed
+- **An aborted flow's Jira issue no longer lands in Done.** Done says the work shipped, so an abandoned feature showed up as finished. The Jira mapping has a new stage, `dropped`, for where an aborted flow's issue goes:
+  - `flow jira init` suggests a cancel-style status for it (Won't Do, Cancelled, Dropped…) and never for `done`. Re-running init on an existing playbook moves such a status from `done` to `dropped`. When the workflow has none, init says so: add one in Jira, or map one with `--map=<Type>.dropped=<Status>`.
+  - `flow abort` moves the issue to `dropped`. With nothing mapped there, the issue stays where it is and the abort says why.
+  - Moving an issue into its `dropped` status in Jira answers nothing. The agent is told to ask you whether to abort the flow.
+
 ## [0.109.2] - 2026-12-07
 
 ### Fixed
