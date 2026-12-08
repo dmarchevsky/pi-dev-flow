@@ -74,12 +74,15 @@ test("suggestMapping reads categories and names", () => {
 		{ name: "Code Review", category: "indeterminate" },
 		{ name: "Ready for Release", category: "indeterminate" },
 		{ name: "Done", category: "done" },
+		{ name: "Won't Do", category: "done" },
+		{ name: "Cancelled", category: "done" },
 	]);
 	assert.deepEqual(m.plan, ["To Do", "Backlog"], "To Do is where dev-flow moves to — first");
 	assert.deepEqual(m.implement, ["In Progress"]);
 	assert.deepEqual(m["pre-release"], ["Code Review"]);
 	assert.deepEqual(m.release, ["Ready for Release"]);
-	assert.deepEqual(m.done, ["Done"]);
+	assert.deepEqual(m.done, ["Done"], "a cancel status is done by category but never suggested for done");
+	assert.deepEqual(m.dropped, ["Won't Do", "Cancelled"]);
 	// the real LET workflow: Plan is in progress by category but plan by name
 	const let_ = suggestMapping(["Verify:indeterminate", "Done:done", "To Do:new", "Release:indeterminate", "Plan:indeterminate", "Implement:indeterminate"].map((x) => ({ name: x.split(":")[0], category: x.split(":")[1] })));
 	assert.deepEqual(let_, { plan: ["Plan", "To Do"], implement: ["Implement"], "pre-release": ["Verify"], release: ["Release"], done: ["Done"] });
@@ -247,7 +250,7 @@ function fakeAtlassian(): Fake {
 		T("createJiraIssue", ["cloudId", "projectKey", "issueTypeName", "summary", "description", "contentFormat"]),
 		T("searchJiraIssuesUsingJql", ["cloudId", "jql", "maxResults", "fields", "view"]),
 	];
-	const WF = ["To Do", "In Progress", "In Review", "Ready for Release", "Done"];
+	const WF = ["To Do", "In Progress", "In Review", "Ready for Release", "Done", "Won't Do"];
 	const f: Fake = { comments: [], attachments: [], status: "To Do", calls: [], created: [], media: new Map(), authOk: true, failCalls: [], hidden: [], sites: ["acme.atlassian.net"], fetch: undefined as unknown as FetchLike };
 	let n = 0;
 	let tick = Date.now() - 3600_000;
@@ -263,7 +266,7 @@ function fakeAtlassian(): Fake {
 				return { issueTypes: [{ id: "1", name: "Story" }, { id: "2", name: "Bug" }, { id: "3", name: "Sub-task", subtask: true }] };
 			case "listJiraStatuses":
 				if (a.mode !== "project" || a.projectKey !== "DEV") throw new Error("mode project + projectKey required");
-				return [{ name: "Story", statuses: WF.map((s) => ({ name: s, statusCategory: { key: s === "To Do" ? "new" : s === "Done" ? "done" : "indeterminate" } })) }, { name: "Bug", statuses: [] }];
+				return [{ name: "Story", statuses: WF.map((s) => ({ name: s, statusCategory: { key: s === "To Do" ? "new" : s === "Done" || s === "Won't Do" ? "done" : "indeterminate" } })) }, { name: "Bug", statuses: [] }];
 			case "createJiraIssue": {
 				const key = `${a.projectKey}-${100 + f.created.length}`;
 				f.created.push({ key, type: String(a.issueTypeName), summary: String(a.summary), description: String(a.description ?? "") });
@@ -424,7 +427,8 @@ test("flow jira init asks project, types, mapping — then writes the block; sta
 		assert.match(who.text, /NEEDS-OPERATOR Who answers\?[\s\S]*token — Dima, the account this token belongs to[\s\S]*557058:pat — Pat/);
 		assert.doesNotMatch(who.text, /me — Dima/, "the token's own account is offered once, as token");
 		const p3 = await run(["jira", "init", "--project=DEV", "--types=story", "--answerers=token,557058:pat"]);
-		assert.match(p3.text, /Mapping OK\?[\s\S]*implement ← In Progress[\s\S]*```flow-jira[\s\S]*answerers = token, 557058:pat[\s\S]*--answerers=token,557058:pat/);
+		assert.match(p3.text, /Mapping OK\?[\s\S]*implement ← In Progress[\s\S]*done ← Done; dropped ← Won't Do[\s\S]*```flow-jira[\s\S]*answerers = token, 557058:pat[\s\S]*--answerers=token,557058:pat/);
+		assert.match(p3.text, /dropped is where an aborted flow's issue goes/);
 		const bad = await run(["jira", "init", "--project=DEV", "--types=Story", "--answerers=token,557058:pat", "--map=Story.implement=Doing"]);
 		assert.match(bad.text, /has no status Doing/);
 		const done = await run(["jira", "init", "--project=DEV", "--types=Story", "--answerers=token,557058:pat", "--map=Story.pre-release=In Review", "--confirmed"]);
@@ -434,6 +438,8 @@ test("flow jira init asks project, types, mapping — then writes the block; sta
 		assert.equal(cfg.jira?.cloudId, "cloud-1");
 		assert.deepEqual(cfg.jira?.answerers, ["token", "557058:pat"]);
 		assert.deepEqual(cfg.jira?.status.Story.implement, ["In Progress"]);
+		assert.deepEqual(cfg.jira?.status.Story.dropped, ["Won't Do"], "init maps the cancel status to dropped, not done");
+		assert.deepEqual(cfg.jira?.status.Story.done, ["Done"]);
 		assert.doesNotMatch(readFileSync(path.join(repo, ".dev-flow", "project.md"), "utf8"), /secret-token|me@acme/, "no credential in the playbook");
 
 		const st = await run(["start", "--jira=dev-7"]);
@@ -1185,7 +1191,9 @@ test("a one-off media refusal is retried, and a lasting one costs only that vers
 	}
 });
 
-test("aborting a linked flow moves its issue to Done with a comment that says aborted, not finished", async () => {
+const CFG_DROP: JiraConfig = { ...CFG, status: { Story: { ...CFG.status.Story, dropped: ["Won't Do"] } } };
+
+test("aborting a linked flow moves its issue to its dropped status with a comment that says aborted, not finished", async () => {
 	const fake = fakeAtlassian();
 	const { repo, creds, cleanup } = makeRepo();
 	jiraSeams.fetch = fake.fetch;
@@ -1194,15 +1202,15 @@ test("aborting a linked flow moves its issue to Done with a comment that says ab
 	resetJiraClients();
 	try {
 		const md = path.join(repo, ".dev-flow", "project.md");
-		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), CFG));
+		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), CFG_DROP));
 		const s = sess();
 		await runFlow(["start", "drop-me", "--jira=DEV-7"], repo, ui, s);
 		assert.equal(fake.status, "To Do");
 		const r = await runFlow(["abort", "drop-me", "--confirmed"], repo, ui, s);
 		assert.ok(!r.isError, r.text);
-		assert.match(r.text, /Jira DEV-7 → Done/);
+		assert.match(r.text, /Jira DEV-7 → Won't Do/);
 		assert.match(r.text, /Jira DEV-7: abort noted/);
-		assert.equal(fake.status, "Done");
+		assert.equal(fake.status, "Won't Do", "dropped, never Done");
 		const last = fake.comments.at(-1)!.body;
 		assert.match(last, /dev-flow feature `drop-me` was aborted at the plan stage and dropped — nothing was built\./);
 		assert.ok(!fake.comments.some((c) => /finished\./.test(c.body)), "never reported as finished");
@@ -1215,7 +1223,7 @@ test("aborting a linked flow moves its issue to Done with a comment that says ab
 	}
 });
 
-test("an abort past the plan stage moves the issue to Done and disarms its watch; flow use resumes it and moves it back", async () => {
+test("an abort past the plan stage moves the issue to its dropped status and disarms its watch; flow use resumes it and moves it back", async () => {
 	const fake = fakeAtlassian();
 	const { repo, creds, cleanup } = makeRepo();
 	jiraSeams.fetch = fake.fetch;
@@ -1224,7 +1232,7 @@ test("an abort past the plan stage moves the issue to Done and disarms its watch
 	resetJiraClients();
 	try {
 		const md = path.join(repo, ".dev-flow", "project.md");
-		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), CFG));
+		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), CFG_DROP));
 		const s = sess();
 		await runFlow(["start", "feat", "--jira=DEV-7"], repo, ui, s);
 		writeFileSync(path.join(repo, ".dev-flow", "feat", "plan", "plan.md"), MIN_PLAN);
@@ -1237,7 +1245,7 @@ test("an abort past the plan stage moves the issue to Done and disarms its watch
 
 		const r = await runFlow(["abort", "feat"], repo, ui, s);
 		assert.ok(!r.isError, r.text);
-		assert.equal(fake.status, "Done");
+		assert.equal(fake.status, "Won't Do", "dropped, never Done");
 		assert.match(fake.comments.at(-1)!.body, /was aborted at the implement stage — work stopped and nothing from it was released\. Its branch and worktree are kept: `flow use feat` resumes it, and moves this issue back\./);
 		const after = JSON.parse(readFileSync(stFile, "utf8"));
 		assert.ok(after.aborted, "the state stays, marked aborted");
@@ -1260,7 +1268,7 @@ test("an abort past the plan stage moves the issue to Done and disarms its watch
 	}
 });
 
-test("abort --purge of a linked flow moves its issue to Done and says what was removed", async () => {
+test("abort --purge of a linked flow moves its issue to its dropped status and says what was removed", async () => {
 	const fake = fakeAtlassian();
 	const { repo, creds, cleanup } = makeRepo();
 	jiraSeams.fetch = fake.fetch;
@@ -1269,7 +1277,7 @@ test("abort --purge of a linked flow moves its issue to Done and says what was r
 	resetJiraClients();
 	try {
 		const md = path.join(repo, ".dev-flow", "project.md");
-		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), CFG));
+		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), CFG_DROP));
 		const s = sess();
 		await runFlow(["start", "feat", "--jira=DEV-7"], repo, ui, s);
 		writeFileSync(path.join(repo, ".dev-flow", "feat", "plan", "plan.md"), MIN_PLAN);
@@ -1277,7 +1285,7 @@ test("abort --purge of a linked flow moves its issue to Done and says what was r
 		const r = await runFlow(["abort", "feat", "--purge", "--confirmed"], repo, ui, s);
 		assert.ok(!r.isError, r.text);
 		assert.match(r.text, /purged feat/);
-		assert.equal(fake.status, "Done");
+		assert.equal(fake.status, "Won't Do", "dropped, never Done");
 		assert.match(fake.comments.at(-1)!.body, /was aborted and purged at the implement stage — its worktree, branch and plan were removed, and nothing from it was released\./);
 		assert.ok(!fake.comments.some((c) => /finished\./.test(c.body)));
 	} finally {
@@ -1289,11 +1297,75 @@ test("abort --purge of a linked flow moves its issue to Done and says what was r
 	}
 });
 
-test("an aborted flow's issue goes to a cancel-like Done status where the type maps one", () => {
-	const cfg = (done: string[]): JiraConfig => ({ ...CFG, status: { Story: { ...CFG.status.Story, done } } });
-	assert.equal(abortStatusFor(cfg(["Done", "Won't Do"]), "Story"), "Won't Do");
+test("an abort with no dropped status mapped leaves the issue where it is and says so", async () => {
+	const fake = fakeAtlassian();
+	const { repo, creds, cleanup } = makeRepo();
+	jiraSeams.fetch = fake.fetch;
+	jiraSeams.credsFile = creds;
+	jiraSeams.env = {};
+	resetJiraClients();
+	try {
+		const md = path.join(repo, ".dev-flow", "project.md");
+		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), CFG));
+		const s = sess();
+		await runFlow(["start", "drop-me", "--jira=DEV-7"], repo, ui, s);
+		const r = await runFlow(["abort", "drop-me", "--confirmed"], repo, ui, s);
+		assert.ok(!r.isError, r.text);
+		assert.equal(fake.status, "To Do", "never moved to Done: that would say the work shipped");
+		assert.match(r.text, /Jira DEV-7: abort noted \(no dropped status is mapped for Story, so it was not moved — flow jira init maps one\)/);
+		assert.match(fake.comments.at(-1)!.body, /was aborted at the plan stage and dropped/);
+	} finally {
+		delete jiraSeams.fetch;
+		delete jiraSeams.credsFile;
+		delete jiraSeams.env;
+		resetJiraClients();
+		cleanup();
+	}
+});
+
+test("re-running jira init on a playbook from before dropped moves its cancel status out of done", async () => {
+	const fake = fakeAtlassian();
+	const { repo, creds, cleanup } = makeRepo();
+	jiraSeams.fetch = fake.fetch;
+	jiraSeams.credsFile = creds;
+	jiraSeams.env = {};
+	resetJiraClients();
+	try {
+		const md = path.join(repo, ".dev-flow", "project.md");
+		const legacy: JiraConfig = { ...CFG, answerers: ["token"], status: { Story: { ...CFG.status.Story, done: ["Done", "Won't Do"] } } };
+		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8"), legacy));
+		const s = sess();
+		const p = await runFlow(["jira", "init", "--project=DEV", "--types=Story", "--answerers=token"], repo, ui, s);
+		assert.match(p.text, /done ← Done; dropped ← Won't Do/);
+		assert.doesNotMatch(p.text, /no cancel-like status/);
+		const ok = await runFlow(["jira", "init", "--project=DEV", "--types=Story", "--answerers=token", "--confirmed"], repo, ui, s);
+		assert.ok(!ok.isError, ok.text);
+		const st = loadProject(path.join(repo, ".dev-flow")).cfg.jira?.status.Story;
+		assert.deepEqual(st?.done, ["Done"]);
+		assert.deepEqual(st?.dropped, ["Won't Do"]);
+		assert.match(readFileSync(md, "utf8"), /status\.Story\.dropped = Won't Do/);
+	} finally {
+		delete jiraSeams.fetch;
+		delete jiraSeams.credsFile;
+		delete jiraSeams.env;
+		resetJiraClients();
+		cleanup();
+	}
+});
+
+test("classifyActivity: a move into the dropped status is information that asks about aborting, never an answer", () => {
+	const r = classifyActivity({ link: link({ lastStatus: "In Progress" }), cfg: CFG_DROP, state: { slug: "s", stage: "implement", pendingAsk: "Verified?" }, status: "Won't Do", comments: [] });
+	assert.equal(r.relays.length, 1);
+	assert.equal(r.relays[0].kind, "info");
+	assert.match(r.relays[0].text, /moved to "Won't Do" \(mapped to dropped\)[\s\S]*ask the operator whether to abort the flow, never abort on a status move alone/);
+});
+
+test("an aborted flow's issue goes to its dropped status, never plain Done", () => {
+	const cfg = (done: string[], dropped?: string[]): JiraConfig => ({ ...CFG, status: { Story: { ...CFG.status.Story, done, ...(dropped ? { dropped } : {}) } } });
+	assert.equal(abortStatusFor(cfg(["Done"], ["Dropped", "Won't Do"]), "Story"), "Dropped", "the first dropped status");
+	assert.equal(abortStatusFor(cfg(["Done", "Won't Do"]), "Story"), "Won't Do", "a playbook from before dropped: its cancel-like done status");
 	assert.equal(abortStatusFor(cfg(["Closed", "Cancelled"]), "Story"), "Cancelled");
-	assert.equal(abortStatusFor(cfg(["Done"]), "Story"), "Done", "no cancel-like status: the Done one");
+	assert.equal(abortStatusFor(cfg(["Done"]), "Story"), undefined, "no dropped and no cancel-like status: the issue stays put, never Done");
 	assert.equal(abortStatusFor(cfg([]), "Story"), undefined);
 	assert.equal(abortStatusFor(CFG, "Bug"), undefined, "a type with no mapping");
 });

@@ -23,7 +23,11 @@
  */
 import type { JiraConfig, JiraStage } from "../core.ts";
 
-export const JIRA_STAGES: readonly JiraStage[] = ["plan", "implement", "pre-release", "release", "done"];
+export const JIRA_STAGES: readonly JiraStage[] = ["plan", "implement", "pre-release", "release", "done", "dropped"];
+
+/** A cancel-like status name ("Won't Do", "Cancelled", "Dropped", …): suggested for `dropped`, where an aborted
+ *  flow's issue goes — never `done`, which says the work shipped. */
+export const CANCELLED = /won.?t|cancel|reject|declin|abandon|obsolete|dropped|not (?:done|doing|needed)/i;
 export const DEFAULT_WATCH = [30 * 60, 60 * 60, 2 * 3600, 4 * 3600];
 export const DEFAULT_WATCH_CAP = 72 * 3600;
 export const DEFAULT_PROBE = 60;
@@ -198,8 +202,10 @@ export function suggestMapping(statuses: StatusInfo[]): Partial<Record<JiraStage
 	for (const { name, category } of statuses) {
 		const n = name.toLowerCase();
 		const cat = (category ?? "").toLowerCase();
-		// names first — a workflow's own words beat its categories ("Plan" is in progress by category)
-		if (/review|qa|test|verif|accept/.test(n)) put("pre-release", name);
+		// names first — a workflow's own words beat its categories ("Plan" is in progress by category); a cancel
+		// status is done by category, so it is read before anything done-like
+		if (CANCELLED.test(n)) put("dropped", name);
+		else if (/review|qa|test|verif|accept/.test(n)) put("pre-release", name);
 		else if (/ready.*(release|deploy|ship)|releas|deploy|staging/.test(n)) put("release", name);
 		else if (/done|closed|resolved|complete/.test(n)) put("done", name);
 		else if (/^plan|planning|design|spec|refine|to ?do|backlog|selected|^open$|^new$/.test(n)) put("plan", name);

@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { type Config, type FlowState, type JiraConfig, type JiraLink, type JiraStage, describeItem, needsOperator, thinBrief, thinBriefNote, owedChecks, parsePlanVerify, sq, parseRowIds, roadmapBriefFor, roadmapItemAt, roadmapItemTitle, roadmapJiraKey, roadmapStampJira } from "../core.ts";
 import { parseProjectMd } from "../projectmd.ts";
-import { JIRA_STAGES, setJiraBlock, statusForStage, suggestMapping, renderJiraBlock, DEFAULT_WATCH, DEFAULT_WATCH_CAP } from "../jira/config.ts";
+import { CANCELLED, JIRA_STAGES, setJiraBlock, statusForStage, suggestMapping, renderJiraBlock, DEFAULT_WATCH, DEFAULT_WATCH_CAP } from "../jira/config.ts";
 import { type JiraCreds, credsPath, loadCreds, normSite } from "../jira/creds.ts";
 import { JiraClient } from "../jira/client.ts";
 import type { FetchLike } from "../jira/mcp.ts";
@@ -115,6 +115,17 @@ export async function gateJiraInit(root: string, cfg: Config, rest: string[], fl
 		const wf = st.value[t] ?? [];
 		const prev = cfg.jira?.project === project ? cfg.jira.status[t] : undefined;
 		status[t] = prev ? structuredClone(prev) : suggestMapping(wf);
+		// a playbook from before `dropped`: suggest it from the workflow, taking a cancel status out of done
+		if (prev && !status[t].dropped?.length) {
+			const drop = suggestMapping(wf).dropped;
+			if (drop?.length) {
+				status[t].dropped = drop;
+				const done = status[t].done?.filter((n) => !drop.includes(n));
+				if (done?.length) status[t].done = done;
+				else delete status[t].done;
+			}
+		}
+		if (!status[t].dropped?.length) notes.push(`${t}: no cancel-like status (Won't Do, Cancelled, Dropped…) in its workflow — an aborted flow's issue will stay where it is. Add one in Jira and re-run, or map one with --map=${t}.dropped=<Status>`);
 		const unmapped = wf.filter((s) => !JIRA_STAGES.some((g) => status[t][g]?.includes(s.name))).map((s) => s.name);
 		notes.push(`${t} workflow: ${wf.map((s) => s.name).join(" · ") || "(no statuses read)"}${unmapped.length ? `\n  not mapped (moves into them are shown, never read as answers): ${unmapped.join(", ")}` : ""}`);
 	}
@@ -149,7 +160,7 @@ export async function gateJiraInit(root: string, cfg: Config, rest: string[], fl
 	if (!flag("confirmed"))
 		return {
 			text: needsOperator(
-				`${head}, project ${project}\n${notes.join("\n")}\nProposed mapping (a move into a stage's status answers that stage's question: implement answers Approve?, pre-release Verified?, release Release?, done Finish?; dev-flow moves the issue to the first status listed):\n${table}\n\nproject.md ## global gets:\n${block}`,
+				`${head}, project ${project}\n${notes.join("\n")}\nProposed mapping (a move into a stage's status answers that stage's question: implement answers Approve?, pre-release Verified?, release Release?, done Finish?; dropped is where an aborted flow's issue goes; dev-flow moves the issue to the first status listed):\n${table}\n\nproject.md ## global gets:\n${block}`,
 				"Mapping OK?",
 				`show the operator the mapping; on their word re-run flow jira init --project=${project} --types=${canon.join(",")} --answerers=${answerers.join(",")} [--map=<Type>.<stage>=<Status>…] --confirmed`,
 			),
@@ -258,13 +269,11 @@ export async function moveToStage(root: string, cfg: Config, slug: string, stage
 	return moveToStatus(root, cfg, slug, target, `stage ${stage}`, l);
 }
 
-/** A cancel-like name among a type's Done statuses ("Won't Do", "Cancelled", …): where an aborted flow's issue goes. */
-const CANCELLED = /won.?t|cancel|reject|declin|abandon|obsolete|dropped|not (?:done|doing|needed)/i;
-
-/** The Done status an aborted flow's issue moves to: a cancel-like one the type maps to done, else its first. */
+/** Where an aborted flow's issue goes: the type's `dropped` status, else a cancel-like one a playbook from before
+ *  `dropped` listed under done. Never plain Done — that says the work shipped; with neither, the issue stays put. */
 export function abortStatusFor(cfg: JiraConfig, type: string): string | undefined {
-	const done = cfg.status[type]?.done ?? [];
-	return done.find((n) => CANCELLED.test(n)) ?? done[0];
+	const m = cfg.status[type];
+	return m?.dropped?.[0] ?? m?.done?.find((n) => CANCELLED.test(n));
 }
 
 /** Move a linked flow's issue to `target`; `why` names the reason in a failure line. */
@@ -324,8 +333,8 @@ function abortNote(slug: string, b: LinkedBefore, st: FlowState | null): string 
 }
 
 /** After a gate: move the issue of every linked flow whose stage changed (finish removes the state: done). An abort
- *  — the feature dropped, purged, or stopped and marked aborted — moves the issue to its Done status (a cancel-like
- *  one where the type maps one) with a comment saying it was aborted, not finished; `use` on an aborted flow
+ *  — the feature dropped, purged, or stopped and marked aborted — moves the issue to its `dropped` status (never
+ *  Done) with a comment saying it was aborted, not finished; `use` on an aborted flow
  *  resumes it and moves the issue back to its stage's status. */
 export async function syncStageMoves(root: string, cfg: Config, before: Map<string, LinkedBefore>, sub = ""): Promise<string[]> {
 	if (!cfg.jira || !before.size) return [];
@@ -363,7 +372,7 @@ export async function syncStageMoves(root: string, cfg: Config, before: Map<stri
 	return out;
 }
 
-/** An aborted flow's issue: to its Done status, with a comment that says it was aborted; its watch disarmed. */
+/** An aborted flow's issue: to its `dropped` status, with a comment that says it was aborted; its watch disarmed. */
 async function syncAbort(root: string, cfg: Config, slug: string, b: LinkedBefore, st: FlowState | null): Promise<string[]> {
 	if (!cfg.jira) return [];
 	const link = st?.jira ?? b.link;
@@ -379,7 +388,7 @@ async function syncAbort(root: string, cfg: Config, slug: string, b: LinkedBefor
 	else {
 		const fresh = readState(root, slug);
 		if (fresh?.jira && r.value) writeState(root, { ...fresh, jira: { ...fresh.jira, posted: [...fresh.jira.posted, r.value] } });
-		out.push(`Jira ${link.key}: abort noted${target ? "" : " (no Done status is mapped for its type, so it was not moved)"}`);
+		out.push(`Jira ${link.key}: abort noted${target ? "" : ` (no dropped status is mapped for ${link.type}, so it was not moved — flow jira init maps one)`}`);
 	}
 	return out;
 }
