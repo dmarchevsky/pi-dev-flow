@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import path from "node:path";
 import { isOpenspecFlow, readPlan } from "./plandoc.ts";
 import { archiveInto, changeDigest } from "./openspec.ts";
-import { baselineStray, isPrepFile, OPENSPEC_BASELINE, specFlow, foldCallError, nonBehaviourPath, skipsChecks, applicableItems, changelogVersionsBetween, normalizeReleaseBody, pendingEntryLines, pickReleaseNotes, checklistHash, checklistPending, cmpVersions, freshenChecks, healthProbe, mergeShapeProof, preReleaseGate, reflectionNudges, conflictMarkerLines, isReleaseOnly, looksLikeShellError, needsOperator, newestTaggedVersion, nextHint, releaseGate, parseVersion, roadmapDoneForSlug, sq, tagNotesCommand, verifyGate, versionTagGate, servedBuildMatches, prepFiles, versionArg, playbookVersionChoice, describeVersionChoice, majorBump, releaseCallQuestion, releaseCallProof, cmpRelease, versionCore, resolvedDevEnv, reviewOwed, localDefaultAhead, failTail, operatorDirt, deployScope, noDeployPath, perFlowDev, tierOneChecks, type DeployScope, describeItem, owedChecks, parseSpec, specDrift, type VerifyItem } from "../core.ts";
+import { baselineStray, missingTestName, isPrepFile, OPENSPEC_BASELINE, specFlow, foldCallError, nonBehaviourPath, skipsChecks, applicableItems, changelogVersionsBetween, normalizeReleaseBody, pendingEntryLines, pickReleaseNotes, checklistHash, checklistPending, cmpVersions, freshenChecks, healthProbe, mergeShapeProof, preReleaseGate, reflectionNudges, conflictMarkerLines, isReleaseOnly, looksLikeShellError, needsOperator, newestTaggedVersion, nextHint, releaseGate, parseVersion, roadmapDoneForSlug, sq, tagNotesCommand, verifyGate, versionTagGate, servedBuildMatches, prepFiles, versionArg, playbookVersionChoice, describeVersionChoice, majorBump, releaseCallQuestion, releaseCallProof, cmpRelease, versionCore, resolvedDevEnv, reviewOwed, localDefaultAhead, failTail, operatorDirt, deployScope, noDeployPath, perFlowDev, tierOneChecks, type DeployScope, describeItem, owedChecks, parseSpec, specDrift, type VerifyItem } from "../core.ts";
 import type { Config, FlowState } from "../core.ts";
 import { AGENT_MARK } from "../present.ts";
 import { manifestAt, recordReleaseCall, refreshDocsCode, buildSkew, copyWarning, currentBranch, featDir, flagValue, forgeMergeStyle, forgeOf, gateCwd, mergeBase, needState, now, originUrl, readReflectionsText, readRoadmap, readState, releaseTags, roadmapFile, sh, tail, worktreeAbs, writeState } from "./base.ts";
@@ -156,11 +156,10 @@ function driftLine(root: string, state: FlowState): string {
 /** A test step's `file › test name` (also `::` or `>`): the test file must exist in the tree and name the test. */
 function testStepProblem(cwd: string, text: string): string | null {
 	const [file, ...rest] = text.split(/\s+(?:›|::|>)\s+/);
-	const name = rest.join(" › ").replace(/^["'`]|["'`]$/g, "").trim();
 	const abs = path.resolve(cwd, file.replace(/^`|`$/g, "").trim());
 	if (!abs.startsWith(cwd + path.sep) || !existsSync(abs)) return `${file.trim()} is not in the tree`;
-	if (name && !readFileSync(abs, "utf8").includes(name)) return `${file.trim()} has no test named "${name}"`;
-	return null;
+	const missing = missingTestName(readFileSync(abs, "utf8"), rest);
+	return missing ? `${file.trim()} has no test named "${missing}"` : null;
 }
 
 /** Run the plan's run steps and look for its test steps, in the worktree with the dev environment. */

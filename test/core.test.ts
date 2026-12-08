@@ -2353,3 +2353,13 @@ test("tierOneChecks: per-flow instances leave health to verify's deploy", () => 
 	assert.deepEqual(tierOneChecks(cfg).map((c) => c.name), ["test", "health"]);
 	assert.deepEqual(tierOneChecks({ ...cfg, devInstance: "per-flow" }).map((c) => c.name), ["test"]);
 });
+
+test("a test step's describe › test path matches when each part is in the file", async () => {
+	const { missingTestName } = await import("../src/core.ts");
+	const src = 'describe("curated Google tools against workspace-mcp 2.9.0", () => {\n  test("every tool a curated tool needs exists", () => {});\n});\n';
+	assert.equal(missingTestName(src, ["curated Google tools against workspace-mcp 2.9.0", "every tool a curated tool needs exists"]), null, "LET-17's step: a describe path, as runners print it");
+	assert.equal(missingTestName(src, ["every tool a curated tool needs exists"]), null, "the bare test name still matches");
+	assert.equal(missingTestName(src, ['"every tool a curated tool needs exists"']), null, "quotes around a part are stripped");
+	assert.equal(missingTestName(src, ["curated Google tools", "a test that is not there"]), "a test that is not there", "names the part that is missing");
+	assert.equal(missingTestName(src, []), null, "a step naming only the file checks only the file");
+});
