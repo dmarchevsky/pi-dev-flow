@@ -756,4 +756,6 @@ export interface Session {
 	operatorMessages?: number | null;
 	/** The operator's newest message text, or null/undefined when it cannot be read (gh#299). */
 	operatorText?: string | null;
+	/** The operator's recent messages with their times (ms), oldest first — empty when they cannot be read. */
+	operatorWords?: { text: string; at: number }[];
 }

@@ -4730,6 +4730,26 @@ test("an Approve? answer that names no kind records the agent's call as a propos
 		assert.equal(!!st.versionProposed, proposed, `"${word}"`);
 		assert.equal(/YOUR PROPOSAL: the operator's answer named no kind/.test(ok.content[0].text), proposed, ok.content[0].text);
 	}
+	// LET-23: "approve minor" was refused for a gate reason, and the operator's next word was "go" — the kind they
+	// named after the plan was written still names the call
+	const said2 = (word: string) => said.push({ type: "message", timestamp: new Date(Date.now() + 1000).toISOString(), message: { role: "user", content: word } } as never);
+	await flow(["start", "pc"]);
+	mkdirSync(path.join(repo, ".dev-flow", "pc", "plan"), { recursive: true });
+	writeFileSync(path.join(repo, ".dev-flow", "pc", "plan", "plan.md"), MIN_PLAN);
+	said2("approve minor");
+	said2("go");
+	const pc = await flow(["approve", "pc", "--confirmed", "--version=minor"]);
+	assert.ok(!pc.isError, pc.content[0].text);
+	assert.doesNotMatch(pc.content[0].text, /YOUR PROPOSAL/, "the kind named before the refusal is the operator's");
+	// a kind named before the plan last changed never answers the plan as it is now
+	said.length = 0;
+	await flow(["start", "pd"]);
+	mkdirSync(path.join(repo, ".dev-flow", "pd", "plan"), { recursive: true });
+	said.push({ type: "message", timestamp: new Date(Date.now() - 60_000).toISOString(), message: { role: "user", content: "approve minor" } } as never);
+	writeFileSync(path.join(repo, ".dev-flow", "pd", "plan", "plan.md"), MIN_PLAN);
+	said2("go");
+	const pd = await flow(["approve", "pd", "--confirmed", "--version=minor"]);
+	assert.match(pd.content[0].text, /YOUR PROPOSAL/, "a word older than the plan is not an answer to it");
 	const kept = await flow(["bump", "minor", "pa", "--confirmed"]);
 	assert.match(kept.content[0].text, /release call changed \(confirmed by operator instruction\)/, "the operator's own minor settles the proposal");
 	assert.equal(JSON.parse(readFileSync(path.join(repo, ".dev-flow", "pa", "state.json"), "utf8")).versionProposed, undefined);
@@ -5569,6 +5589,23 @@ test("a yolo answers Verified? without looking: the looks are owed, and Release?
 	assert.deepEqual(st.verifyChecks, [{ kind: "look", reqs: ["R1"], text: "Settings shows it", result: "owed" }]);
 	assert.match(verificationSection(st), /## Verification\n\n- \[ \] look R1: Settings shows it — \*\*owed\*\* — nobody looked \(yolo\)/);
 	assert.match(readFileSync(path.join(repo, ".dev-flow", "sy", "verify.md"), "utf8"), /- \[ \] look R1: Settings shows it — owed: nobody looked \(yolo\)/);
+});
+
+test("a yolo given AT Verified? answers it without a look: the looks are owed and the word is the yolo's", async () => {
+	const pi = makePi({ review: false });
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	await flow(["init", "--write", TEST_MD]);
+	trackPlaybook(repo);
+	await walkSpec(flow, repo, "yh", spec({ steps: ["look R1: Settings shows it"] }));
+	assert.match((await flow(["verify"])).content[0].text, /NEEDS-OPERATOR Verified\?/);
+	const v = await flow(["verify", "--yolo", "--confirmed"]);
+	assert.ok(!v.isError, v.content[0].text);
+	assert.match(v.content[0].text, /verified \(yolo at Verified\?: answered without a look — the looks are owed\)[\s\S]*owed checks \(named at Release\?, in the PR and at finish\): not looked at \(yolo\): R1 Settings shows it/);
+	const st = JSON.parse(readFileSync(path.join(repo, ".dev-flow", "yh", "state.json"), "utf8"));
+	assert.deepEqual(st.verifyChecks, [{ kind: "look", reqs: ["R1"], text: "Settings shows it", result: "owed" }]);
+	assert.equal(st.verifiedBy, "yolo");
 });
 
 test("requirements changed after Approve? are named at Verified?; a flow approved before kinds existed still verifies", async () => {

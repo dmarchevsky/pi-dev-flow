@@ -49,6 +49,23 @@ export function lastOperatorText(entries: readonly unknown[] | null | undefined)
 	return null;
 }
 
+/** The operator's recent messages, oldest first, with their entry times (ms) — a gate retried after a refusal
+ *  still hears an answer given before it (gh#299: "Approve minor", refused, then "Go"). */
+export function operatorWords(entries: readonly unknown[] | null | undefined, max = 30): { text: string; at: number }[] {
+	if (!Array.isArray(entries)) return [];
+	const out: { text: string; at: number }[] = [];
+	for (let i = entries.length - 1; i >= 0 && out.length < max; i--) {
+		// SAFETY: narrow structural view of the SessionEntry union; only a user message's text and time are read
+		const m = entries[i] as { type?: string; timestamp?: string; message?: { role?: string; content?: unknown } };
+		if (m.type !== "message" || m.message?.role !== "user") continue;
+		const c = m.message.content;
+		const text = typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => (p && typeof p === "object" && (p as { type?: string }).type === "text" ? String((p as { text?: unknown }).text ?? "") : "")).join(" ") : "";
+		const at = m.timestamp ? Date.parse(m.timestamp) : Number.NaN;
+		out.unshift({ text, at: Number.isFinite(at) ? at : 0 });
+	}
+	return out;
+}
+
 /** Whether the operator's words name this release call (gh#299): `minor` for minor, `unreleased` / `no version`
  *  / `don't release` for unreleased. Null words (unreadable) are taken as naming it — nothing to check against. */
 export function namesReleaseCall(words: string | null, choice: string): boolean {
