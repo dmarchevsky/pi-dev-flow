@@ -169,21 +169,23 @@ code plan carries that block (see [gates → approve](gates.md#approve-approve))
 
 ## OpenSpec
 
-`specs = openspec` under `## plan` keeps the project's specs with
-[OpenSpec](https://github.com/Fission-AI/OpenSpec). The CLI ships with dev-flow.
+Plans are [OpenSpec](https://github.com/Fission-AI/OpenSpec) changes by default. The CLI ships
+with dev-flow. `specs = plan` under `## plan` opts a project out: its plans are plan.md.
 
 ````markdown
 ## plan
 
 ```flow
-specs = openspec
+specs = plan
 ```
 ````
 
 - **The baseline is in git.** `openspec/specs/<capability>/spec.md` says what the system does today.
-  `flow init` runs `openspec init --tools none` when `openspec/` is missing and adds
-  `openspec/changes/` to `.gitignore`. Commit `openspec/` and `.gitignore` on the default branch
-  (`--track` does it with the playbook).
+  A repo without `openspec/` needs no setup: the first flow's `flow spec sync` runs
+  `openspec init --tools none` on its branch, adds `openspec/changes/` to `.gitignore` and commits
+  both with the fold, so the baseline ships with that feature. To set it up first (to capture a
+  baseline before any feature), `flow init --answers specs=openspec --confirmed --track` does it on
+  the default branch.
 - **Each plan is an OpenSpec change** in `.dev-flow/<slug>/plan/`: proposal, delta specs, design
   and tasks, with the `flow-verify` block at the end of `tasks.md`. It is never committed. When the
   flow is linked to Jira, every plan version and the final change are attached to the issue as
@@ -193,24 +195,23 @@ specs = openspec
 - **Only dev-flow writes the baseline.** The agent can't edit `openspec/specs/` or
   `openspec/changes/`, or run `openspec archive`, `init` or `update`. Reading (`openspec list`,
   `show`, `validate`) is fine.
-- A flow keeps the format it started with: switching the key never strands a plan half-written in
-  the other format.
+- **A flow's format is fixed at Approve?.** Before that, the plan on disk decides (a `proposal.md`
+  means OpenSpec, a plan.md written before a switch stays plan.md), else the playbook. An approved
+  flow keeps its format to the end, so switching the key never strands a plan.
 - **Capturing what the code already does.** In an existing codebase the baseline starts empty.
   `flow start <slug> --baseline` is a spec-only flow for filling it: its change only adds
   requirements describing current behavior, each proven by `run` or `test` steps against the
   existing code. `flow spec sync` is its only commit, and verify and release refuse a branch that
   changes code. Capture a few areas per flow; behavior the code turns out to lack is parked as a
   fix, not fixed there.
-- **Turning it on in a repo that already has `openspec/`**: `flow init --answers specs=openspec`
-  (previews), then `--confirmed --track`. An `openspec/` folder alone doesn't switch anything:
-  without the key, plans stay plan.md and no delta reaches the baseline. `flow status` says
-  which format plans use, and an OpenSpec flow's stage line shows `specs openspec`.
-- **Set up through dev-flow, not by hand.** In any dev-flow repo without the key, the agent can't run
-  `openspec init` or `update`. Running them by hand gives a half-enabled repo, and `--tools`
-  installs OpenSpec's own workflow skills, which plan, apply and archive outside the gates.
-- `flow doctor` flags a missing `openspec/config.yaml` or an `.gitignore` without
-  `openspec/changes/`. It also flags the reverse: `openspec/config.yaml` in the repo while the
-  playbook doesn't say `specs = openspec`. `flow start` lists both under playbook gaps.
+- `flow status` says which format new flows use, and the bound flow's own when it differs. A flow's
+  stage line shows `specs openspec`.
+- **Set up through dev-flow, not by hand.** The agent can't run `openspec init` or `update`.
+  Running them by hand gives a half-set-up repo, and `--tools` installs OpenSpec's own workflow
+  skills, which plan, apply and archive outside the gates.
+- `flow doctor` flags an `.gitignore` without `openspec/changes/` once `openspec/` exists, a
+  playbook that names `specs = openspec` with no `openspec/config.yaml`, and `openspec/` in a repo
+  whose playbook says `specs = plan`. `flow start` lists them under playbook gaps.
 
 ## Guard rules
 

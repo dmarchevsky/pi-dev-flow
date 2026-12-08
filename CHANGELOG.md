@@ -4,6 +4,20 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.111.0] - 2026-12-07
+
+### Changed
+- **Plans are OpenSpec changes by default.** A playbook with no `specs` key now plans every feature as an OpenSpec change (proposal, delta specs, design, tasks) whose deltas fold into the committed `openspec/specs/` baseline. `specs = plan` under `## plan` keeps plan.md.
+- **A repo needs no OpenSpec setup up front.** The first flow's `flow spec sync` creates `openspec/config.yaml`, the baseline and the `openspec/changes/` line in `.gitignore` on its branch, and commits them with the fold. `flow init` only sets OpenSpec up in the main checkout when the playbook names `specs = openspec`.
+- **A flow's plan format is fixed at Approve?, not at start.** Until then it follows the plan on disk (a `proposal.md` means OpenSpec; a plan.md written before a switch stays plan.md), else the playbook. An approved flow keeps its format to the end.
+
+### Fixed
+- **A flow started before the playbook switched to OpenSpec lost its plan.** It counted as a plan.md flow for life, so its OpenSpec change never reached Jira and Approve? refused with "plan/plan.md is missing". It now plans as the change it wrote.
+- **The `flow status` "plans:" line contradicted the flow.** It described the playbook while the gates used the flow's own format; it now names the bound flow's format when it differs.
+- **The review worker checked an OpenSpec change for `R<n>` requirements.** It now checks each ADDED or MODIFIED `### Requirement:` by name, against its scenarios.
+- **An Approve? ask with options after it was not mirrored to Jira.** A gate question anywhere in the closing message now counts, not only a line that ends in `?`.
+- `flow start <slug> --ui` on an OpenSpec flow said to embed mockups in plan.md (design.md), and the agent's start and implement references sent the Jira seed and verify-step fixes to plan.md.
+
 ## [0.110.1] - 2026-12-07
 
 ### Changed

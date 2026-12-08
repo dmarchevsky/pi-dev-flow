@@ -1192,6 +1192,11 @@ test("buildWorkerBrief: no plan file (a --docs / --patch flow) is said, not sent
 	const withPlan = buildWorkerBrief({ ...base, planFile: "/r/.dev-flow/d/plan/plan.md" });
 	assert.match(withPlan, /Approved plan \(read it first; it is outside the worktree\): \/r\/\.dev-flow\/d\/plan\/plan\.md/);
 	assert.match(withPlan, /read the plan, the diff/);
+	assert.match(withPlan, /for each `R<n>` under the plan's `## Requirements`/);
+	// an OpenSpec change has no R<n>: the reviewer checks each requirement by name, against its scenarios
+	const change = buildWorkerBrief({ ...base, planFile: "/r/.dev-flow/d/plan/proposal.md" });
+	assert.match(change, /for each ADDED or MODIFIED `### Requirement:` in the change's specs\/\*\/spec\.md/);
+	assert.doesNotMatch(change, /R<n>/);
 });
 
 test("buildWorkerBrief: a docs flow is handed no project checks and no setup (gh#211)", () => {

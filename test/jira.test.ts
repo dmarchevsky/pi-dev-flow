@@ -159,6 +159,9 @@ test("shouldMirror and formatComment", () => {
 	assert.equal(shouldMirror("asks", undefined, "ran `x?`\n```\nwhat?\n```\nok."), false, "a question mark in code is not a question");
 	assert.equal(shouldMirror("asks", "Approve?", "Here is the plan."), true);
 	assert.equal(shouldMirror("all", undefined, "Done."), true);
+	// LET-23: the Approve? ask went out with options after it, so no line ended in "?" and nothing was mirrored
+	assert.equal(shouldMirror("asks", undefined, "**Approve?** and the release call: I propose a minor.\n\nNext steps:\n- approve minor"), true);
+	assert.equal(shouldMirror("asks", undefined, "Ran `flow approve` — the plan was Approved."), false, "a gate word without its question mark is not an ask");
 	const c = formatComment({ slug: "s", ask: "Approve?", text: "Plan below.", attachments: ["plan.md"], answerStatus: "In Progress" });
 	assert.match(c, /waiting on: Approve\?/);
 	assert.match(c, /move the issue to \*\*In Progress\*\*/);
@@ -394,7 +397,7 @@ function makeRepo(): { repo: string; creds: string; cleanup: () => void } {
 	writeFileSync(path.join(repo, "README.md"), "# r\n");
 	writeFileSync(path.join(repo, "CHANGELOG.md"), "# Changelog\n\n## [Unreleased]\n");
 	mkdirSync(path.join(repo, ".dev-flow"));
-	writeFileSync(path.join(repo, ".dev-flow", "project.md"), "# dev-flow\n\n## global\n\n## release\n\n```flow\nmerge = any\n```\n");
+	writeFileSync(path.join(repo, ".dev-flow", "project.md"), "# dev-flow\n\n## global\n\n## plan\n\n```flow\nspecs = plan\n```\n\n## release\n\n```flow\nmerge = any\n```\n");
 	execFileSync("git", ["-C", repo, "add", "-A"]);
 	execFileSync("git", ["-C", repo, "commit", "-qm", "init"], { env: { ...process.env, DEV_FLOW_ALLOW_MAIN: "1" } });
 	const creds = path.join(dir, "jira.json");
@@ -1410,10 +1413,10 @@ test("specs = openspec: the issue seeds proposal.md; each plan version renders t
 	resetJiraClients();
 	try {
 		const md = path.join(repo, ".dev-flow", "project.md");
-		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8").replace("## global\n", "## global\n\n## plan\n\n```flow\nspecs = openspec\n```\n"), CFG));
+		writeFileSync(md, setJiraBlock(readFileSync(md, "utf8").replace("specs = plan", "specs = openspec"), CFG));
 		const started = await runFlow(["start", "dark", "--jira=DEV-9"], repo, ui, sess());
 		assert.match(started.text, /DEV-9's description is thin \(5 words\) — before drafting, ask the operator[\s\S]*posted on DEV-9/, started.text);
-		assert.match(started.text, /has no openspec\/config\.yaml — the baseline is not set up in git yet/, "the baseline is missing on main");
+		assert.match(started.text, /has no openspec\/ yet — nothing to do now/, "the baseline is missing on main");
 		const plan = path.join(repo, ".dev-flow", "dark", "plan");
 		assert.match(readFileSync(path.join(plan, "proposal.md"), "utf8"), /^# .+\n\n## Why\n/, "the issue seeded the proposal");
 		assert.ok(!existsSync(path.join(plan, "plan.md")));

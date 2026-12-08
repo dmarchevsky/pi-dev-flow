@@ -63,7 +63,7 @@ a test"*. It becomes the feature `session-renewal`:
 
 | Stage | The agent | You answer |
 |---|---|---|
-| **plan** | reads the code, asks questions, writes `plan/plan.md` | **Approve?** — build it |
+| **plan** | reads the code, asks questions, writes the plan (an OpenSpec change) | **Approve?** — build it |
 | **implement** | works on `feat/<slug>`, commits in small steps, gets the checks green | **Verified?** — you tried it; also pick patch / minor / major, or merge unreleased |
 | **pre-release** | reviews, fixes, updates docs and changelog, bumps the version | **Release?** — only asked if something beyond release prep changed |
 | **release** | nothing on GitHub: the gate opens the PR, waits for CI, merges, tags and publishes release notes | **Finish?** — only asked if something is still open |
@@ -125,16 +125,16 @@ More detail, and what this deliberately is *not*, is in
   reflections.md        the agent's notes to you
   roadmap.md            your backlog of future features
   <slug>/
-    plan/plan.md        the spec you approve
+    plan/               the spec you approve: an OpenSpec change (proposal, specs, design, tasks)
     plan/mockups/       mockups and screenshots (UI features)
     worktree/           the feature's git worktree
     state.json          stage, approvals, checks (the agent can't write it)
 ```
 
-With `specs = openspec` in the playbook, `plan/` holds an
-[OpenSpec](https://github.com/Fission-AI/OpenSpec) change (proposal, delta specs, design, tasks)
-instead of `plan.md`. The committed baseline in `openspec/specs/` takes each feature's deltas at
-release, and the change itself is kept on the Jira issue when one is linked.
+Plans are [OpenSpec](https://github.com/Fission-AI/OpenSpec) changes (proposal, delta specs,
+design, tasks). The committed baseline in `openspec/specs/` takes each feature's deltas at release
+(the first feature sets it up), and the change itself is kept on the Jira issue when one is linked.
+`specs = plan` in the playbook keeps a single `plan/plan.md` instead.
 [More](https://github.com/dmarchevsky/pi-dev-flow/blob/main/docs/playbook.md#openspec)
 
 ## Docs

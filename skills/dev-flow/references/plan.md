@@ -9,16 +9,22 @@ No code edits before approval. Reads are always allowed.
    questions, or more than one sound approach → give your direction in chat
    (the problem in one sentence, the fix in a few plain lines, the unknowns)
    and ask. Draft after the direction is confirmed. Nothing open and one
-   obvious approach → skip this round: write plan.md and go to Approve?,
+   obvious approach → skip this round: write the plan and go to Approve?,
    which is the operator's chance to redirect. File-by-file detail belongs
-   in plan.md, not chat.
+   in the plan, not chat.
    **A thin brief is always something to clarify.** A Jira issue or roadmap
    item with a line or two of description (the start gate says so) leaves
    the outcome, the scope edges and "done" to your guess: ask those first,
    in chat, and stop. With Jira linked, the questions go to the issue and
    the reply comes back as the operator's answer. Never fill a thin brief
    with assumptions and present them only at Approve?.
-3. **Write `.dev-flow/<slug>/plan/plan.md` — a spec, in this shape**
+3. **Write the plan.** Which format: the stage line's `specs` field.
+   `specs openspec` (the default) → an **OpenSpec change** in
+   `.dev-flow/<slug>/plan/`, described below this plan.md shape; its rules
+   are the same, by requirement name. A playbook `specs = plan`, or a
+   plan.md already written before the switch, keeps **plan.md**. The format
+   is fixed at Approve?; before that, the plan on disk decides.
+   **`.dev-flow/<slug>/plan/plan.md` — a spec, in this shape**
    (patch, docs and fold flows have none). Free prose inside each section;
    the gate checks the headings, the numbering and the step coverage:
    ````
@@ -76,8 +82,8 @@ No code edits before approval. Reads are always allowed.
      --brief=<notes>` — never a second `.dev-flow/<slug>/` by hand.
    - Run `git log origin/<default>..<default> --oneline` first: local-only
      default-branch commits fall out of the worktree's base (push or re-plan).
-   **OpenSpec project** (playbook `specs = openspec`; the stage line and
-   `flow status` say so): the plan is not plan.md but an OpenSpec change in
+   **OpenSpec flow** (the default — the stage line says `specs openspec`):
+   the plan is not plan.md but an OpenSpec change in
    `.dev-flow/<slug>/plan/` (never in git; Jira holds a copy). Read the
    baseline first: `openspec list --specs`, then `openspec show <cap> --type
    spec` for each capability the change touches. Reuse a capability's exact

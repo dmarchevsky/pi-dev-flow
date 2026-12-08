@@ -118,7 +118,7 @@ test("doctorFindings: an openspec/ folder the playbook never switched on is a fi
 	// lettuce: openspec/ was written by hand in a --docs flow and the key never set — every later flow planned
 	// plan.md, no delta folded, and nothing guarded the baseline, with no word from dev-flow
 	const half = fixtureRoot({ "openspec/config.yaml": "schema: spec-driven\n" });
-	const off = doctorFindings(half, buildConfig({ commands: { test: "npm test" } }), null);
+	const off = doctorFindings(half, { ...buildConfig({ commands: { test: "npm test" } }), specs: "plan" as const }, null);
 	assert.ok(off.some((f) => f.includes("does not say specs = openspec") && f.includes("flow init --answers specs=openspec")), "names the switch and how to flip it");
 	const on = doctorFindings(half, { ...buildConfig({ commands: { test: "npm test" } }), specs: "openspec" as const }, null);
 	assert.ok(!on.some((f) => f.includes("does not say specs = openspec")), "switched on: no mismatch");

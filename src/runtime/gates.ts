@@ -2,12 +2,12 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { type ReflectFinding, parseSpec, specErrors, specFlow, type ReflectOpenCheck, ALLOW_REWRITE, forcePushInvocation, guardBash, guardPath, foldCallError, skipsChecks, perFlowDev, tierOneChecks, approveGate, versionArg, playbookVersionChoice, releaseCallQuestion, describeVersionChoice, applicableItems, appendRoadmapItem, checklistHash, claimBlocks, doneItemCount, detectForge, gateHelpJson, healthProbe, parseMergeStyle, investigationBrief, pluginVersion, reflectProtocol, reflectUnfiledCount, reflectionNudges, reflectionRoutes, listFiles, needsOperator, newState, nextHint, openChecklistItems, releaseGate, roadmapDone, roadmapDrop, roadmapOpenCount, roadmapOpenRows, roadmapBriefFor, roadmapPick, roadmapTidy, statusJson, subst, sq, featureTmpDir, foreignWorktreeLinks, validSlug, verifyGate, STAGE_EMOJI, type ReflectTarget, type Config, type FlowState, parseRowIds, DF_GITIGNORE, thinBrief, thinBriefNote } from "../core.ts";
-import { applyAnswers, buildDraft, doctorFindings, emptyFeatureDirs, ghostFeatureDirs, ghostInfo, lineDiff, loadProject, mdDigest, mdToConfig, parseAnswers, parseProjectMd } from "../projectmd.ts";
+import { applyAnswers, buildDraft, doctorFindings, emptyFeatureDirs, ghostFeatureDirs, ghostInfo, lineDiff, loadProject, mdDigest, mdToConfig, parseAnswers, parseProjectMd, specsNamed } from "../projectmd.ts";
 import { linkedTag } from "../fold.ts";
 import { namesReleaseCall } from "./grants.ts";
 import { detectProject } from "../detect.ts";
 import { AGENT_MARK } from "../present.ts";
-import { GATE_HELP, SELF_BUILD, refreshDocsCode, type Ui, manifestAt, recordReleaseCall, buildSkew, copyWarning, currentBranch, dfDir, featDir, featureEnv, flagValue, gateCwd, gitConsistency, initiated, loadedVersion, mergeHistoryEvidence, needState, now, originUrl, publishedVersion, readClaim, readReflections, readReflectionsText, readRoadmap, readState, roadmapFile, sh, stateFile, tail, unfinishedStates, writePlaybookMergePolicy, writeState } from "./base.ts";
+import { GATE_HELP, planFormat, SELF_BUILD, refreshDocsCode, type Ui, manifestAt, recordReleaseCall, buildSkew, copyWarning, currentBranch, dfDir, featDir, featureEnv, flagValue, gateCwd, gitConsistency, initiated, loadedVersion, mergeHistoryEvidence, needState, now, originUrl, publishedVersion, readClaim, readReflections, readReflectionsText, readRoadmap, readState, roadmapFile, sh, stateFile, tail, unfinishedStates, writePlaybookMergePolicy, writeState } from "./base.ts";
 import { type RunResult, type Session, ago, behindNote, devLockHolder, releaseDevSlot, pendingChecks, probeHealth, readDevPorts, runChecks, stampChecks, triedNote } from "./checks.ts";
 import { planMainFile, readPlan, seedPlan, isOpenspecFlow } from "./plandoc.ts";
 import { changeErrors } from "../openspec.ts";
@@ -239,7 +239,7 @@ export async function gateInit(o: GateCtx): Promise<RunResult> {
 	const afterWrite = async (w: { warn: string[] }, before: string | null, after: string, offer = false): Promise<void> => {
 		notes.push(`changes:\n${lineDiff(before ?? "", after)}`);
 		// specs = openspec: the baseline needs openspec/ in the repo and its staging dir out of git
-		if (mdToConfig(parseProjectMd(after)).specs === "openspec") notes.push(...(await ensureOpenspecSetup(root)));
+		if (specsNamed(parseProjectMd(after))) notes.push(...(await ensureOpenspecSetup(root)));
 		if (w.warn.length) notes.push("warnings:", ...w.warn.map((x) => `  ${x}`));
 		// the dialog belongs to the human-driven first init only: an agent write (--write/--answers) follows a chat
 		// confirmation and must not open a second question — it commits on --track
@@ -250,7 +250,7 @@ export async function gateInit(o: GateCtx): Promise<RunResult> {
 		}
 		// the folder's ignore file rides along: untracked, a fresh clone lost it and every feature dir became "uncommitted"
 		// an OpenSpec setup init just made rides along: the baseline belongs in git from the first commit
-		const spec = mdToConfig(parseProjectMd(after)).specs === "openspec" ? ["openspec/config.yaml", "openspec/specs", ".gitignore"].filter((f) => existsSync(path.join(root, f))) : [];
+		const spec = specsNamed(parseProjectMd(after)) ? ["openspec/config.yaml", "openspec/specs", ".gitignore"].filter((f) => existsSync(path.join(root, f))) : [];
 		const extra = spec.length ? (await sh(`git status --porcelain -- ${spec.map(sq).join(" ")}`, root)).out.trim() ? spec : [] : [];
 		const paths = [".dev-flow/project.md", ".dev-flow/.gitignore", ...extra].map(sq).join(" ");
 		const c = await sh(`git add -f .dev-flow/project.md .dev-flow/.gitignore${extra.length ? ` && git add ${extra.map(sq).join(" ")}` : ""} && DEV_FLOW_ALLOW_MAIN=1 git commit -q -m ${sq(before ? "chore: update dev-flow playbook" : "chore: add dev-flow playbook")} -- ${paths}`, root, 60_000);
@@ -330,7 +330,7 @@ export async function gateInit(o: GateCtx): Promise<RunResult> {
 		// a draft cannot reproduce hand-written prose, items and keys. Edit the file, or flow init --write.
 		const loaded = loadProject(dfDir(root));
 		// specs = openspec set by hand, or a clone that never got openspec/: init is what sets it up (idempotent)
-		if (loaded.cfg.specs === "openspec") notes.push(...(await ensureOpenspecSetup(root)));
+		if (specsNamed(loaded.md)) notes.push(...(await ensureOpenspecSetup(root)));
 		const findings = doctorFindings(root, loaded.cfg, loaded.md);
 		notes.push("project.md already exists — kept (edit it directly, flow init --answers key=value for one knob, --write-file to replace it, --force to redraft)", findings.length ? `doctor: ${findings.length} finding(s):` : "doctor: no findings", ...findings.map((x) => `  ${x}`));
 	}
@@ -398,7 +398,7 @@ export async function gateStart(o: GateCtx): Promise<RunResult> {
 			writeState(root, { ...existing, ui: on });
 			return {
 				text: on
-					? `ui flag set on existing feature ${slugArg} (plan stage): the approve gate now requires rendered mockups under plan/mockups/ (${cfg.mockupGlobs.join(", ")}), each embedded in plan.md, and the (ui) checklist items apply`
+					? `ui flag set on existing feature ${slugArg} (plan stage): the approve gate now requires rendered mockups under plan/mockups/ (${cfg.mockupGlobs.join(", ")}), each embedded in ${planFormat(root, existing) === "openspec" ? "design.md" : "plan.md"}, and the (ui) checklist items apply`
 					: `ui flag cleared on ${slugArg} (operator's word): approve no longer requires mockups`,
 			};
 		}
@@ -410,7 +410,7 @@ export async function gateStart(o: GateCtx): Promise<RunResult> {
 	if (flag("patch") && flag("docs")) return { text: "--patch and --docs are exclusive — propose one", isError: true };
 	// --baseline: capture what the code does today into the OpenSpec baseline — a spec-only flow
 	if (flag("baseline")) {
-		if (cfg.specs !== "openspec") return { text: "--baseline captures the OpenSpec baseline — the playbook does not set specs = openspec (flow init --answers specs=openspec sets it up)", isError: true };
+		if (cfg.specs !== "openspec") return { text: "--baseline captures the OpenSpec baseline — the playbook says specs = plan, so it does not set specs = openspec (flow init --answers specs=openspec switches it back to the default)", isError: true };
 		if (flag("patch") || flag("docs") || flag("ui")) return { text: "--baseline is a flow of its own: it changes no code and draws no screens — drop --patch, --docs and --ui", isError: true };
 	}
 	const mode = flag("patch") ? "patch" : flag("docs") ? "docs" : null;
@@ -471,14 +471,14 @@ export async function gateStart(o: GateCtx): Promise<RunResult> {
 	// stamp the dev-flow build that started this feature — a stuck flow can later be read against its tooling.
 	// the stamp is what ran, not what the disk claims (that mismatch is the warning above).
 	const state = newState(slugArg, flag("ui"), flag("patch"), flag("docs"), loadedVersion() ?? undefined);
-	// the plan's format is fixed for the flow's life: a playbook switch later never strands a plan half-written in the other
-	if (cfg.specs === "openspec") {
-		state.specs = "openspec";
-		if (flag("baseline")) state.baseline = true;
+	// the plan's format follows the playbook until Approve? stamps it (readState settles it on every read)
+	if (flag("baseline")) state.baseline = true;
+	state.specs = planFormat(root, state);
+	if (state.specs === "openspec") {
 		// the worktree branches from the default branch: without openspec/ committed there, spec sync has no baseline to fold into
 		const base = (await sh(`git rev-parse --verify -q origin/${cfg.defaultBranch}`, root)).ok ? `origin/${cfg.defaultBranch}` : cfg.defaultBranch;
 		if (!(await sh(`git cat-file -e ${sq(`${base}:openspec/config.yaml`)}`, root)).ok)
-			notes.push(`${AGENT_MARK}specs = openspec, but ${base} has no openspec/config.yaml — the baseline is not set up in git yet: tell the operator to run flow init (it runs openspec init and ignores openspec/changes/) and commit openspec/ and .gitignore on ${cfg.defaultBranch}. Planning can start; flow spec sync at pre-release needs it.`);
+			notes.push(`${AGENT_MARK}plans are OpenSpec changes, and ${base} has no openspec/ yet — nothing to do now: this flow's flow spec sync sets it up on its branch (openspec/config.yaml, the baseline it folds into, the .gitignore line) and ships it with the feature.`);
 	}
 	if (linked.length) {
 		state.reflections = linked;
@@ -593,6 +593,8 @@ export async function gateApprove(o: GateCtx): Promise<RunResult> {
 	state!.branch = branch;
 	state!.worktree = wtRel;
 	state!.stage = "implement";
+	// the plan's format is fixed from here for the flow's life (until now it followed the playbook)
+	state!.specs = planFormat(root, state!);
 	state!.approvals.plan = now();
 	// the requirements as the operator approved them: a change after this point is named at Verified?
 	if (specFlow(state!) && planDoc !== undefined) state!.approvedReqs = Object.fromEntries(plan.reqs.map((r) => [r.id, r.text]));
@@ -652,8 +654,12 @@ export async function gateStatus(o: GateCtx): Promise<RunResult> {
 	// the backlog nudge belongs to the no-features answer too — that is when a pick is most useful
 	const rmap = roadmapOpenCount(readRoadmap(root));
 	const rmapLine = rmap ? [`◇ ${rmap} roadmap item(s) open — say "show the roadmap"`, `${AGENT_MARK}roadmap: flow roadmap lists them`] : [];
-	// the plan format new flows get — an openspec/ folder alone does not switch it (the doctor names that mismatch)
-	const plansLine = `${AGENT_MARK}plans: ${cfg.specs === "openspec" ? "OpenSpec changes (playbook specs = openspec)" : `plan.md (the playbook does not say specs = openspec${existsSync(path.join(root, "openspec", "config.yaml")) ? "; openspec/ is in the repo but not switched on — flow doctor" : ""})`}`;
+	// the plan format new flows get, and the bound flow's own when it differs (approved as plan.md, or one written
+	// before a playbook switch) — the stage line's tag is the flow's, this line says both so neither misleads
+	const boundSt = sess.slug ? readState(root, sess.slug) : null;
+	const newFlows = cfg.specs === "openspec" ? "OpenSpec changes (proposal.md, specs/, design.md, tasks.md in plan/)" : `plan.md (playbook specs = plan${existsSync(path.join(root, "openspec", "config.yaml")) ? "; openspec/ is in the repo — flow doctor" : ""})`;
+	const boundFmt = boundSt ? (boundSt.specs ?? "plan") : null;
+	const plansLine = `${AGENT_MARK}plans: ${boundSt && boundFmt !== cfg.specs ? `${boundSt.slug} plans in ${boundFmt === "openspec" ? "an OpenSpec change" : `plan.md (${boundSt.stage === "plan" ? "written before the switch: delete plan/plan.md to plan it as an OpenSpec change" : "fixed at Approve?"})`}; new flows: ` : ""}${newFlows}`;
 	const slugs = slugArg ? [slugArg] : unfinishedStates(root).map((s) => s.slug);
 	const cur = sess.slug; // only a bound session has a current feature — the lone-unfinished hint would pose unbound sessions as owning it
 	if (flag("json")) {
@@ -666,7 +672,7 @@ export async function gateStatus(o: GateCtx): Promise<RunResult> {
 		const st = readState(root, s);
 		if (!st) return [];
 		const checks = Object.entries(st.checks).map(([k, v]) => `${k} ${v.ok ? "✓" : "✗"}`).join(" ");
-		const tags = [st.ui ? "ui" : "", st.patch ? "patch" : st.docs ? "docs" : "", st.specs === "openspec" ? (st.baseline ? "openspec baseline" : "openspec") : "", st.yolo ? "yolo" : "", st.noVersion ? "no-version" : ""].filter(Boolean);
+		const tags = [st.ui ? "ui" : "", st.patch ? "patch" : st.docs ? "docs" : "", st.specs === "openspec" && !st.patch && !st.docs ? (st.baseline ? "openspec baseline" : "openspec") : "", st.yolo ? "yolo" : "", st.noVersion ? "no-version" : ""].filter(Boolean);
 		const row = [
 			`${STAGE_EMOJI[st.stage]} ${st.stage}`,
 			...(tags.length ? [tags.join(", ")] : []),
