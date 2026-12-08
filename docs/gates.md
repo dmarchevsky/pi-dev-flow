@@ -147,7 +147,9 @@ plan.md. Your answer:
 - `--confirmed` records your looks as done.
 - `--failed="R2: nothing shows"` records what failed and keeps the flow in implement, with the
   instance up for the fix.
-- A standing yolo answers Verified? without anyone looking, so its looks are recorded as **owed**.
+- A yolo answers Verified? without anyone looking, so its looks are recorded as **owed**: a standing
+  one from an earlier checkpoint, and one you give at Verified? itself. Only a plain yes marks them
+  checked.
 - A spec capture (`--baseline`) answers Verified? itself when every verify step is a `run` or `test`
   that passed, nothing is deferred, no checklist item applies, no requirement changed since Approve?
   and no release call is still open. You read the exact text at Approve?, and the steps prove it, so

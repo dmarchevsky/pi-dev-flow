@@ -476,7 +476,9 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 	// run or test the gate just ran green. With nothing to look at, nothing deferred, no checklist item, no requirement
 	// changed since Approve? and no release call still open, Verified? would only re-confirm — it answers itself.
 	const proved = !!state!.baseline && !reverify && !flag("confirmed") && !state!.yolo && gateSteps.length > 0 && !looks.length && !defers.length && !items.length && !driftLine(root, state!) && !versionQuestion(root, state!, cfg);
-	let audit = flag("confirmed") ? " (confirmed by operator instruction)" : state!.yolo && !reverify ? " (yolo: pre-confirmed)" : proved ? " (auto-answered: a spec capture whose every step is a run or test that passed, over the text approved at Approve?)" : "";
+	// a yolo given AT this checkpoint answers it without anyone looking: the operator's word, but the looks are owed
+	const yoloHere = flag("yolo") && flag("confirmed");
+	let audit = yoloHere ? " (yolo at Verified?: answered without a look — the looks are owed)" : flag("confirmed") ? " (confirmed by operator instruction)" : state!.yolo && !reverify ? " (yolo: pre-confirmed)" : proved ? " (auto-answered: a spec capture whose every step is a run or test that passed, over the text approved at Approve?)" : "";
 	const askPending = !flag("confirmed") && !proved && (!state!.yolo || reverify);
 	if (askPending) {
 		// what the operator is about to look at: the tree as the deploy left it (build output included)
@@ -528,7 +530,7 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 	if (final.length) return { text: `verify gate FAILED:\n- ${final.join("\n- ")}`, isError: true };
 	state!.approvals.verify = now();
 	// what the word stands on, step by step: a yolo answers the question, it does not look — its looks are owed
-	const yoloAnswered = !askPending && !flag("confirmed");
+	const yoloAnswered = !askPending && (!flag("confirmed") || yoloHere);
 	let owedNote = "";
 	if (planItems.length) {
 		state!.verifyChecks = planItems.map((i) => ({ kind: i.kind, reqs: i.reqs, text: i.text, ...(i.why ? { why: i.why } : {}), result: i.kind === "run" || i.kind === "test" ? "pass" : i.kind === "defer" ? "deferred" : yoloAnswered ? "owed" : "looked" }));
@@ -549,7 +551,7 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 	// the operator answered a Verified? that showed the proposed call (or changed it): it is their word now (gh#299)
 	if (askPending || flag("confirmed")) delete state!.versionProposed;
 	const choiceNote = choice ? `\nrelease call: ${describeVersionChoice(choice, state!.versionFrom)}${was && was !== choice ? ` (changed from ${describeVersionChoice(was)})` : ""}` : "";
-	state!.verifiedBy = flag("confirmed") ? "operator" : proved ? "proved" : "yolo";
+	state!.verifiedBy = yoloHere ? "yolo" : flag("confirmed") ? "operator" : proved ? "proved" : "yolo";
 	const before = state!.stage;
 	state!.stage = "pre-release";
 	// gh#254: what the operator says after this point is said over a tree they verified — the release gate reads it

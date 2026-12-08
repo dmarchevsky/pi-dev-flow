@@ -1,5 +1,5 @@
 /** dev-flow runtime — The gate runner and the gates that do not ship anything. Moved out of extensions/dev-flow.ts as is (exports added). */
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { type ReflectFinding, parseSpec, specErrors, specFlow, type ReflectOpenCheck, ALLOW_REWRITE, forcePushInvocation, guardBash, guardPath, foldCallError, skipsChecks, perFlowDev, tierOneChecks, approveGate, versionArg, playbookVersionChoice, releaseCallQuestion, describeVersionChoice, applicableItems, appendRoadmapItem, checklistHash, claimBlocks, doneItemCount, detectForge, gateHelpJson, healthProbe, parseMergeStyle, investigationBrief, pluginVersion, reflectProtocol, reflectUnfiledCount, reflectionNudges, reflectionRoutes, listFiles, needsOperator, newState, nextHint, openChecklistItems, releaseGate, roadmapDone, roadmapDrop, roadmapOpenCount, roadmapOpenRows, roadmapBriefFor, roadmapPick, roadmapTidy, statusJson, subst, sq, featureTmpDir, foreignWorktreeLinks, validSlug, verifyGate, STAGE_EMOJI, type ReflectTarget, type Config, type FlowState, parseRowIds, DF_GITIGNORE, thinBrief, thinBriefNote } from "../core.ts";
 import { applyAnswers, buildDraft, doctorFindings, emptyFeatureDirs, ghostFeatureDirs, ghostInfo, lineDiff, loadProject, mdDigest, mdToConfig, parseAnswers, parseProjectMd, specsNamed } from "../projectmd.ts";
@@ -602,7 +602,12 @@ export async function gateApprove(o: GateCtx): Promise<RunResult> {
 	if (state!.specs === "openspec" && plan.kind === "openspec" && plan.exists) state!.baselineAt = await baselineDigests(wt, "HEAD", plan.files);
 	if (call) recordReleaseCall(root, state!, cfg, call);
 	// gh#299: an operator answer that names no kind accepts the plan, not the agent's proposed call — kept, marked
-	const proposed = flag("confirmed") && !!relArg.choice && !namesReleaseCall(sess.operatorText ?? null, relArg.choice);
+	// the operator's words since the plan last changed: an answer given before a refused approve still names the call,
+	// one given before the plan was edited never answers the plan as it is now
+	const planAt = Math.max(0, ...planFiles.map((f) => { try { return statSync(path.join(planDir, f)).mtimeMs; } catch { return 0; } }));
+	const since = (sess.operatorWords ?? []).filter((w) => w.at > planAt).map((w) => w.text);
+	const words = sess.operatorText === null || sess.operatorText === undefined ? (since.length ? since.join("\n") : null) : [...since, sess.operatorText].join("\n");
+	const proposed = flag("confirmed") && !!relArg.choice && !namesReleaseCall(words, relArg.choice);
 	if (proposed) state!.versionProposed = true;
 	else if (relArg.choice) delete state!.versionProposed;
 	delete state!.pendingAsk;

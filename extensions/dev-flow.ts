@@ -42,7 +42,7 @@ import { mirrorClosingMessage, disarmWatch, jiraSeams, resetJiraClients } from "
 import { bearer, loadCreds, normSite, saveCreds } from "../src/jira/creds.ts";
 import { JiraClient, MCP_URL } from "../src/jira/client.ts";
 import type { Relay } from "../src/jira/sync.ts";
-import { grantCheck, grantNoteChatAsk, grantRecord, isFriction, lastOperatorText, newGrantLedger, operatorMessageCount, type RefusalStreak } from "../src/runtime/grants.ts";
+import { grantCheck, grantNoteChatAsk, grantRecord, isFriction, lastOperatorText, newGrantLedger, operatorMessageCount, operatorWords, type RefusalStreak } from "../src/runtime/grants.ts";
 import { PIWEB_SUBAGENT, WORKER_TOOLS, piwebLiveClaim, piwebStamp, piwebWorkerMeta, reflectSeams, sessionHeaders, stageWorkerSpawn, workerName, workerSessions, workerTiming, writeTranscriptDigests } from "../src/runtime/workers.ts";
 export { compactionTakeover } from "../src/runtime/base.ts";
 export { reflectSeams, stageWorkerSpawn, workerTiming } from "../src/runtime/workers.ts";
@@ -142,6 +142,7 @@ export default function devFlow(pi: ExtensionAPI) {
 			slug: bindings.get(key) ?? null,
 			operatorMessages: operatorMessageCount((() => { try { return ctx.sessionManager?.getBranch(); } catch { return null; } })()),
 			operatorText: lastOperatorText((() => { try { return ctx.sessionManager?.getBranch(); } catch { return null; } })()),
+			operatorWords: operatorWords((() => { try { return ctx.sessionManager?.getBranch(); } catch { return null; } })()),
 			bind: (slug) => {
 				const prev = bindings.get(key);
 				bindings.set(key, slug);
