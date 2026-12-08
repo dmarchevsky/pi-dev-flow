@@ -18,7 +18,7 @@ its own.
 |---|---|---|
 | `start <slug>` | → plan | the slug is new and the playbook has a `merge` policy |
 | `use <slug>` | binds this session | the feature is unfinished |
-| `approve` | plan → implement | `plan/plan.md` exists (plus embedded mockups for `--ui`) and you said yes |
+| `approve` | plan → implement | the plan exists (the OpenSpec change in `plan/`, or `plan/plan.md` under `specs = plan`; plus embedded mockups for `--ui`) and you said yes |
 | `verify` | implement → pre-release | the branch has commits, checks are green, the deploy is healthy, and you said yes |
 | `release` | pre-release → release, then publishes | the version and changelog are right, nothing is uncommitted, and you said yes (or it answered itself) |
 | `finish` | release → done | the release is published and recorded, main is clean and pushed, and you said yes (or it answered itself) |
@@ -55,6 +55,9 @@ the session. It also takes over a feature another session holds. Nothing binds a
 
 `flow approve [--yolo] [--version=patch|minor|major | --no-version]`
 
+- The plan's format is fixed here. Until now it followed the plan on disk (`plan/proposal.md` means
+  an OpenSpec change, a `plan/plan.md` written before a switch stays plan.md), else the playbook,
+  where OpenSpec is the default. The rules for plan.md follow; an OpenSpec change's are further down.
 - `plan/plan.md` must exist with exactly that name.
 - **A code plan is a spec** (patch, docs and fold flows are exempt). It needs these sections:
   `## Goal`, `## Requirements`, `## Out of scope`, `## Approach`, `## Risks` and `## Verify`.
@@ -74,7 +77,7 @@ the session. It also takes over a feature another session holds. Nothing binds a
 - On yes, it creates the worktree and the `feat/<slug>` branch, then runs `setup` there. If setup
   fails, the next `approve` retries it.
 
-**OpenSpec projects** (playbook `specs = openspec`, see [playbook](playbook.md#openspec)): the plan
+**OpenSpec flows** (the default, see [playbook](playbook.md#openspec)): the plan
 is an OpenSpec change in `plan/` instead of plan.md, and Approve? checks it instead:
 
 - `proposal.md` (`# <title>`, `## Why`, `## What Changes`, `## Out of scope`), `design.md`

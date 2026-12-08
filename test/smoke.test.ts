@@ -1562,8 +1562,10 @@ test("spin-off: roadmap add --slug --brief seeds the new plan; a hand-made ghost
 	assert.match(add.content[0].text, /stamped for mcv with a brief — flow start mcv seeds its plan/);
 	const start = await flow(["start", "mcv"]);
 	assert.ok(!start.isError, start.content[0].text);
-	assert.match(start.content[0].text, /seeded plan\/plan\.md with its brief/);
-	const plan = readFileSync(path.join(repo, ".dev-flow", "mcv", "plan", "plan.md"), "utf8");
+	// OpenSpec by default: the brief seeds the change's proposal.md, under ## Why
+	assert.match(start.content[0].text, /seeded plan\/proposal\.md with its brief/);
+	const plan = readFileSync(path.join(repo, ".dev-flow", "mcv", "plan", "proposal.md"), "utf8");
+	assert.match(plan, /## Why/);
 	assert.match(plan, /> Carried over from the roadmap: message channel visibility \(mcv\)\n>\n> hide muted channels\n> per-user toggle/);
 
 	// a ghost: plan/ written by hand, no state.json
@@ -1619,7 +1621,7 @@ test("finish closes a released feature only: refuses early, then removes worktre
 	const repo = makeRepo();
 	const ctx = makeCtx(repo);
 	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
-	await flow(["init", "--write", "# dev-flow\n\n## release\n\n```flow\nmerge = merge\n```\n"]);
+	await flow(["init", "--write", "# dev-flow\n\n## plan\n\n```flow\nspecs = plan\n```\n\n## release\n\n```flow\nmerge = merge\n```\n"]);
 	trackPlaybook(repo);
 	await flow(["roadmap", "add", "the finishing move"]);
 	await flow(["roadmap", "pick", "1", "fin"]);
@@ -5688,6 +5690,64 @@ test("specs = openspec: init sets OpenSpec up, Approve? validates the change, sp
 	assert.match((await flow(["spec"])).content[0].text, /moved since flow spec sync/);
 });
 
+test("OpenSpec by default: a flow follows the playbook until Approve? (LET-23), plan.md is never stranded, and the first spec sync sets openspec/ up", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	const stateOf = (slug: string) => JSON.parse(readFileSync(path.join(repo, ".dev-flow", slug, "state.json"), "utf8"));
+	const PLAN_MD = TEST_MD.replace("## implement", "## plan\n\n```flow\nspecs = plan\n```\n\n## implement");
+	await flow(["init", "--write", PLAN_MD, "--track"]);
+	assert.ok(!existsSync(path.join(repo, "openspec")), "a plan.md playbook sets nothing up");
+	// LET-23: started while the playbook said plan.md, and an older build wrote no specs at all
+	await flow(["start", "early"]);
+	const sf = path.join(repo, ".dev-flow", "early", "state.json");
+	const raw = stateOf("early");
+	delete raw.specs;
+	writeFileSync(sf, JSON.stringify(raw));
+	// the playbook drops the key: OpenSpec is the default, and init no longer writes openspec/ into main
+	await flow(["init", "--write", TEST_MD, "--track"]);
+	assert.ok(!existsSync(path.join(repo, "openspec")), "OpenSpec by default needs no setup in the main checkout");
+	writeChange(repo, "early", change({ reqs: ["Theme selection"] }));
+	assert.match((await flow(["status", "early"])).content[0].text, /specs `openspec`|openspec/);
+	const ok = await flow(["approve", "early", "--confirmed"]);
+	assert.ok(!ok.isError, ok.content[0].text);
+	assert.equal(stateOf("early").specs, "openspec", "Approve? stamps the format the plan was written in");
+
+	// a plan.md written at the plan stage is never stranded by the default
+	await flow(["start", "legacy"]);
+	mkdirSync(path.join(repo, ".dev-flow", "legacy", "plan"), { recursive: true });
+	rmSync(path.join(repo, ".dev-flow", "legacy", "plan", "proposal.md"), { force: true });
+	writeFileSync(path.join(repo, ".dev-flow", "legacy", "plan", "plan.md"), MIN_PLAN);
+	const legacy = await flow(["approve", "legacy", "--confirmed"]);
+	assert.ok(!legacy.isError, legacy.content[0].text);
+	assert.equal(stateOf("legacy").specs, "plan");
+	// an approved flow from before 0.111 (no field) stays plan.md whatever the playbook says
+	const lr = stateOf("legacy");
+	delete lr.specs;
+	writeFileSync(path.join(repo, ".dev-flow", "legacy", "state.json"), JSON.stringify(lr));
+	const sp = await flow(["spec", "legacy"]);
+	assert.ok(sp.isError && /plans with plan\.md, not OpenSpec \(its plan was a plan\.md at Approve\?/.test(sp.content[0].text), sp.content[0].text);
+
+	// the repo has no openspec/: early's first fold sets it up on its branch and ships it in the fold commit
+	await flow(["use", "early"]);
+	const wt = path.join(repo, ".dev-flow", "early", "worktree");
+	assert.ok(!existsSync(path.join(wt, "openspec", "config.yaml")));
+	writeFileSync(path.join(wt, "work.txt"), "dark\n");
+	commitWt(repo, "early");
+	const tf = path.join(repo, ".dev-flow", "early", "plan", "tasks.md");
+	writeFileSync(tf, readFileSync(tf, "utf8").replace("- [ ] 1.1", "- [x] 1.1"));
+	const sync = await flow(["spec", "sync", "early"]);
+	assert.ok(!sync.isError, sync.content[0].text);
+	assert.match(execFileSync("git", ["-C", wt, "log", "-1", "--format=%s"], { encoding: "utf8" }), /spec: fold early into the OpenSpec baseline \(sets up openspec\/\)/);
+	const files = execFileSync("git", ["-C", wt, "show", "--name-only", "--format=", "HEAD"], { encoding: "utf8" });
+	assert.match(files, /^openspec\/config\.yaml$/m);
+	assert.match(files, /^openspec\/specs\/ui-theme\/spec\.md$/m);
+	assert.match(files, /^\.gitignore$/m);
+	assert.match(readFileSync(path.join(wt, ".gitignore"), "utf8"), /^openspec\/changes\/$/m);
+	assert.equal(execFileSync("git", ["-C", wt, "status", "--porcelain"], { encoding: "utf8" }).trim(), "", "nothing of the setup is left uncommitted");
+});
+
 test("specs = openspec set by hand: start says the baseline is missing on main, a plain flow init sets it up", async () => {
 	const pi = makePi();
 	const repo = makeRepo();
@@ -5699,7 +5759,7 @@ test("specs = openspec set by hand: start says the baseline is missing on main, 
 	trackPlaybook(repo);
 	assert.ok(!existsSync(path.join(repo, "openspec")));
 	const st = await flow(["start", "early"]);
-	assert.match(st.content[0].text, /main has no openspec\/config\.yaml — the baseline is not set up in git yet: tell the operator to run flow init/, st.content[0].text);
+	assert.match(st.content[0].text, /main has no openspec\/ yet — nothing to do now: this flow's flow spec sync sets it up/, st.content[0].text);
 	const re = await flow(["init"]);
 	assert.match(re.content[0].text, /openspec init: openspec\/config\.yaml and openspec\/specs\/ created/, re.content[0].text);
 	assert.ok(existsSync(path.join(repo, "openspec", "config.yaml")));
@@ -5712,7 +5772,7 @@ test("flow start --baseline: a spec-only flow captures current behavior, folds i
 	const repo = makeRepo();
 	const ctx = makeCtx(repo);
 	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
-	await flow(["init", "--write", TEST_MD]);
+	await flow(["init", "--write", TEST_MD.replace("## implement", "## plan\n\n```flow\nspecs = plan\n```\n\n## implement")]);
 	assert.match((await flow(["start", "cap", "--baseline"])).content[0].text, /does not set specs = openspec/);
 	const init = await flow(["init", "--write", TEST_MD.replace("## implement", "## plan\n\n```flow\nspecs = openspec\n```\n\n## implement"), "--track"]);
 	assert.match(init.content[0].text, /flow start <slug> --baseline captures what the code does today/);

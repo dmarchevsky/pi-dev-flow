@@ -23,23 +23,27 @@
   a delete offer — only on the operator's word. `flow doctor` is the
   read-only version.
 
-### OpenSpec: `specs = openspec`
+### OpenSpec: the default plan format
 
-Specs kept with OpenSpec are a playbook key, and dev-flow does the setup.
-Asked to "set up", "init" or "enable" OpenSpec:
+Plans are OpenSpec changes unless the playbook says `specs = plan`, and
+dev-flow does the setup:
 
-1. Ask the operator, then run `flow init --answers specs=openspec`. It
-   previews the change and writes nothing.
-2. On their word, re-run it with `--confirmed --track`. That writes the key and
-   runs `openspec init --tools none` when `openspec/` is missing. It also adds
-   `openspec/changes/` to `.gitignore`: commit `openspec/` and `.gitignore`.
-3. Fill the baseline with `flow start <slug> --baseline`, a few
-   capabilities per flow, never in a `--docs` flow by hand.
+- A repo with no `openspec/` yet needs nothing up front: a flow's
+  `flow spec sync` creates `openspec/config.yaml`, the baseline it folds
+  into and the `openspec/changes/` line in `.gitignore`, on its branch.
+- Asked to set OpenSpec up now (a baseline before the first feature): ask
+  the operator, then `flow init --answers specs=openspec` (a preview), then
+  `--confirmed --track` on their word. It writes the key, runs
+  `openspec init --tools none` and commits `openspec/` with `.gitignore`.
+- Fill the baseline with `flow start <slug> --baseline`, a few capabilities
+  per flow, never in a `--docs` flow by hand.
+- A flow's format follows the playbook (or the plan already on disk) until
+  Approve?, and is fixed from there. The stage line's `specs` field is the
+  flow's own.
 
 Never run `openspec init` or `update` yourself, and never install OpenSpec's
 own workflow skills (`--tools` other than `none`). They plan, apply and
-archive outside the gates. An `openspec/` folder does not mean the switch is
-on. `flow status` and the doctor say which format plans use.
+archive outside the gates.
 
 ### Starting a feature: `flow start <slug>`
 
@@ -89,7 +93,8 @@ knobs · merge-policy state.
      re-run with `--confirmed`.
 - **Starting from an issue.** When the operator names an issue key, run
   `flow start --jira=KEY`. The slug comes from the issue unless you give
-  one. The issue's description seeds `plan/plan.md`. To link a flow that
+  one. The issue's description seeds the plan: `plan/proposal.md` under
+  `## Why` (plan.md under a `specs = plan` playbook). To link a flow that
   is already running: `flow jira link KEY`.
 - **No issue named at start?** The start output asks you to offer three
   choices: create a new issue, link an existing one, or go without. To
@@ -111,7 +116,8 @@ knobs · merge-policy state.
 
 ### Modes
 
-- `normal` — a written plan (`plan/plan.md`) is required before Approve?.
+- `normal` — a written plan is required before Approve?: the OpenSpec
+  change in `plan/` (`plan/plan.md` under `specs = plan`).
 - `--patch` — a small change to release now (one-file fix, version chore):
   no plan file, one chat line is the plan, every other gate identical.
   Approve? reads "approve this as a patch: <one line>".

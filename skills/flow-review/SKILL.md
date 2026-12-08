@@ -29,9 +29,9 @@ asked for: give it in full. Change no files, mutate no git state.
 
 - Read the diff, then what it touches: callers of every changed function,
   what it calls, the tests, the README.
-- **Plan check:** if a flow is bound and `.dev-flow/<slug>/plan/plan.md`
-  exists, read it (an OpenSpec project: the change in that `plan/` folder —
-  proposal.md, design.md, tasks.md and `specs/**/spec.md`). Judge the diff against the plan: missing planned parts and
+- **Plan check:** if a flow is bound and has a plan in `.dev-flow/<slug>/plan/`,
+  read it: the OpenSpec change (proposal.md, design.md, tasks.md and
+  `specs/**/spec.md`), or plan.md under a `specs = plan` playbook. Judge the diff against the plan: missing planned parts and
   unexplained deviations are findings; if the plan itself is what is wrong,
   say so — that is the operator's call, not the branch's defect.
   Go requirement by requirement: for each `R<n>` under `## Requirements`

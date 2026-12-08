@@ -51,7 +51,7 @@ criteria hold. Call it with an args array — `["start", "dark-mode"]`,
   When one fires, show its reason and let the operator decide.
 - **Hands off**: never touch `.dev-flow/<slug>/state.json` (`flow
   status` is your view) or `project.md` (`flow init` on the operator's word,
-  or a docs/patch flow; OpenSpec is `flow init --answers specs=openspec`,
+  or a docs/patch flow; OpenSpec, the default, is set up by dev-flow —
   never `openspec init`).
 - **A guard blocking you means you skipped a stage or wrote outside your
   feature** — run the gate instead of working around it. A refusal lists what

@@ -77,8 +77,10 @@ export interface FlowState {
 	/** the plan's requirements as the operator approved them, id → text: a requirement added, reworded or dropped
 	 *  after Approve? is named at Verified?, so nobody verifies against a spec they never saw */
 	approvedReqs?: Record<string, string>;
-	/** `openspec`: this flow's plan is an OpenSpec change (playbook `specs = openspec` when it started) */
-	specs?: "openspec";
+	/** the plan's format: `openspec` (an OpenSpec change in plan/) or `plan` (plan/plan.md). Until Approve? it follows
+	 *  the playbook (or the plan already on disk) on every read; `flow approve` stamps it for the flow's life. An approved
+	 *  flow from before 0.111 without the field is a plan.md flow. */
+	specs?: "openspec" | "plan";
 	/** a baseline-capture flow (`flow start <slug> --baseline`): its change only ADDs requirements for what the code
 	 *  already does, proven against the existing code; the branch ships openspec/specs/ and release prep, no code */
 	baseline?: boolean;
@@ -266,7 +268,7 @@ export interface Config {
 	/** Globs whose change needs the full redeploy (`devFull`). */
 	fullDeployPaths?: string[];
 	/** `openspec`: a code plan is an OpenSpec change in plan/ and its deltas fold into the committed openspec/specs/
-	 *  baseline at pre-release (src/openspec.ts); `plan` (default): plan/plan.md. */
+	 *  baseline at pre-release (src/openspec.ts) — the default; `plan`: plan/plan.md. */
 	specs?: "openspec" | "plan";
 	/** `required`: Approve? refuses a code plan with no flow-verify block (what the operator checks, deploy scope). */
 	verifySteps?: "required" | "optional";
@@ -285,6 +287,7 @@ export interface Config {
 }
 
 export const DEFAULTS: Config = {
+	specs: "openspec",
 	defaultBranch: "main",
 	branchPattern: "feat/{slug}",
 	worktreeDir: ".dev-flow/{slug}/worktree",
@@ -3505,7 +3508,7 @@ export function buildWorkerBrief(o: WorkerBriefInput): string {
 					`- Check, don't fix: read ${o.planFile ? "the plan" : "the task"}, the diff (\`git diff ${o.defaultBranch}...HEAD\`) and the code; run the checks not already green and any probe that proves a claim. Change no files, make no commits.`,
 					"- Look for correctness bugs, claims in docs/changelog the code does not back, missing tests for risky paths, and plan items not delivered.",
 					...(o.planFile
-						? ["- Requirement by requirement: for each `R<n>` under the plan's `## Requirements`, say where the diff delivers it and which flow-verify step proves it — one line each in a `requirements:` block of the REPORT. A requirement not delivered, or delivered with no step that would catch it breaking, is a finding."]
+						? [path.basename(o.planFile) === "proposal.md" ? "- Requirement by requirement: for each ADDED or MODIFIED `### Requirement:` in the change's specs/*/spec.md (by its name, against its scenarios), say where the diff delivers it and which flow-verify step proves it — one line each in a `requirements:` block of the REPORT. A requirement not delivered, or delivered with no step that would catch it breaking, is a finding." : "- Requirement by requirement: for each `R<n>` under the plan's `## Requirements`, say where the diff delivers it and which flow-verify step proves it — one line each in a `requirements:` block of the REPORT. A requirement not delivered, or delivered with no step that would catch it breaking, is a finding."]
 						: []),
 					"- A project check you could not run (a missing variable, file or service) is not a pass: name it and why under `checks not run:` in the REPORT, and say in the verdict line that the review is read-only for it.",
 					"- Finish with a final message whose last section starts with a line `REPORT` followed by: `verdict: PASS` or `verdict: FAIL`, then findings (most severe first, each with file:line and how you proved it).",

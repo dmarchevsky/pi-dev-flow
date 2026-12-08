@@ -45,7 +45,7 @@ const KEYMAP: Record<string, Record<string, string>> = {
 	},
 	plan: {
 		verifySteps: "verifySteps", // required | optional (default) — must a code plan carry a flow-verify block?
-		specs: "specs", // plan (default) | openspec — the plan is plan.md, or an OpenSpec change folded into openspec/specs/ at pre-release
+		specs: "specs", // openspec (default) | plan — the plan is plan.md, or an OpenSpec change folded into openspec/specs/ at pre-release
 	},
 	implement: {
 		setup: "commands.setup",
@@ -206,9 +206,9 @@ export function parseProjectMd(text: string): ParsedMd {
 							p.warn.push(`${where}: bashTimeout = "${m[2]}" — expected require or inject, keeping inject`);
 							return;
 						}
-						// a typo must not quietly mean plan.md in a repo that keeps its specs in openspec/
+						// a typo keeps the default (OpenSpec), never a quiet switch to plan.md
 						if (m[1] === "specs" && !/^(openspec|plan)$/.test(m[2].trim())) {
-							p.warn.push(`${where}: specs = "${m[2]}" — expected openspec or plan, keeping plan`);
+							p.warn.push(`${where}: specs = "${m[2]}" — expected openspec or plan, keeping openspec`);
 							return;
 						}
 						// merge is the other enum: a typo here must not quietly mean "no policy" and drop the teeth
@@ -544,6 +544,10 @@ export function lineDiff(before: string, after: string, context = 1): string {
 	return ops.some((o) => o.t !== " ") ? out.join("\n") : "(no changes)";
 }
 
+/** The playbook names `specs = openspec` itself — not the default. Only then does flow init set openspec/ up in
+ *  the main checkout; a default repo gets it on its first `flow spec sync`, committed on the flow's branch. */
+export const specsNamed = (md: ParsedMd | null): boolean => !!md && MD_STAGES.some((s) => md.flow[s]?.specs?.trim() === "openspec");
+
 /** Load the project config: project.md is the only source. */
 export function loadProject(dfDir: string): { cfg: Config; md: ParsedMd | null } {
 	const mdFile = path.join(dfDir, "project.md");
@@ -671,7 +675,9 @@ export function doctorFindings(root: string, cfg: Config, md: ParsedMd | null): 
 		if (!cfg.commands.devDown) f.push("devInstance = per-flow but no devDown — every verified flow would leave its instance running: add devDown");
 	}
 	if (cfg.specs !== "openspec" && existsSync(path.join(root, "openspec", "config.yaml"))) f.push("openspec/config.yaml is in the repo but the playbook does not say specs = openspec — plans stay plan.md, no delta folds into openspec/specs/ and nothing guards the baseline: turn it on with flow init --answers specs=openspec (on the operator's word: --confirmed --track)");
-	if (cfg.specs === "openspec") {
+	// OpenSpec by default: a repo without openspec/ yet gets it on its first spec sync — only a playbook that names
+	// the key asks for it up front, and the ignore line matters once openspec/ exists
+	if (cfg.specs === "openspec" && (specsNamed(md) || existsSync(path.join(root, "openspec", "config.yaml")))) {
 		if (!existsSync(path.join(root, "openspec", "config.yaml"))) f.push("specs = openspec but openspec/config.yaml is missing — flow init sets OpenSpec up (openspec init --tools none) and ignores openspec/changes/");
 		const gi = existsSync(path.join(root, ".gitignore")) ? readFileSync(path.join(root, ".gitignore"), "utf8") : "";
 		if (!/^\/?openspec\/changes\/?\s*$/m.test(gi)) f.push("specs = openspec but .gitignore does not list openspec/changes/ — a change is staged there only while dev-flow runs the openspec CLI; it lives in .dev-flow/<slug>/plan/ and never in git (flow init adds the line)");

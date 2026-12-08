@@ -67,7 +67,8 @@ export function shouldMirror(mode: JiraConfig["mirror"], pendingAsk: string | un
 	if (!text.trim()) return false;
 	if (mode === "all" || pendingAsk) return true;
 	const prose = text.replace(/```[\s\S]*?```/g, "").replace(/`[^`]*`/g, "");
-	return /\?\s*(\*\*)?\s*$/m.test(prose);
+	// a gate question anywhere ("**Approve?** and the release call: …"), or a line that ends asking
+	return /\b(?:Approve|Verified|Release|Finish)\?/.test(prose) || /\?\s*(\*\*)?\s*$/m.test(prose);
 }
 
 export interface Relay {

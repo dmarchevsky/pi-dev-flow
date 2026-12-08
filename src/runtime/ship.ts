@@ -3,7 +3,7 @@ import { openTasksNote } from "../openspec.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isOpenspecFlow, readPlan } from "./plandoc.ts";
-import { archiveInto, changeDigest } from "./openspec.ts";
+import { archiveInto, changeDigest, ensureOpenspecSetup } from "./openspec.ts";
 import { baselineStray, missingTestName, isPrepFile, OPENSPEC_BASELINE, specFlow, foldCallError, nonBehaviourPath, skipsChecks, applicableItems, changelogVersionsBetween, normalizeReleaseBody, pendingEntryLines, pickReleaseNotes, checklistHash, checklistPending, cmpVersions, freshenChecks, healthProbe, mergeShapeProof, preReleaseGate, reflectionNudges, conflictMarkerLines, isReleaseOnly, looksLikeShellError, needsOperator, newestTaggedVersion, nextHint, releaseGate, parseVersion, roadmapDoneForSlug, sq, tagNotesCommand, verifyGate, versionTagGate, servedBuildMatches, prepFiles, versionArg, playbookVersionChoice, describeVersionChoice, majorBump, releaseCallQuestion, releaseCallProof, cmpRelease, versionCore, resolvedDevEnv, reviewOwed, localDefaultAhead, failTail, operatorDirt, deployScope, noDeployPath, perFlowDev, tierOneChecks, type DeployScope, describeItem, owedChecks, parseSpec, specDrift, type VerifyItem } from "../core.ts";
 import type { Config, FlowState } from "../core.ts";
 import { AGENT_MARK } from "../present.ts";
@@ -97,7 +97,7 @@ export async function gateSpec(o: GateCtx): Promise<RunResult> {
 	const { state, err } = needState(root, sess, slug);
 	if (err) return err;
 	const st = state!;
-	if (!isOpenspecFlow(st)) return { text: `${st.slug} plans with plan.md, not OpenSpec (playbook specs = openspec applies to flows started after it is set) — nothing to fold`, isError: true };
+	if (!isOpenspecFlow(st)) return { text: `${st.slug} plans with plan.md, not OpenSpec (its plan was a plan.md at Approve?, and the format is fixed there) — nothing to fold`, isError: true };
 	const plan = readPlan(root, st);
 	const digest = plan.exists ? changeDigest(plan.files) : "";
 	const deltas = plan.reqs.length;
@@ -116,6 +116,13 @@ export async function gateSpec(o: GateCtx): Promise<RunResult> {
 		writeState(root, st);
 		return { text: `nothing to fold — ${plan.skipSpecs ? "skip_specs is set (no behavior change)" : "the change has no delta"}; the baseline stays as the default branch has it` };
 	}
+	// a repo's first OpenSpec flow sets the baseline up itself: openspec/config.yaml and the .gitignore line ride the fold commit
+	const setupPaths: string[] = [];
+	if (!existsSync(path.join(wt, "openspec", "config.yaml"))) {
+		const notes = await ensureOpenspecSetup(wt);
+		if (!existsSync(path.join(wt, "openspec", "config.yaml"))) return { text: `spec sync FAILED:\n- the repo has no OpenSpec baseline yet and setting it up failed: ${notes.join("; ")}`, isError: true };
+		setupPaths.push("openspec/config.yaml", ".gitignore");
+	}
 	// fold from the default branch's baseline every time: a second sync over an already-folded tree would apply ADDED twice
 	const base = await mergeBase(wt, o.cfg.defaultBranch);
 	if (!base) return { text: "spec sync FAILED:\n- no merge base with the default branch — fetch it, then retry", isError: true };
@@ -129,11 +136,12 @@ export async function gateSpec(o: GateCtx): Promise<RunResult> {
 		await sh(`git checkout HEAD -- ${OPENSPEC_BASELINE} 2>/dev/null; git clean -fdq -- ${OPENSPEC_BASELINE}`, wt);
 		return { text: `spec sync FAILED:\n- ${r.error}\n(${OPENSPEC_BASELINE}/ is back as HEAD has it — fix the delta in .dev-flow/${st.slug}/plan/specs/, then sync again)`, isError: true };
 	}
-	const add = await sh(`git add -A -- ${OPENSPEC_BASELINE}`, wt);
-	const staged = (await sh(`git diff --cached --name-only -- ${OPENSPEC_BASELINE}`, wt)).out.trim();
+	const paths = [OPENSPEC_BASELINE, ...setupPaths].map(sq).join(" ");
+	const add = await sh(`git add -A -- ${paths}`, wt);
+	const staged = (await sh(`git diff --cached --name-only -- ${paths}`, wt)).out.trim();
 	let committed = "the baseline already matched — nothing to commit";
 	if (add.ok && staged) {
-		const c = await sh(`git commit -q -m ${sq(`spec: fold ${st.slug} into the OpenSpec baseline`)} -- ${OPENSPEC_BASELINE}`, wt);
+		const c = await sh(`git commit -q -m ${sq(`spec: fold ${st.slug} into the OpenSpec baseline${setupPaths.length ? " (sets up openspec/)" : ""}`)} -- ${paths}`, wt);
 		if (!c.ok) return { text: `spec sync FAILED:\n- the fold is in ${OPENSPEC_BASELINE}/ but the commit failed: ${tail(c.out)}`, isError: true };
 		committed = `committed ${staged.split("\n").length} file(s): ${staged.split("\n").slice(0, 6).join(", ")}`;
 	}

@@ -59,9 +59,9 @@ note). Other sessions' worktrees are theirs.
      service that needs a moment is not a broken deploy.
    - The gate runs the plan's `run` steps and finds its `test` steps first; a
      failure refuses before anything is asked. Fix the code (or a wrong step
-     in plan.md), then `flow verify` again. Results land in
-     `.dev-flow/<slug>/verify.md`, the gate's record. Never write a
-     verification record into plan.md.
+     in the plan's flow-verify block: tasks.md, or plan.md), then `flow
+     verify` again. Results land in `.dev-flow/<slug>/verify.md`, the gate's
+     record. Never write a verification record into the plan.
 2. Look at the change yourself — walk the plan's `look` steps — **keep the
    app running**, ask **Verified?** with those steps: what changed for the
    user and how to see it (port, where to click), not which modules changed.
