@@ -3502,7 +3502,7 @@ test("the stage injection names the one playbook file the stage needs", async ()
 	assert.ok(existsSync(inj.message.content.match(/Stage playbook: read (\S+) before gate work/)![1]), "the named file is a real path, not a wish");
 });
 
-test("the flow tool row renders the operator view: header, stage line, facts, the question — no command", async () => {
+test("the flow tool row renders the operator view: report head, facts, lines, the question — no command", async () => {
 	const pi = makePi();
 	const repo = makeRepo();
 	const ctx = makeCtx(repo);
@@ -3516,8 +3516,8 @@ test("the flow tool row renders the operator view: header, stage line, facts, th
 	const r = await flow(["approve"]);
 	const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
 	const collapsed = tool.renderResult(r, { expanded: false, isPartial: false }, theme).render(200).map((l) => l.trimEnd()).join("\n");
-	assert.match(collapsed, /💬 Plan approval · rendered/);
-	assert.match(collapsed, /📝 plan · rendered/, "the stage line, without markdown marks");
+	assert.match(collapsed, /^💬 Plan ready for approval · rendered — 📝 plan \(stays\)$/m, "the report head, without markdown marks: what happened and where the stage is");
+	assert.match(collapsed, /^plan written ~$/m, "the facts: no defaults (normal, ui off) repeated");
 	assert.match(collapsed, /Your call: Approve\? — answer in chat/);
 	assert.doesNotMatch(collapsed, /--confirmed|flow approve/, "the collapsed row names no command");
 	const expanded = tool.renderResult(r, { expanded: true, isPartial: false }, theme).render(200).join("\n");
@@ -5069,6 +5069,7 @@ test("flow release publishes on GitHub: push, PR, CI, merge, tag and the release
 		// fixture) — reported under the release, never as a failed release
 		assert.match(text, /finish \(run straight after the release\) stopped — the release stands[\s\S]*closing reflection did not report/, text);
 		assert.ok(p.state().finishStopped, "the stop is recorded on the state");
+		assert.match(text, /report head \(paste as is\): \*\*✅ Released · `pubone`\*\* — 🔍 pre-release → 🏁 finish owed/, "the head says which gate ran and where it left the stage");
 		const pr = JSON.parse(readFileSync(path.join(p.ghState, "prs.json"), "utf8"))[0];
 		assert.equal(pr.title, "work", "the PR is titled after the newest commit that is more than release prep");
 		assert.match(pr.body, /pubone ships/, "and carries the changelog entry");
@@ -5080,6 +5081,7 @@ test("flow release publishes on GitHub: push, PR, CI, merge, tag and the release
 		markReflected(p.repo, "pubone"); // the fixture's bare flow check counted as friction; the reflection is not under test
 		const fin = await p.flow(["finish", "--confirmed"]);
 		assert.match(fin.content[0].text, /feature pubone done/, fin.content[0].text);
+		assert.match(fin.content[0].text, /report head \(paste as is\): \*\*✅ Finished · `pubone`\*\* — 🏁 done/, "finish removed the state, and the head still names the flow");
 	} finally {
 		p.done();
 	}

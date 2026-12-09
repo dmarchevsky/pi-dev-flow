@@ -57,9 +57,9 @@ about any other 🏁 flow you see; finish it on their word (`flow use
    closed reflection(s)`) in one line each; never start a fix flow without
    the operator's word.
 
-Report opening: **🏁 finish · `<slug>`** — release recorded · main state ·
-unmerged count · reflections open · release-checklist open, then `Done:` /
-`Next steps:`. Never say findings were "reviewed" unless you are showing the
+Report: the gate's head (**✅ Finished · `<slug>` — 🏁 done**, or **💬 Ready
+to finish** when it asks); Done names main's state, unmerged commits,
+reflections and release-checklist items left open. Never say findings were "reviewed" unless you are showing the
 worker's list.
 
 Finish refuses until:

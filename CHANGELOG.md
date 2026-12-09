@@ -4,6 +4,17 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.113.0] - 2026-12-09
+
+### Changed
+- **Every gate report has one shape, and the gate builds most of it.** Reports used to open with the full stage line. It repeated defaults (`normal` ✓playbook, ui `off`, the merge style) every time, and never said which gate ran or whether the stage was entered or done. Next steps was sometimes a list and sometimes prose. Now every report is:
+  - a **head**: the outcome (✅ passed, 💬 waiting on you, ⏳ in progress, ❌ refused), what happened (`Plan approved`, `Release prep done`, `Finished`, …), the flow, and where the stage went (`📝 plan → 🔨 implement`, `🔍 pre-release (stays)`, `🏁 done`);
+  - a **facts** line with only the values that need a look, the ones waiting on you first;
+  - **Done:** as bullets;
+  - **Next steps:** as bullets. At a question, the gate lists the options (yolo last, then "or say what to do differently") and the agent bolds its pick. A refusal lists the ways to unblock it. With no question, there is one *Continuing* bullet.
+
+  The tool row in the pi CLI and the pi-web card show the same head. `flow status` keeps the full stage line. The per-stage "Report opening" patterns in the playbook references are gone; some of them named lines the gates never produced.
+
 ## [0.112.0] - 2026-12-09
 
 ### Changed

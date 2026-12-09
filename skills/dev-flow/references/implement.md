@@ -67,7 +67,7 @@ note). Other sessions' worktrees are theirs.
    user and how to see it (port, where to click), not which modules changed.
    Name the `defer` steps as not checked here, and any requirement the gate
    says changed since Approve?.
-   Report opening: **🔨 implement · `<slug>`** (the gate's stage line).
+   Report: the gate's head (**💬 Ready for your check**) and Next steps.
    - The release call was made at Approve? and is not asked again. Only a flow
      approved by an older dev-flow, with no call on record, gets it asked here.
      If the operator changes it now, pass `--version=<kind>` / `--no-version`

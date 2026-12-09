@@ -1970,16 +1970,17 @@ test("nextHint names the playbook merge style at the release stage", () => {
 	assert.doesNotMatch(nextHint(st, DEFAULTS), /gh pr merge/, "no policy, no advice");
 });
 
-test("Stage reports: the skill carries the report contract and each stage file shows its glyph", () => {
+test("Stage reports: the skill carries the one report shape, and no stage file keeps its own opening", () => {
 	const skill = readFileSync(new URL("../skills/dev-flow/SKILL.md", import.meta.url), "utf8");
 	assert.match(skill, /\*\*Stage reports\*\*/, "the ground rules carry the Stage reports clause");
-	assert.match(skill, /Next steps:/, "the clause defines the Next steps block");
+	assert.match(skill, /report head/, "the head the gate builds opens every report");
+	assert.match(skill, /Next\s+steps:/, "the clause defines the Next steps block");
 	assert.match(skill, /or say what to do differently/, "the escape-hatch line is part of the contract");
-	assert.match(skill, /\*\*\*bold italic\*\*\*/, "the recommended verb is bold italic");
-	const glyphs: [string, string][] = [["start", "💬 pre-flow"], ["plan", "📝 plan"], ["implement", "🔨 implement"], ["pre-release", "🔍 pre-release"], ["release", "🚀 release"], ["finish", "🏁 finish"]];
-	for (const [stage, needle] of glyphs) {
+	assert.match(skill, /\*\*\*bold italic\*\*\*/, "the recommended option is bold italic");
+	assert.match(skill, /\*Continuing\*/, "a report with no question still ends in a Next steps bullet");
+	for (const stage of ["start", "plan", "implement", "pre-release", "release", "finish"]) {
 		const ref = readFileSync(new URL(`../skills/dev-flow/references/${stage}.md`, import.meta.url), "utf8");
-		assert.ok(ref.includes(needle), `${stage}.md carries its stage-line marker ${needle}`);
+		assert.doesNotMatch(ref, /Report opening|stage line\)/, `${stage}.md defers to the one shape — no per-stage opening to drift`);
 	}
 });
 
