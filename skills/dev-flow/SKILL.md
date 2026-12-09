@@ -34,7 +34,7 @@ criteria hold. Call it with an args array — `["start", "dark-mode"]`,
   steps:`** — bullets: at a question the options the gate listed, your pick
   first in ***bold italic***, ending "or say what to do differently"; with no
   question, one *Continuing* bullet. Plain markdown, never fenced, never a
-  gate command.
+  gate command. A linked Jira issue: its `[KEY](url)` in every message.
 - **Talk outcomes, not internals.** Chat is for the operator: what changed or
   is wrong, why it matters, in plain words and a few lines. Name a file or
   function only when they must act on it — no code-path walkthroughs or

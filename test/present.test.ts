@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DEFAULTS, newState, type Config } from "../src/core.ts";
-import { agentText, askOf, commandish, nextSteps, operatorCommandAsks, presentGate, renderPlain, reportFacts, reportHead, splitLine, stageLine, stageMove } from "../src/present.ts";
+import { agentText, askOf, commandish, nextSteps, operatorCommandAsks, presentGate, renderPlain, reportFacts, reportHead, splitLine, stageLine, stageMove, viewHeader } from "../src/present.ts";
 
 const cfg: Config = { ...DEFAULTS, release: { ...DEFAULTS.release, merge: "merge" } };
 
@@ -112,6 +112,18 @@ test("reportHead: which gate ran, its outcome, and where it left the stage", () 
 	assert.equal(reportHead("release", { ok: true, title: "Release" }, pre, { ...rel, yolo: true }), "**✅ Released · `dm` 🎱** — 🔍 pre-release → 🏁 finish owed");
 	assert.equal(reportHead("release", { ok: false, title: "Release" }, { ...pre, stage: "release" }, { ...pre, stage: "release" }, "publish waiting — PR #7 checks running"), "**⏳ Release in progress · `dm` 🎱** — 🚀 release (stays)");
 	assert.equal(stageMove(null, null, true), "");
+});
+
+test("reportHead links the flow's Jira issue, finish included; the plain header shows its key", () => {
+	const jira = { key: "LET-29", type: "Story", site: "https://acme.atlassian.net/", posted: [] };
+	const plan = { ...newState("dm", false), jira };
+	const impl = { ...plan, stage: "implement" as const };
+	const head = reportHead("approve", { ok: true, title: "Plan approval" }, plan, impl);
+	assert.equal(head, "**✅ Plan approved · `dm`** · [LET-29](https://acme.atlassian.net/browse/LET-29) — 📝 plan → 🔨 implement");
+	assert.match(reportHead("finish", { ok: true, title: "Finish" }, { ...plan, stage: "release" as const }, null), /\[LET-29\]\(https:\/\/acme\.atlassian\.net\/browse\/LET-29\) — 🏁 done/);
+	assert.equal(viewHeader({ ok: true, title: "Plan approval", head, lines: [], agent: [] }), "✅ Plan approved · dm · LET-29 — 📝 plan → 🔨 implement");
+	assert.match(agentText("x", { ok: true, title: "Plan approval", head, lines: [], agent: [] }), /Jira issue is \[LET-29\]\(https:\/\/acme\.atlassian\.net\/browse\/LET-29\) — name it as that link/);
+	assert.doesNotMatch(agentText("x", { ok: true, title: "Plan approval", head: reportHead("approve", { ok: true, title: "Plan approval" }, newState("dm", false), null), lines: [], agent: [] }), /Jira issue/);
 });
 
 test("reportFacts: no defaults, no branch@sha, what waits on the operator first", () => {

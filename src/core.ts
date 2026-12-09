@@ -199,6 +199,14 @@ export interface JiraConfig {
 }
 
 /** A flow's link to its Jira issue, in state.json. */
+/** The flow's Jira issue as a markdown link (`[LET-29](https://site/browse/LET-29)`), or "" when none is linked. */
+export function jiraRef(flow: Pick<FlowState, "jira"> | null | undefined): string {
+	const j = flow?.jira;
+	if (!j?.key) return "";
+	const site = (j.site ?? "").replace(/^https?:\/\//, "").replace(/\/+$/, "");
+	return site ? `[${j.key}](https://${site}/browse/${j.key})` : j.key;
+}
+
 export interface JiraLink {
 	key: string;
 	type: string; // issue type name
@@ -3236,7 +3244,7 @@ export function compactionStateBlock(state: FlowState, cfg: Config): string {
 		...(state.yolo ? ["- yolo: the operator's yolo stands — it pre-confirms later checkpoints (the playbook may stop it at one); checks and guardrails still apply"] : []),
 		...(state.pendingAsk ? [`- waiting on the operator: ${state.pendingAsk} — asked and not answered yet`] : []),
 		...(state.versionChoice ? [`- release call: ${state.versionChoice}`] : []),
-		...(state.jira ? [`- Jira: ${state.jira.key} is linked — stage moves sync its status`] : []),
+		...(state.jira ? [`- Jira: ${jiraRef(state)} is linked — stage moves sync its status; name it as that link in every message to the operator about this flow`] : []),
 		`- checks: ${checks.length ? checks.join(", ") : "none recorded"}`,
 		`- next: ${nextHint(state, cfg)}`,
 	].join("\n");

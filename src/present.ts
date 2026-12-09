@@ -16,7 +16,7 @@
  * The stage line is written here, from state, so it is the same every time — the model pastes it instead of
  * rebuilding glyphs and provenance marks from memory.
  */
-import { AGENT_MARK, applicableItems, checklistPending, describeVersionChoice, NEEDS_OPERATOR, stageGlyph, stageWord, type Config, type FlowState } from "./core.ts";
+import { AGENT_MARK, jiraRef, applicableItems, checklistPending, describeVersionChoice, NEEDS_OPERATOR, stageGlyph, stageWord, type Config, type FlowState } from "./core.ts";
 
 export { AGENT_MARK };
 
@@ -196,8 +196,8 @@ export function stageMove(before: FlowState | null, after: FlowState | null, ok:
 	return stageWord(before) === stageWord(after) ? `${stageTag(after)} (stays)` : `${stageTag(before)} → ${stageTag(after)}`;
 }
 
-/** The report head: which gate ran and what came of it, on whose flow, and where that left the stage —
- *  `**✅ Plan approved · \`slug\`** — 📝 plan → 🔨 implement`. */
+/** The report head: which gate ran and what came of it, on whose flow (and its Jira issue, as a link), and where
+ *  that left the stage — `**✅ Plan approved · \`slug\`** · [LET-29](https://…/browse/LET-29) — 📝 plan → 🔨 implement`. */
 export function reportHead(sub: string, view: Pick<GateView, "ok" | "ask" | "title">, before: FlowState | null, after: FlowState | null, text = ""): string {
 	const glyph = outcomeGlyph(view, text);
 	const ev = GATE_EVENTS[sub];
@@ -205,7 +205,8 @@ export function reportHead(sub: string, view: Pick<GateView, "ok" | "ask" | "tit
 	const flow = after ?? before;
 	const marks = flow ? modeMarks(flow) : "";
 	const move = stageMove(before, after, view.ok);
-	return `**${glyph} ${event}${flow ? ` · \`${flow.slug}\`${marks ? ` ${marks}` : ""}` : ""}**${move ? ` — ${move}` : ""}`;
+	const jira = jiraRef(flow);
+	return `**${glyph} ${event}${flow ? ` · \`${flow.slug}\`${marks ? ` ${marks}` : ""}` : ""}**${jira ? ` · ${jira}` : ""}${move ? ` — ${move}` : ""}`;
 }
 
 const yoloReach = (cfg: Config, from: "approve" | "verify"): string =>
@@ -296,7 +297,8 @@ export function viewGlyph(v: GateView): string {
 
 /** The header line: the report head when the result is about a flow, else `<glyph> <title>`. */
 export function viewHeader(v: GateView): string {
-	if (v.head) return v.head.replace(/\*\*|`/g, "");
+	// a header is plain text: the Jira link shows as its key
+	if (v.head) return v.head.replace(/\*\*|`/g, "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
 	return `${viewGlyph(v)} ${v.title}${v.ok || v.ask ? "" : " refused"}${v.slug ? ` · ${v.slug}` : ""}`;
 }
 
@@ -321,6 +323,9 @@ export function renderPlain(v: GateView): string {
 export function agentText(text: string, v: GateView): string {
 	if (!v.head) return text;
 	const out = [text, `${AGENT_MARK}report head (paste as is): ${v.head}`];
+	// the head carries the issue link; every other message about the flow names it the same way
+	const jira = v.head.match(/\[[A-Z][A-Z0-9]*-\d+\]\([^)]+\)/)?.[0];
+	if (jira) out.push(`${AGENT_MARK}this flow's Jira issue is ${jira} — name it as that link (never a bare key) in every message to the operator about the flow: reports, questions, progress notes`);
 	if (v.facts) out.push(`${AGENT_MARK}report facts (paste as is, under the head): ${v.facts}`);
 	out.push(`${AGENT_MARK}then **Done:** — 1-4 bullets, outcomes in plain words`);
 	if (v.steps?.length) out.push(`${AGENT_MARK}then **Next steps:** — paste these bullets, your recommended one first in ***bold italic***:`, ...v.steps.map((x) => `${AGENT_MARK}  - ${x}`));

@@ -4,6 +4,11 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.115.0] - 2026-12-09
+
+### Added
+- **A flow's Jira issue is named, as a link, in every report.** When a flow is linked to Jira, the report head carries `[KEY](https://<site>/browse/KEY)` right after the slug, so every gate report the agent pastes links the issue, including finish's. The gate's agent text, the compaction state block and the skill's report rule tell the agent to name it as that link (never a bare key) in every other message about the flow too. The card and TUI headers show the key as plain text.
+
 ## [0.114.0] - 2026-12-09
 
 ### Added
