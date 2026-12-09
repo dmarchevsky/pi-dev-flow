@@ -5,6 +5,13 @@
 No code edits before approval. Reads are always allowed.
 
 1. **Research** the code the plan needs.
+   **The verdict may be "don't do it".** When research shows the idea is not
+   feasible, not worth its cost, or already settled (typical for an
+   evaluate or spike ticket), say so plainly and propose dropping it. Don't
+   invent a deliverable so there is something to approve: a docs change
+   whose only content is "we looked, it doesn't apply" is not a reason to
+   approve. Still write the plan — it is the verdict's record (with Jira
+   linked it is attached to the issue) — and ask Approve? as step 5 says.
 2. **Clarify before drafting — when there is something to clarify**: open
    questions, or more than one sound approach → give your direction in chat
    (the problem in one sentence, the fix in a few plain lines, the unknowns)
@@ -168,7 +175,12 @@ No code edits before approval. Reads are always allowed.
      state; caption planned behavior as planned; if a shot fights you twice,
      verify the state in the DOM and move on.
 5. **Ask Approve? and stop.** Report: the gate's head and Next steps (ground
-   rules). A `--patch` / `--docs` flow: name the mode and the
+   rules). A "don't do it" verdict → lead with it and its evidence in a few
+   lines, and make ***Drop*** the first, recommended answer in Next steps; a
+   docs note or roadmap item comes only as the alternative, and only when the
+   next session would really look there. The operator answering **drop**
+   (abort, scrap…) is their word: run `flow abort <slug> --confirmed` at once,
+   without asking Drop plan? again. A `--patch` / `--docs` flow: name the mode and the
    one-line change in the question — the answer grants the mode. Versioned project with playbook `version = ask`
    (the default): the same question asks the **release call** — a patch, minor or major release (propose one by
    the playbook's versioning rule) or merge unreleased. Only the kind is recorded, never a number: the gate counts

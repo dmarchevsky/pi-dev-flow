@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { grantCheck, grantNoteChatAsk, grantRecord, isFriction, lastOperatorText, namesReleaseCall, newGrantLedger, operatorMessageCount, type RefusalStreak } from "../src/runtime/grants.ts";
+import { grantCheck, grantNoteChatAsk, grantRecord, isFriction, lastOperatorText, namesDrop, namesReleaseCall, newGrantLedger, operatorMessageCount, type RefusalStreak } from "../src/runtime/grants.ts";
 
 const user = { type: "message", message: { role: "user" } };
 const agent = { type: "message", message: { role: "assistant" } };
@@ -58,6 +58,19 @@ test("a refusal says a word given before it does not count (gh#206)", () => {
 	const l = newGrantLedger();
 	grantRecord(["start", "x", "--docs"], "s", 3, { text: "docs mode is operator-granted — ask", isError: true }, l);
 	assert.match(grantCheck(["start", "x", "--docs", "--confirmed"], "s", 3, l) ?? "", /A word given before the question does not count/);
+});
+
+test("a drop answer to Approve? is the operator's word for Drop plan? (LET-32)", () => {
+	const l = newGrantLedger();
+	grantNoteChatAsk("s", "## Approve? — verdict: not feasible", 3, l);
+	grantRecord(["abort", "x"], "s", 4, { text: "NEEDS-OPERATOR Drop plan? — aborting x deletes its written plan", isError: true }, l);
+	assert.equal(grantCheck(["abort", "x", "--confirmed"], "s", 4, l, "drop this"), null, "the drop answer to Approve? answers Drop plan?");
+	assert.match(grantCheck(["abort", "x", "--confirmed"], "s", 4, l, "looks good") ?? "", /A word given before the question does not count/, "an answer that drops nothing deletes no plan");
+	assert.match(grantCheck(["abort", "x", "--confirmed"], "s", 4, l, null) ?? "", /A word given before the question does not count/, "unreadable words grant no deletion");
+	const noChat = newGrantLedger();
+	grantRecord(["abort", "x"], "s", 4, { text: "NEEDS-OPERATOR Drop plan? — aborting x deletes its written plan", isError: true }, noChat);
+	assert.match(grantCheck(["abort", "x", "--confirmed"], "s", 4, noChat, "drop this") ?? "", /A word given before the question does not count/, "without Approve? asked, the old rule holds");
+	assert.ok(namesDrop("let's scrap it") && !namesDrop("go") && !namesDrop(null));
 });
 
 test("isFriction: a red check is the tool doing its job; a process refusal, a self-grant or a gate stuck twice is friction", () => {

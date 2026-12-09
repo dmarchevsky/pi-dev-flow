@@ -1065,7 +1065,7 @@ export async function gateAbort(o: GateCtx): Promise<RunResult> {
 		}
 		if (written.length && !flag("confirmed")) {
 			const ok = ui.hasUI && (await ui.confirm("Drop plan?", `Abort ${target}? Its plan/ (${written.join(", ")}) is deleted for good.`));
-			if (!ok) return { text: needsOperator(`aborting ${target} deletes its written plan (${written.join(", ")})`, "Drop plan?", "ask the operator, then re-run with --confirmed"), isError: true };
+			if (!ok) return { text: needsOperator(`aborting ${target} deletes its written plan (${written.join(", ")})`, "Drop plan?", "an operator's \"drop\" answer to Approve? already is their word: re-run with --confirmed; otherwise ask the operator, then re-run with --confirmed"), isError: true };
 		}
 		if (sess.slug === target) sess.bind(null);
 		rmSync(featDir(root, target), { recursive: true, force: true });

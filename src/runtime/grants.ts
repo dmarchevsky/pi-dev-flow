@@ -19,6 +19,9 @@
  *  "release" refused, asked again). So a checkpoint word the agent's closing message asks is noted too
  *  (grantNoteChatAsk), and an operator message after it answers the gate that asks the same word.
  *
+ *  One answer stands for a second question: an operator who answers Approve? with "drop" has given their word
+ *  for the abort gate's Drop plan? too (LET-32: "drop this", refused, asked again, "drop").
+ *
  *  A session it cannot read (no session manager) is not checked. Pure module: no pi imports. */
 import { NEEDS_OPERATOR } from "../core.ts";
 
@@ -75,6 +78,12 @@ export function namesReleaseCall(words: string | null, choice: string): boolean 
 	return new RegExp(`\\b${choice}\\b`).test(w);
 }
 
+/** Whether the operator's words drop the feature (LET-32). Null words (unreadable) never do: they cannot
+ *  grant a deletion. */
+export function namesDrop(words: string | null | undefined): boolean {
+	return !!words && /\b(?:drop|abort|abandon|scrap|kill|cancel)\b/i.test(words);
+}
+
 export interface GrantLedger {
 	/** per session: the gate that last asked for the operator's word, the word it asked, and the operator-message count then */
 	asked: Map<string, { sub: string; users: number; word?: string }>;
@@ -113,14 +122,16 @@ export function answerFlags(args: readonly string[]): string[] {
 const slugOf = (args: readonly string[]) => args.slice(1).find((a) => !a.startsWith("--")) ?? "";
 
 /** The refusal for a `--confirmed` no operator message stands behind, or null when the call may run. */
-export function grantCheck(args: readonly string[], key: string, users: number | null, ledger: GrantLedger): string | null {
+export function grantCheck(args: readonly string[], key: string, users: number | null, ledger: GrantLedger, operatorText?: string | null): string | null {
 	const answers = answerFlags(args);
 	if (users === null || !answers.length) return null;
 	const sub = args[0] ?? "";
 	const asked = ledger.asked.get(key);
 	// asked in chat before the gate asked: an operator message after the chat question answers it
 	const chat = ledger.chatAsked.get(key);
-	const answeredInChat = !!asked?.word && chat?.word === asked.word && users > chat.users;
+	// LET-32: a "drop" answer to Approve? asked in chat is the operator's word for the abort gate's Drop plan?
+	const droppedAtApprove = sub === "abort" && asked?.word === "Drop plan?" && chat?.word === "Approve?" && users > chat.users && namesDrop(operatorText);
+	const answeredInChat = (!!asked?.word && chat?.word === asked.word && users > chat.users) || droppedAtApprove;
 	// gh#284: Dev port? is answered by --replace or --port=<n>; a --confirmed there would record Verified? over a deploy
 	// nobody has seen yet, on a word the operator gave to a different question
 	if (asked && asked.sub === sub && asked.word === "Dev port?" && args.includes("--confirmed"))
