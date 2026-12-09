@@ -697,7 +697,9 @@ export async function presentRun(args: string[], root: string, key: string, res:
 	} catch {
 		facts = undefined;
 	}
-	const view = presentGate(sub, res.text, !!res.isError, state, cfg, facts, before === undefined ? state : before);
+	// a subcommand's --help is the help, not that gate running (gh#307): present it as help
+	const helpCall = args.slice(1).some((a) => a === "--help" || a === "-h");
+	const view = presentGate(helpCall ? "help" : sub, res.text, !!res.isError, helpCall ? null : state, cfg, facts, helpCall ? null : before === undefined ? state : before);
 	// gh#218: a session running an older build than the disk ships must hear it on every gate, not only at
 	// start and status — a fix already released never reached the session that needed it
 	let agent = agentText(res.text, view);

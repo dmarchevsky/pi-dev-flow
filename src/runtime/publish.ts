@@ -2,7 +2,7 @@
  *  open the PR, watch CI, merge in the playbook's style, tag and push the tag by hand; most of release.md was a
  *  list of past mistakes in those steps. `flow release` now runs them itself on GitHub. Every step first asks
  *  the forge whether it is already done, so a re-run resumes and a step done by hand is accepted. */
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { bumpVersion, isBumpKind, newestTaggedVersion, parseVersion, pickReleaseNotes, prepOnlyChange, releaseCallProof, reqList, sq } from "../core.ts";
 import type { Config, FlowState } from "../core.ts";
@@ -15,6 +15,9 @@ export const publishWait = {
 	pollMs: 20_000,
 	/** a PR opened seconds ago may have no check yet: look this long before deciding the repo has none */
 	appearMs: 60_000,
+	/** gh#353: a repo whose workflows run on every pull request gets this long for the first check to appear; none by
+	 *  then is a stop (the checks service is down, or the run was never created), never an all-clear */
+	expectMs: 10 * 60_000,
 	sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
 	clock: () => Date.now(),
 	checks: (pr: number, cwd: string): Promise<PrCheck[] | null> => prChecks(pr, cwd),
@@ -100,9 +103,31 @@ async function prChecks(pr: number, cwd: string): Promise<PrCheck[] | null> {
 
 export type CiVerdict = { state: "green" | "none"; note: string } | { state: "red" | "running" | "unknown"; why: string };
 
+/** Whether the repo's GitHub workflows run on every pull request: one triggers on `pull_request` (or
+ *  `pull_request_target`) with no `paths` / `paths-ignore` filter — a filtered one may rightly skip a PR. */
+export function prCiExpected(cwd: string): boolean {
+	const dir = path.join(cwd, ".github", "workflows");
+	let files: string[] = [];
+	try {
+		files = readdirSync(dir).filter((f) => /\.ya?ml$/i.test(f));
+	} catch {
+		return false;
+	}
+	return files.some((f) => {
+		let text = "";
+		try {
+			text = readFileSync(path.join(dir, f), "utf8");
+		} catch {
+			return false;
+		}
+		return /\bpull_request(?:_target)?\b/.test(text) && !/^\s*paths(?:-ignore)?\s*:/m.test(text);
+	});
+}
+
 /** Wait (bounded) for the PR's checks to settle. */
 export const awaitPrChecks = (pr: number, cwd: string): Promise<CiVerdict> =>
 	awaitChecks(() => publishWait.checks(pr, cwd), cwd, {
+		expected: prCiExpected(cwd),
 		who: `PR #${pr}`,
 		read: `gh pr view ${pr} --json statusCheckRollup`,
 		none: "no CI checks on the PR",
@@ -114,7 +139,7 @@ export const awaitPrChecks = (pr: number, cwd: string): Promise<CiVerdict> =>
 export const awaitCommitChecks = (sha: string, cwd: string, branch?: string): Promise<CiVerdict> =>
 	awaitChecks(() => publishWait.commitChecks(sha, cwd, branch), cwd, { who: `merge commit ${sha.slice(0, 9)}`, read: `gh run list --commit ${sha}`, none: "no CI ran on the merge commit", green: "merge-commit CI green" });
 
-async function awaitChecks(read: () => Promise<PrCheck[] | null>, cwd: string, l: { who: string; read: string; none: string; green: string; stuck?: string }): Promise<CiVerdict> {
+async function awaitChecks(read: () => Promise<PrCheck[] | null>, cwd: string, l: { who: string; read: string; none: string; green: string; stuck?: string; expected?: boolean }): Promise<CiVerdict> {
 	const start = publishWait.clock();
 	const mins = () => `${Math.max(1, Math.round((publishWait.clock() - start) / 60_000))} min`;
 	// gh#275: when each check was first seen pending, and what its job concluded once asked — a check run GitHub left
@@ -146,7 +171,9 @@ async function awaitChecks(read: () => Promise<PrCheck[] | null>, cwd: string, l
 		const staleNote = stale.length ? `; ${stale.join(", ")}` : "";
 		if (rows === null) return { state: "unknown", why: `cannot read the checks of ${l.who} (${l.read})` };
 		if (!rows.length) {
-			if (elapsed >= publishWait.appearMs) return { state: "none", note: l.none };
+			if (!l.expected && elapsed >= publishWait.appearMs) return { state: "none", note: l.none };
+			if (l.expected && elapsed >= publishWait.expectMs)
+				return { state: "unknown", why: `no CI run was created for ${l.who} in ${mins()}, though the repo's workflows run on every pull request — the checks service may be down (githubstatus.com); nothing was merged: re-run flow release once its checks appear` };
 		} else {
 			const failed = rows.filter((c) => c.bucket === "fail" || c.bucket === "cancel");
 			if (failed.length) return { state: "red", why: `${l.who} checks failed — ${failed.map((c) => `${c.name}: ${c.bucket}${c.link ? ` (${c.link})` : ""}`).join(", ")}${staleNote}` };
@@ -465,6 +492,7 @@ export async function publishRelease(root: string, state: FlowState, cfg: Config
 		if (!("why" in ci)) steps.push(ci.note);
 		else if (ci.state === "running") return { ok: false, text: `publish waiting — ${ci.why}${steps.length ? `\ndone so far: ${steps.join(" · ")}` : ""}\n↪ next: re-run flow release to keep waiting — do not end the turn on a promise to watch` };
 		else if (ci.state === "red") return stop(ci.why, "fix it on the branch (commit, flow release pushes it) or re-run the failed job");
+		else if (/^no CI run was created/.test(ci.why)) return stop(ci.why, "never merge it by hand without CI: wait until GitHub Actions runs again (githubstatus.com), then re-run flow release — it resumes at the CI wait");
 		else return stop(ci.why, "check gh auth status, or merge the PR yourself once CI is green");
 		const policy = cfg.release.merge && cfg.release.merge !== "any" ? [cfg.release.merge] : (["merge", "squash", "rebase"] as const);
 		let mergeOut = "";

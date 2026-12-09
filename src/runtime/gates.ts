@@ -37,11 +37,23 @@ export function healDfIgnore(root: string): boolean {
 }
 const HEALED_NOTE = `restored .dev-flow/.gitignore — it was missing (a fresh clone does not carry an untracked one), so every feature dir under .dev-flow/ showed as uncommitted work\n${AGENT_MARK}track it so the next clone keeps it — tell the operator, and on their word: git add -f .dev-flow/.gitignore, then (a separate call — the file ignores itself, so it shows as a playbook chore only once staged) DEV_FLOW_ALLOW_MAIN=1 git commit -m "track .dev-flow/.gitignore" -- .dev-flow/.gitignore`;
 
+/** One subcommand's usage, cut from GATE_HELP: its synopsis, then the notes that name it. */
+export function subHelp(sub: string): string {
+	const [synopsis, ...notes] = GATE_HELP.split(" — ");
+	const usage = synopsis.split(" | ").find((g) => g.split(" ")[0] === sub);
+	if (!usage) return `unknown subcommand "${sub}" — flow help prints the usage`;
+	const word = new RegExp(`(?:^|[\\s(;,])${sub.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`);
+	const about = notes.filter((n) => word.test(n));
+	return [`usage: flow ${usage}`, ...about.map((n) => `- ${n.trim()}`)].join("\n");
+}
+
 /** Single runner for both the /flow command and the flow tool. */
 export async function runFlow(args: string[], root: string, ui: Ui, sess: Session, hooks: FlowHooks = {}): Promise<RunResult> {
 	const [sub = "status", ...rest] = args;
 	// help and version are questions about the plugin, not the repo: answerable with no .dev-flow/ at all
 	if (sub === "help" || sub === "--help" || sub === "-h") return { text: rest.includes("--json") ? gateHelpJson(GATE_HELP, loadedVersion()) : `usage: flow <sub> — ${GATE_HELP}` };
+	// gh#307: `flow release --help` is a question about release, never a release — nothing runs, nothing changes
+	if (rest.includes("--help") || rest.includes("-h")) return { text: subHelp(sub) };
 	// an uninitiated folder is dormant: every gate verb but init and version needs the operator playbook (project.md)
 	if (!initiated(root) && sub !== "init" && sub !== "version") return { text: "dev-flow is not initiated here — no .dev-flow/project.md — run flow init first", isError: true };
 	// the folder's ignore file is dev-flow's, and its content never varies: a clone that lost it is healed here,

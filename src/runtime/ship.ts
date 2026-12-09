@@ -654,7 +654,9 @@ export async function gateRelease(o: GateCtx): Promise<RunResult> {
 		if (callNote) return { text: `${callNote}\n${AGENT_MARK}next: ${nextHint(state!, cfg)}` };
 	}
 	const choice = relArg.choice ?? state!.versionChoice ?? playbookVersionChoice(cfg);
-	const noVersion = choice === "unreleased" || (!relArg.choice && !!state!.noVersion);
+	// gh#304: with no version file there is no versioned release to make (Approve? refuses --version there), so a bare
+	// release merges unreleased — the entry stays under Unreleased, which the versioned path would refuse
+	const noVersion = choice === "unreleased" || !cfg.versioning.file || (!relArg.choice && !!state!.noVersion);
 	// (versioned) items stand down on an unversioned flow — the set confirmed here is the one that applies to it
 	const items = applicableItems(cfg, { ...state!, noVersion }, "pre-release");
 	// yolo is the operator's word at Release? — pre-confirms Finish?; publishing guardrails stay enforced

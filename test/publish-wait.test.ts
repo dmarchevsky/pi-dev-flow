@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
-import { awaitPrChecks, checkBucket, publishWait, type PrCheck } from "../src/runtime/publish.ts";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { awaitPrChecks, checkBucket, prCiExpected, publishWait, type PrCheck } from "../src/runtime/publish.ts";
 
 /** Fake clock + CI: each sleep advances time; `script(t)` says what the PR's checks look like at time t. */
 async function withFakeChecks(script: (t: number) => PrCheck[] | null, fn: () => Promise<void>) {
@@ -103,4 +105,42 @@ test("awaitPrChecks: a check pending under the threshold is not probed", async (
 		assert.equal((await awaitPrChecks(7, tmpdir())).state, "green");
 	});
 	assert.equal(probes, 0);
+});
+
+/** A checkout whose .github/workflows holds the given files. */
+function withWorkflows(files: Record<string, string>): string {
+	const dir = mkdtempSync(path.join(tmpdir(), "wf-"));
+	mkdirSync(path.join(dir, ".github", "workflows"), { recursive: true });
+	for (const [f, text] of Object.entries(files)) writeFileSync(path.join(dir, ".github", "workflows", f), text);
+	return dir;
+}
+
+test("prCiExpected: a workflow on every pull request expects checks; a paths filter, a tag-only release or no workflows do not", () => {
+	const every = withWorkflows({ "ci.yml": "on:\n  pull_request:\n  push:\n    branches: [main]\n" });
+	const filtered = withWorkflows({ "ci.yml": "on:\n  pull_request:\n    paths:\n      - 'src/**'\n" });
+	const tags = withWorkflows({ "release.yml": "on:\n  push:\n    tags: ['v*']\n" });
+	try {
+		assert.equal(prCiExpected(every), true);
+		assert.equal(prCiExpected(filtered), false);
+		assert.equal(prCiExpected(tags), false);
+		assert.equal(prCiExpected(tmpdir()), false);
+	} finally {
+		for (const d of [every, filtered, tags]) rmSync(d, { recursive: true, force: true });
+	}
+});
+
+test("awaitPrChecks: when every PR should run CI and no run ever appears, it stops instead of passing as 'none' (gh#353)", async () => {
+	const dir = withWorkflows({ "ci.yml": "on: [pull_request]\n" });
+	try {
+		await withFakeChecks(() => [], async () => {
+			const r = await awaitPrChecks(7, dir);
+			assert.equal(r.state, "unknown");
+			assert.match("why" in r ? r.why : "", /no CI run was created for PR #7 in 10 min, though the repo's workflows run on every pull request — the checks service may be down[\s\S]*nothing was merged/);
+		});
+		await withFakeChecks((t) => (t < 5 * MIN ? [] : [ck("ci", "pass")]), async () => {
+			assert.equal((await awaitPrChecks(7, dir)).state, "green", "a run that registers late (an outage that ends) is waited for");
+		});
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

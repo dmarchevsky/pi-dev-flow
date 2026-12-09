@@ -868,10 +868,10 @@ export function preReleaseGate(state: FlowState, cfg: Config, prep: ReleasePrep)
 				if (entry && base && base.source !== "none" && !prep.noFoldCheck) {
 					const dropped = missingFoldedLines(base.pending, entry);
 					if (dropped.length)
-						errs.push(`${prep.changelog.file} drops ${dropped.length} Unreleased entr${dropped.length === 1 ? "y" : "ies"} from the ${base.source} under the ${prep.manifestVersion ?? "new"} heading — folding means moving them in as they are (reword afterwards, or skip with --no-fold-check):\n  ${dropped.slice(0, 5).join("\n  ")}${dropped.length > 5 ? `\n  …(${dropped.length - 5} more)` : ""}`);
+						errs.push(`${prep.changelog.file} drops ${dropped.length} Unreleased entr${dropped.length === 1 ? "y" : "ies"} from the ${base.source} under ${prep.manifestVersion ? `the ${prep.manifestVersion} heading` : "this release's version heading"} — folding means moving them in as they are (reword afterwards, or skip with --no-fold-check):\n  ${dropped.slice(0, 5).join("\n  ")}${dropped.length > 5 ? `\n  …(${dropped.length - 5} more)` : ""}`);
 				}
 				if (unreleasedPending(prep.changelog.content))
-					errs.push(`${prep.changelog.file} still has entries under Unreleased — fold them under the ${prep.manifestVersion ?? "new"} heading before releasing (they were left by --no-version flows)${unversionedAlt(state)}`);
+					errs.push(`${prep.changelog.file} still has entries under Unreleased — fold them under ${prep.manifestVersion ? `the ${prep.manifestVersion} heading` : "this release's version heading"} before releasing (they were left by --no-version flows)${unversionedAlt(state)}`);
 			}
 		}
 	}
