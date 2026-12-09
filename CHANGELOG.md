@@ -4,6 +4,8 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.112.0] - 2026-12-09
+
 ### Changed
 - **A clean release finishes itself.** When `flow release` records the release and nothing is left for the operator (Finish? would answer itself, no release-stage item is open, the forge release did not fail), the same call goes on to finish: worktree, branch and `.dev-flow/<slug>/` are removed. If that finish stops, the release still stands and the result says why.
 
