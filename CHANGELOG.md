@@ -4,6 +4,11 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.117.0] - 2026-12-09
+
+### Fixed
+- **A plan can end in "drop it", and drop is asked once** (LET-32). When research found an idea not feasible, the agent still recommended approving a docs flow that only said "it doesn't apply". The plan playbook now has a "don't do it" verdict: Approve? leads with it and recommends ***Drop***. Answering Approve? with "drop" used to be refused at the abort gate as "a word given before the question", so you had to say it twice. A "drop" answer to Approve? now counts as your word for the gate's Drop plan? too. A plain "yes" still deletes no plan.
+
 ## [0.116.0] - 2026-12-09
 
 ### Fixed
