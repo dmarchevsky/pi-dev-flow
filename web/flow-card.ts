@@ -4,7 +4,7 @@
 // a dialog (#181) — the operator answers in chat, or on the /flow board card.
 
 /** The operator's view of a gate result (src/present.ts GateView). */
-type GateView = { ok: boolean; title: string; slug?: string; stageLine?: string; lines: string[]; ask?: string; agent: string[] };
+type GateView = { ok: boolean; title: string; slug?: string; stageLine?: string; head?: string; facts?: string; stage?: string; steps?: string[]; lines: string[]; ask?: string; agent: string[] };
 type Card = {
 	el: HTMLElement;
 	tool: { toolCallId: string; name: string; args?: { args?: unknown }; status: "running" | "done" | "error"; result?: { content?: unknown; details?: unknown } };
@@ -70,15 +70,17 @@ export default function flowCard(card: Card) {
 			root.innerHTML = `<div class="fc-head"><span class="fc-dot${c.tool.status === "error" ? " err" : ""}"></span><span>flow ${esc(args)}</span></div>${text ? `<div class="fc-line">${md(text.split("\n").slice(0, FOLD).join("\n")).replace(/\n/g, "<br>")}</div>` : c.tool.status === "running" ? `<div class="fc-line">running…</div>` : ""}`;
 			return;
 		}
-		const now = view.stageLine ? STAGES.filter((s) => new RegExp(`\\s${s.replace("-", "\\-")}\\s·`).test(view.stageLine!)).pop() : undefined;
+		// the stage the gate left the flow at, as the view says it (older results: read off the stage line)
+		const now = view.stage ?? (view.stageLine ? STAGES.filter((s) => new RegExp(`\\s${s.replace("-", "\\-")}\\s·`).test(view.stageLine!)).pop() : undefined);
 		const at = now ? STAGES.indexOf(now) : -1;
 		const steps = at < 0 ? "" : `<div class="fc-steps">${STAGES.map((s, i) => `<span class="fc-step${i < at ? " past" : i === at ? " now" : ""}">${s}</span>`).join("")}</div>`;
 		const dot = view.ask ? "ask" : view.ok ? "ok" : "err";
 		const shown = open ? view.lines : view.lines.slice(0, FOLD);
 		root.innerHTML = [
-			`<div class="fc-head"><span class="fc-dot ${dot}"></span><span>${esc(view.title)}${view.slug ? ` · <code>${esc(view.slug)}</code>` : ""}</span></div>`,
+			// the report head (outcome · event · slug — stage move) when the result is about a flow
+			`<div class="fc-head"><span class="fc-dot ${dot}"></span><span>${view.head ? md(view.head) : `${esc(view.title)}${view.slug ? ` · <code>${esc(view.slug)}</code>` : ""}`}</span></div>`,
 			steps,
-			view.stageLine ? `<div class="fc-line">${md(view.stageLine)}</div>` : "",
+			view.head ? (view.facts ? `<div class="fc-line">${md(view.facts)}</div>` : "") : view.stageLine ? `<div class="fc-line">${md(view.stageLine)}</div>` : "",
 			shown.length ? `<ul class="fc-lines">${shown.map((l) => `<li>${md(l.replace(/^\s*[-*]\s+/, ""))}</li>`).join("")}</ul>` : "",
 			view.lines.length > FOLD ? `<button type="button" class="fc-more">${open ? "Show less" : `${view.lines.length - FOLD} more line(s)`}</button>` : "",
 			view.ask ? `<div class="fc-ask">${md(askLine(view.ask))}</div>` : "",

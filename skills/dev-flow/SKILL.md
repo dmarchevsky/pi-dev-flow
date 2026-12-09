@@ -28,14 +28,13 @@ criteria hold. Call it with an args array — `["start", "dark-mode"]`,
   ask exactly that, in chat. `/flow` is the operator's own override; mention it
   only when the session is demonstrably stuck or wrong (and `/reload` when
   `flow version` says this session runs an older build).
-- **Stage reports** — open every report with the **stage line the gate
-  returned** (`stage line for your report`), pasted as is — the gate builds it
-  from state. A checkpoint message then has an event title and, on their own
-  lines, **`Done:`** (outcomes; a path or SHA only when useful) and
-  **`Next steps:`** — the operator's options as italic verbs, the recommended one ***bold italic***
-  first, *yolo* last with what it pre-confirms, then the line
-  "or say what to do differently". Plain markdown, never fenced, never a gate
-  command.
+- **Stage reports** — one shape, every time: the **report head** and
+  **facts** the gate returned, pasted as is (they say which gate ran, its
+  outcome, where the stage went); **`Done:`** — 1-4 bullets, outcomes; **`Next
+  steps:`** — bullets: at a question the options the gate listed, your pick
+  first in ***bold italic***, ending "or say what to do differently"; with no
+  question, one *Continuing* bullet. Plain markdown, never fenced, never a
+  gate command.
 - **Talk outcomes, not internals.** Chat is for the operator: what changed or
   is wrong, why it matters, in plain words and a few lines. Name a file or
   function only when they must act on it — no code-path walkthroughs or

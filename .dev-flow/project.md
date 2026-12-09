@@ -12,8 +12,8 @@ defaultBranch = main
 
 - [ ] (ui) rendered mockups attached for every changed screen
 
-Every stage report opens with the stage line the gate returned, pasted as is, and closes with one
-plain-chat checkpoint. Name open questions in the report — the stage line does not carry them.
+Every stage report follows the ground rules' Stage reports shape (head, facts, Done, Next steps). Name
+open questions in the report — the head and facts do not carry them.
 
 <!-- what the plan must contain, UI expectations -->
 

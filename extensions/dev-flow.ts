@@ -32,7 +32,7 @@ import { Text, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
 import { boardAnswer, boardLines, boardProps, parseBoardMessage } from "../src/runtime/board.ts";
 import { flowCompletions } from "../src/completions.ts";
 import { CONTEXT_EMITTED, COPIES, GATE_HELP, SELF_BUILD, SKILL_DIR, type Ui, WEB_CHIP_KEYS, LEGACY_CHIP_KEYS, nextChipKeys, baseSeams, bindings, boundFeature, claimBlocker, claimFile, compactionTakeover, coreInjected, coreStale, currentBranch, dfDir, featDir, featureRefs, flowCompactInstructions, flowRoot, guardsAreMine, initiated, lastContext, loadedVersion, maybeCompactNow, noteFriction, now, readClaim, readReflections, readReflectionsText, readRoadmap, readState, registerCopy, releaseSession, sessionKey, sh, skillCore, takingOver, unfinishedStates, worktreeAbs, writeClaim, writeState } from "../src/runtime/base.ts";
-import { type Session, presentRun, worktreeFingerprint } from "../src/runtime/checks.ts";
+import { type Session, gateSubject, presentRun, worktreeFingerprint } from "../src/runtime/checks.ts";
 import { isSelfRepo } from "../src/runtime/setup.ts";
 import { planMainFile } from "../src/runtime/plandoc.ts";
 import { foldView, pluginUpstream } from "../src/runtime/reflect.ts";
@@ -347,14 +347,15 @@ export default function devFlow(pi: ExtensionAPI) {
 				await openBoard(ctx, root);
 				return;
 			}
+			const before = gateSubject(cmd, root, sessionKey(ctx));
 			const res = await runFlow(cmd, root, uiFrom(ctx), sessFor(ctx, root), { ...finishReflectHook("flow-finish", ctx, root), jira: jiraHooks(ctx, root) });
 			// gate output belongs to the conversation, not a toast: display:true renders a [flow] box (TUI + web), no triggerTurn so no model turn fires.
 			// bare reflect is the exception: its whole output is instructions for the agent — displayed without a turn, they would never execute.
 			const wake = cmd.length === 1 && cmd[0] === "reflect";
 			// the operator typed a command, so the full text (commands included) is theirs to read; the header and
 			// stage line give it the same shape as an agent-run gate
-			const { view } = await presentRun(cmd, root, sessionKey(ctx), res);
-			const shown = [`**${viewHeader(view)}**`, ...(view.stageLine ? [view.stageLine] : []), "", res.text.split("\n").map((l) => (l.startsWith(AGENT_MARK) ? l.slice(AGENT_MARK.length) : l)).join("\n")].join("\n");
+			const { view } = await presentRun(cmd, root, sessionKey(ctx), res, before);
+			const shown = [view.head ?? `**${viewHeader(view)}**`, ...(view.head ? (view.facts ? [view.facts] : []) : view.stageLine ? [view.stageLine] : []), "", res.text.split("\n").map((l) => (l.startsWith(AGENT_MARK) ? l.slice(AGENT_MARK.length) : l)).join("\n")].join("\n");
 			pi.sendMessage({ customType: "flow", content: wake ? res.text : shown, display: true }, wake ? { triggerTurn: true } : undefined);
 			refreshStatus(ctx, root);
 			if (!res.isError) maybeCompactNow(ctx, root);
@@ -379,6 +380,7 @@ export default function devFlow(pi: ExtensionAPI) {
 			// gh#190: --confirmed stands for the operator's chat answer — refuse it when no operator message came after the question
 			const users = operatorMessageCount((() => { try { return ctx.sessionManager?.getBranch(); } catch { return null; } })());
 			const selfGrant = grantCheck(params.args, sessionKey(ctx), users, grantLedger);
+			const before = gateSubject(params.args, root, sessionKey(ctx));
 			const res = selfGrant ? { text: selfGrant, isError: true } : await runFlow(params.args, root, NO_DIALOGS, sessFor(ctx, root), { ...finishReflectHook(id, ctx, root, signal, onUpdate), jira: jiraHooks(ctx, root) });
 			grantRecord(params.args, sessionKey(ctx), users, res, grantLedger);
 			// two readers: the model gets every instruction, the operator's row renders the view (renderResult) —
@@ -387,7 +389,7 @@ export default function devFlow(pi: ExtensionAPI) {
 			if (isFriction(params.args, sessionKey(ctx), res, !!selfGrant, refusalStreak) && initiated(root)) noteFriction(root, sessionKey(ctx));
 			// a start that bound a feature takes over the refusals this session hit before it existed
 			else if (!res.isError && params.args[0] === "start" && initiated(root)) noteFriction(root, sessionKey(ctx), 0);
-			const { agent, view } = await presentRun(params.args, root, sessionKey(ctx), res);
+			const { agent, view } = await presentRun(params.args, root, sessionKey(ctx), res, before);
 			return { content: [{ type: "text", text: agent }], details: { view }, isError: res.isError };
 		},
 		renderResult: (result, options, theme) => {
@@ -398,7 +400,8 @@ export default function devFlow(pi: ExtensionAPI) {
 			}
 			const color = view.ask ? "warning" : view.ok ? "success" : "error";
 			const out = [theme.fg(color, theme.bold(viewHeader(view)))];
-			if (view.stageLine) out.push(theme.fg("muted", view.stageLine.replace(/\*\*/g, "").replace(/`/g, "")));
+			const sub = view.head ? view.facts : view.stageLine;
+			if (sub) out.push(theme.fg("muted", sub.replace(/\*\*/g, "").replace(/`/g, "")));
 			const body = options.expanded ? view.lines : view.lines.slice(0, 12);
 			if (body.length) out.push(...body.map((l) => theme.fg("text", l)));
 			if (!options.expanded && view.lines.length > body.length) out.push(theme.fg("dim", `… ${view.lines.length - body.length} more line(s)`));
@@ -1205,7 +1208,7 @@ export default function devFlow(pi: ExtensionAPI) {
 		if (prose) guidance.push(`Stage guidance (${prose.source}): ${prose.text}`);
 		if (state.jira && cfg.jira)
 			guidance.push(`Jira ${state.jira.key} is linked: your closing message is posted there when it asks something (${state.pendingAsk === "Approve?" ? `${state.specs === "openspec" ? "the OpenSpec change" : "plan.md"} and the mockups are posted with it; ` : ""}name screenshot paths to attach them). \`[Jira ${state.jira.key} · your comment]\` and \`[Jira ${state.jira.key} moved to …]\` messages are the operator's own answers; "information only" ones are not. Stage moves sync the issue's status.`);
-		guidance.push("Stage reports: open with the stage line the last gate returned, pasted as is; a checkpoint closes with `Done:` / `Next steps:` (see the ground rules).");
+		guidance.push("Stage reports: the report head and facts the last gate returned, then Done: and Next steps: as it lists them (see the ground rules).");
 		const pend = checklistPending(cfg, state, state.stage);
 		if (pend) guidance.push(`Tier-2 checklist NOT yet confirmed — ${openItemsNote(cfg, state, state.stage)}${state.stage === "release" ? " — release-stage items close with the operator's Finish? answer; no earlier gate records them" : ""}`);
 		// mid-feature is the wrong moment to divert into old reflections — they surface at the release

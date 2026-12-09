@@ -82,10 +82,9 @@ and settle the scheme with the operator; never invent one.
 7. **It returned `NEEDS-OPERATOR Release?`** (it says why: code after
    Verified?, no call on record, a standing yolo under `yolo =
    until-release`, a major bump, or the playbook's `ask = always`) → **ask Release? and
-   stop**, with the same summary and the version. Report opening:
-   **🔍 pre-release · `<slug>`** (the gate's stage line; the version field
-   reads `pending` until decided — never invent a bump or a no-version
-   decision). Answer → `flow release --confirmed`.
+   stop**, with the same summary and the version. Report: the gate's head
+   and Next steps (the facts' version field reads `pending` until decided —
+   never invent a bump or a no-version decision). Answer → `flow release --confirmed`.
    - Standing yolo → run `flow release` bare, without asking. It still returns
      `NEEDS-OPERATOR Release?` when commits landed after Verified? or the
      playbook says `yolo = until-release` — then ask. A stale session build is

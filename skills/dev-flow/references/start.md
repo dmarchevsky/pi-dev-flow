@@ -47,8 +47,9 @@ archive outside the gates.
 
 ### Starting a feature: `flow start <slug>`
 
-Report opening: **💬 pre-flow · new work** — mode proposal + why · detected
-knobs · merge-policy state.
+Report (no gate has run yet, so you write the head): **💬 New work · proposed**,
+then Done: mode proposal + why · detected knobs · merge-policy state, then Next
+steps as for any question.
 
 - Check `flow status` for an active feature first. Slug: lowercase words,
   dashes.

@@ -4,7 +4,9 @@
 
 Nothing in this stage asks the operator anything — Release? covered it (answered
 by the operator, or by the gate itself under `ask = on-change`). Report with the
-gate's stage line, **🚀 release · `<slug>`**; no `Done:` / `Next steps:` block.
+gate's head (**✅ Released**, **⏳ Release in progress** while CI runs, or **✅
+Finished — 🏁 done** when the release went on to finish) and a *Continuing*
+Next step while the flow carries on.
 
 ### The gate publishes (GitHub)
 

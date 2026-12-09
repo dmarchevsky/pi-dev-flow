@@ -349,32 +349,48 @@ the folder: `git add -f .dev-flow/project.md && DEV_FLOW_ALLOW_MAIN=1 git commit
 The gates enforce state. How the agent *talks* about it is a convention built into the skill, so
 every repo gets it without writing any prose.
 
-**Two copies of each result.** The agent's copy has every instruction. Your copy shows a header
-(`✅ Verification · dark-mode`, `❌ … refused`, or `💬` when it's waiting on you), the stage line, the
-facts, and the one question for you. It never shows a command for you to type.
+**Two copies of each result.** The agent's copy has every instruction. Your copy shows the report head,
+the facts and the one question for you. It never shows a command for you to type.
 
-**The stage line** is the decision record. The gate builds it from state and the agent pastes it
-as is. Every value carries a mark:
+**Every report has the same four parts.** The gate builds the head, the facts and (at a question) the
+options; the agent writes only Done and picks the option it recommends:
+
+> **💬 Release prep done · `dark-mode`** — 🔍 pre-release (stays)
+> version `0.56.0` ~ · ui `on` ✓ · checks test ✓ build ✓ · commits `4 ahead, 0 uncommitted`
+>
+> **Done:**
+> - Review: 0 must, 0 should
+> - CHANGELOG `## [0.56.0]` folded from `Unreleased`; manifest bumped
+>
+> **Next steps:**
+> - ***Release*** → a minor release (0.56.0 if nothing else releases first)
+> - *Different version* → patch, minor or major
+> - *No-version* → merge only, the entry stays under Unreleased
+> - *Yolo* → release and finish without stopping
+> - or say what to do differently
+
+**The head** says which gate ran, what came of it, and where it left the stage:
+
+| Outcome | Means |
+|---|---|
+| ✅ | the gate passed (`Plan approved`, `Checks passed`, `Verified`, `Released`, `Finished`) |
+| 💬 | it waits on your answer (`Plan ready for approval`, `Ready for your check`, `Release prep done`, `Ready to finish`) |
+| ⏳ | a step of a longer run (a publish waiting on CI) |
+| ❌ | it refused (`Release refused`, …) — Next steps lists the ways to unblock it |
+
+After the dash: `📝 plan → 🔨 implement` when the stage moved, `🔨 implement (stays)` when it did not,
+`🏁 done` once finish removed the flow.
+
+**The facts** are the stage line's values that need a look: defaults and the playbook's own rules
+are left out, and what waits on you comes first. `flow status` shows the full stage line, where every
+value carries a mark:
 
 | Mark | Means |
 |---|---|
 | `✓` | you decided |
-| `✓playbook` / `✓detected` | a rule or detection decided |
+| `✓playbook` | a rule or default decided |
 | `~` | the agent assumed it, and you can veto it |
 | `?` | waiting on you |
 
-**A checkpoint message** is the stage line, a title, then **Done:** (what works now, in plain
-words) and **Next steps:** (your options as words to say, recommended first, yolo last):
-
-> **🔍 pre-release · `dark-mode`** — `normal` ✓playbook · ui `on` ✓ · commits `4 ahead, 0 uncommitted` · checks test ✓ build ✓ · version `0.56.0` ~ · merge `merge` ✓playbook
->
-> **Release prep done**
->
-> **Done:**
-> review 0 must / 0 should; CHANGELOG `## [0.56.0]` folded from `Unreleased`; manifest bumped
->
-> **Next steps:**
-> - ***Release*** → tag `v0.56.0`, forge release
-> - *No-version* → merge only, entry stays under `Unreleased`
-> - *Yolo* → release with these settings, remaining gates back to back
-> - or say what to do differently
+**Next steps** is always a list: your options at a question (recommended first, yolo last), the ways
+to unblock a refusal, or one *Continuing* line when the agent simply carries on.

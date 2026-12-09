@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DEFAULTS, newState, type Config } from "../src/core.ts";
-import { agentText, askOf, commandish, operatorCommandAsks, presentGate, renderPlain, splitLine, stageLine } from "../src/present.ts";
+import { agentText, askOf, commandish, nextSteps, operatorCommandAsks, presentGate, renderPlain, reportFacts, reportHead, splitLine, stageLine, stageMove } from "../src/present.ts";
 
 const cfg: Config = { ...DEFAULTS, release: { ...DEFAULTS.release, merge: "merge" } };
 
@@ -57,10 +57,13 @@ test("presentGate: the operator view carries no command; the agent copy keeps ev
 	assert.ok(v.agent.some((l) => l.includes("flow verify --confirmed")));
 	const agent = agentText(text, v);
 	assert.ok(agent.startsWith(text));
-	assert.match(agent, /stage line for your report/);
+	assert.match(agent, /report head \(paste as is\): \*\*💬 Ready for your check · `dark-mode`\*\* — 🔨 implement \(stays\)/);
+	assert.match(agent, /then \*\*Next steps:\*\* — paste these bullets/);
+	assert.match(agent, /- \*Verified\* → /);
 	const refused = presentGate("verify", "verify gate FAILED:\n- test has not passed — run flow check", true, st, cfg);
 	assert.equal(refused.ok, false);
-	assert.match(renderPlain(refused), /❌ Verification refused · dark-mode/);
+	assert.match(renderPlain(refused), /❌ Verification refused · `dark-mode`/);
+	assert.match(agentText("x", refused), /the ways to unblock it/);
 });
 
 test("operatorCommandAsks flags a message that hands the operator a command, not one reporting what the agent ran", () => {
@@ -93,4 +96,48 @@ test("stageLine names the open tier-2 items of the current stage, clipped (gh#24
 	const line = stageLine(st, c);
 	assert.match(line, /tier-2 `5 open` \? \(## pre-release: "changelog entry reads as a user-facing …" · "docs updated" · "operator saw the screenshot" · "migration notes" \+1\)/, line);
 	assert.ok(!commandish(line), "the stage line is operator-facing: no commands");
+});
+
+test("reportHead: which gate ran, its outcome, and where it left the stage", () => {
+	const plan = newState("dm", false);
+	const impl = { ...plan, stage: "implement" as const };
+	const ok = { ok: true, title: "Plan approval" };
+	assert.equal(reportHead("approve", ok, plan, impl), "**✅ Plan approved · `dm`** — 📝 plan → 🔨 implement");
+	assert.equal(reportHead("approve", { ...ok, ask: "Approve?" }, plan, plan), "**💬 Plan ready for approval · `dm`** — 📝 plan (stays)");
+	assert.equal(reportHead("check", { ok: false, title: "Checks" }, impl, impl), "**❌ Checks failed · `dm`** — 🔨 implement (stays)");
+	assert.equal(reportHead("start", { ok: true, title: "Start" }, null, plan), "**✅ Flow started · `dm`** — 📝 plan (new)");
+	const rel = { ...plan, stage: "release" as const, approvals: { release: "2026-12-01" } };
+	assert.equal(reportHead("finish", { ok: true, title: "Finish" }, rel, null), "**✅ Finished · `dm`** — 🏁 done", "finish removed the state: the head still names the flow");
+	const pre = { ...plan, stage: "pre-release" as const, yolo: true };
+	assert.equal(reportHead("release", { ok: true, title: "Release" }, pre, { ...rel, yolo: true }), "**✅ Released · `dm` 🎱** — 🔍 pre-release → 🏁 finish owed");
+	assert.equal(reportHead("release", { ok: false, title: "Release" }, { ...pre, stage: "release" }, { ...pre, stage: "release" }, "publish waiting — PR #7 checks running"), "**⏳ Release in progress · `dm` 🎱** — 🚀 release (stays)");
+	assert.equal(stageMove(null, null, true), "");
+});
+
+test("reportFacts: no defaults, no branch@sha, what waits on the operator first", () => {
+	const st = newState("dm", true);
+	st.stage = "pre-release";
+	st.branch = "feat/dm";
+	st.checks = { test: { ok: true, at: "" } as never, build: { ok: false, at: "" } as never };
+	const f = reportFacts(st, cfg, { ahead: 2, uncommitted: 0, head: "abcdef123" });
+	assert.doesNotMatch(f, /✓playbook|`normal`|@abcdef1/, f);
+	assert.match(f, /^checks test ✓ build ✗ · version `pending` \? · ui `on` ✓ · commits `2 ahead, 0 uncommitted`$/, f);
+	assert.ok(!commandish(f));
+});
+
+test("nextSteps: a checkpoint's options as bullets — yes first, yolo last, then the escape line", () => {
+	const st = { ...newState("dm", false), versionChoice: "minor", versionFrom: "1.2.0" };
+	for (const ask of ["Approve?", "Verified?", "Release?", "Finish?", "Fold or drop?"]) {
+		const s = nextSteps(ask, st, cfg);
+		assert.ok(s.length >= 3, ask);
+		assert.equal(s.at(-1), "or say what to do differently", ask);
+		const yolo = s.findIndex((x) => x.startsWith("*Yolo*"));
+		if (yolo >= 0) assert.equal(yolo, s.length - 2, `${ask}: yolo is the last option`);
+		for (const x of s) assert.ok(!commandish(x), x);
+	}
+	assert.match(nextSteps("Release?", st, cfg)[0], /^\*Release\* → a minor release \(1\.3\.0/);
+	const until = { ...cfg, release: { ...cfg.release, yolo: "until-release" as const } };
+	assert.match(nextSteps("Approve?", st, until).at(-2)!, /up to Release\?/);
+	assert.deepEqual(nextSteps(undefined, st, cfg), []);
+	assert.deepEqual(nextSteps("Dev port?", st, cfg), [], "no fixed options: the agent words them");
 });

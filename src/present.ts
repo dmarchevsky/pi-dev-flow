@@ -16,7 +16,7 @@
  * The stage line is written here, from state, so it is the same every time — the model pastes it instead of
  * rebuilding glyphs and provenance marks from memory.
  */
-import { AGENT_MARK, applicableItems, checklistPending, NEEDS_OPERATOR, stageGlyph, type Config, type FlowState } from "./core.ts";
+import { AGENT_MARK, applicableItems, checklistPending, describeVersionChoice, NEEDS_OPERATOR, stageGlyph, stageWord, type Config, type FlowState } from "./core.ts";
 
 export { AGENT_MARK };
 
@@ -99,7 +99,13 @@ function checksSummary(state: FlowState): string {
 /** The stage line: stage glyph, slug, mode glyphs, then provenance-marked decision fields.
  *  `✓` operator · `✓playbook` rule/default · `~` agent-assumed · `?` waiting on the operator. */
 export function stageLine(state: FlowState, cfg: Config, f: StageFacts = {}): string {
-	const marks = [state.patch ? "⚡" : state.docs ? "📚" : "", state.yolo ? "🎱" : ""].filter(Boolean).join("");
+	return `**${stageGlyph(state)} ${state.stage} · \`${state.slug}\`${modeMarks(state) ? ` ${modeMarks(state)}` : ""}** — ${stageFields(state, cfg, f).join(" · ")}`;
+}
+
+const modeMarks = (state: FlowState): string => [state.patch ? "⚡" : state.docs ? "📚" : "", state.yolo ? "🎱" : ""].filter(Boolean).join("");
+
+/** The stage line's provenance-marked fields, in order — the full decision record `flow status` shows. */
+function stageFields(state: FlowState, cfg: Config, f: StageFacts = {}): string[] {
 	const fields: string[] = [];
 	fields.push(state.patch ? "`patch` ✓" : state.docs ? "`docs` ✓" : "`normal` ✓playbook");
 	fields.push(state.ui ? "ui `on` ✓" : "ui `off` ✓playbook");
@@ -136,7 +142,96 @@ export function stageLine(state: FlowState, cfg: Config, f: StageFacts = {}): st
 	}
 	if (f.head && state.branch) fields.push(`\`${state.branch}@${f.head.slice(0, 7)}\``);
 	if (state.pendingAsk) fields.push(`waiting on you \`${state.pendingAsk}\` ?`);
-	return `**${stageGlyph(state)} ${stage} · \`${state.slug}\`${marks ? ` ${marks}` : ""}** — ${fields.join(" · ")}`;
+	return fields;
+}
+
+/** The report's facts line: the stage line's fields minus what is noise in a report — values a playbook rule
+ *  set (`✓playbook`, the defaults), the branch@sha, and the question (the head and Next steps carry it) —
+ *  with what waits on the operator (`?`) first. "" when nothing is left. */
+export function reportFacts(state: FlowState, cfg: Config, f: StageFacts = {}): string {
+	const kept = stageFields(state, cfg, f).filter((x) => !/✓playbook$/.test(x) && !/^`[^`]+@[0-9a-f]{7}`$/.test(x) && !x.startsWith("waiting on you"));
+	const needs = (x: string) => /\s\?(\s|$)|✗/.test(x);
+	return [...kept.filter(needs), ...kept.filter((x) => !needs(x))].join(" · ");
+}
+
+/** What a gate did, by outcome: `ok` passed, `no` refused. A waiting result is named by its question. */
+const GATE_EVENTS: Record<string, { ok: string; no: string }> = {
+	start: { ok: "Flow started", no: "Start refused" },
+	use: { ok: "Session bound", no: "Bind refused" },
+	approve: { ok: "Plan approved", no: "Plan approval refused" },
+	check: { ok: "Checks passed", no: "Checks failed" },
+	test: { ok: "Checks passed", no: "Checks failed" },
+	verify: { ok: "Verified", no: "Verification refused" },
+	release: { ok: "Released", no: "Release refused" },
+	"release-done": { ok: "Release recorded", no: "Release record refused" },
+	finish: { ok: "Finished", no: "Finish refused" },
+};
+
+/** A waiting result's event: what is ready for the operator's word. */
+const ASK_EVENTS: Record<string, string> = {
+	"Approve?": "Plan ready for approval",
+	"Verified?": "Ready for your check",
+	"Release?": "Release prep done",
+	"Finish?": "Ready to finish",
+	"Fold or drop?": "Reflection findings",
+};
+
+/** The result is a step of a longer run, not an end: a publish waiting on CI or a review. */
+const IN_PROGRESS = /(?:^|\n)publish waiting —/;
+
+/** The report head's outcome glyph: ✅ passed · 💬 waiting on you · ⏳ in progress · ❌ refused. */
+export function outcomeGlyph(v: Pick<GateView, "ok" | "ask">, text = ""): string {
+	if (IN_PROGRESS.test(text)) return "⏳";
+	if (v.ask) return "💬";
+	return v.ok ? "✅" : "❌";
+}
+
+const stageTag = (st: FlowState): string => `${stageGlyph(st)} ${stageWord(st)}`;
+
+/** Where the gate left the flow: `📝 plan → 🔨 implement` (moved), `🔨 implement (stays)`, `📝 plan (new)`,
+ *  or `🏁 done` (finish removed it). "" when there is no flow to speak of. */
+export function stageMove(before: FlowState | null, after: FlowState | null, ok: boolean): string {
+	if (!after) return before && ok ? "🏁 done" : before ? `${stageTag(before)} (stays)` : "";
+	if (!before || before.slug !== after.slug) return `${stageTag(after)}${before ? "" : " (new)"}`;
+	return stageWord(before) === stageWord(after) ? `${stageTag(after)} (stays)` : `${stageTag(before)} → ${stageTag(after)}`;
+}
+
+/** The report head: which gate ran and what came of it, on whose flow, and where that left the stage —
+ *  `**✅ Plan approved · \`slug\`** — 📝 plan → 🔨 implement`. */
+export function reportHead(sub: string, view: Pick<GateView, "ok" | "ask" | "title">, before: FlowState | null, after: FlowState | null, text = ""): string {
+	const glyph = outcomeGlyph(view, text);
+	const ev = GATE_EVENTS[sub];
+	const event = view.ask ? (ASK_EVENTS[view.ask] ?? `${view.title} — your call`) : glyph === "⏳" ? `${view.title} in progress` : ev ? (view.ok ? ev.ok : ev.no) : `${view.title}${view.ok ? "" : " refused"}`;
+	const flow = after ?? before;
+	const marks = flow ? modeMarks(flow) : "";
+	const move = stageMove(before, after, view.ok);
+	return `**${glyph} ${event}${flow ? ` · \`${flow.slug}\`${marks ? ` ${marks}` : ""}` : ""}**${move ? ` — ${move}` : ""}`;
+}
+
+const yoloReach = (cfg: Config, from: "approve" | "verify"): string =>
+	cfg.release.yolo === "until-release" ? `run the gates up to Release? without stopping (the playbook still asks Release?)` : from === "approve" ? "implement, verify, release and finish without stopping" : "release and finish without stopping";
+
+/** The options a checkpoint question offers, as Next steps bullets (the agent bolds the one it recommends):
+ *  the yes, the other answers, yolo last with what it pre-confirms, then the escape line. [] for a question
+ *  with no fixed options — the agent words those itself. */
+export function nextSteps(ask: string | undefined, state: FlowState | null, cfg: Config): string[] {
+	if (!ask) return [];
+	const call = state?.noVersion ? "merge only, no bump or tag" : state?.versionChoice ? describeVersionChoice(state.versionChoice, state.versionFrom) : "";
+	const escape = "or say what to do differently";
+	switch (ask) {
+		case "Approve?":
+			return ["*Approve* → I set up the worktree and build it", "*Change the plan* → say what to change", `*Yolo* → ${yoloReach(cfg, "approve")}`, escape];
+		case "Verified?":
+			return ["*Verified* → I prepare the release (review fixes, version, changelog)", "*Something's off* → say what, I fix it and ask again", `*Yolo* → ${yoloReach(cfg, "verify")}`, escape];
+		case "Release?":
+			return [`*Release* → ${call || "publish with the call on record"}`, ...(state?.noVersion ? ["*Versioned* → patch, minor or major instead"] : ["*Different version* → patch, minor or major", "*No-version* → merge only, the entry stays under Unreleased"]), "*Yolo* → release and finish without stopping", escape];
+		case "Finish?":
+			return ["*Finish* → remove the worktree, branch and the flow's folder", "*Keep it open* → it stays 🏁 (released, finish owed) for now", escape];
+		case "Fold or drop?":
+			return ["*As suggested* → file the findings as listed and finish", "*Drop them* → finish without filing anything", "*Per finding* → say which to fold and which to drop", escape];
+		default:
+			return [];
+	}
 }
 
 /** What the renderer and the /flow command show, plus the agent's own lines. */
@@ -144,18 +239,28 @@ export interface GateView {
 	ok: boolean;
 	title: string;
 	slug?: string;
+	/** the full stage line (decision record) — kept for hosts that draw it; reports use head + facts */
 	stageLine?: string;
+	/** the report head: outcome, event, slug, stage move — the first line of every report */
+	head?: string;
+	/** the report facts: the stage line's fields that are not defaults, what waits on the operator first */
+	facts?: string;
+	/** the flow's stage after the gate (`done` once finish removed it) — what a stage bar highlights */
+	stage?: string;
+	/** a checkpoint's options as Next steps bullets (the agent bolds its pick) */
+	steps?: string[];
 	lines: string[];
 	ask?: string;
 	agent: string[];
 }
 
-/** Split one gate result into the operator's view and the agent's instructions. */
-export function presentGate(sub: string, text: string, isError: boolean, state: FlowState | null, cfg: Config, facts?: StageFacts): GateView {
-	const base = { ok: !isError, title: gateTitle(sub), slug: state?.slug, stageLine: state ? stageLine(state, cfg, facts) : undefined };
+/** Split one gate result into the operator's view and the agent's instructions. `before` is the flow as it
+ *  stood before the gate ran (null for start), so the head can say whether the stage moved. */
+export function presentGate(sub: string, text: string, isError: boolean, state: FlowState | null, cfg: Config, facts?: StageFacts, before: FlowState | null = state): GateView {
+	const base: GateView = { ok: !isError, title: gateTitle(sub), slug: state?.slug, stageLine: state ? stageLine(state, cfg, facts) : undefined, lines: [], agent: [] };
 	// machine output and the command reference are for the agent; the operator sees what they are, not their body
-	if (/^\s*[[{]/.test(text)) return { ...base, lines: ["machine-readable output (for the agent)"], agent: [] };
-	if (sub === "help" || sub === "--help" || sub === "-h") return { ...base, lines: ["dev-flow command reference (for the agent — you answer in words)"], agent: [] };
+	if (/^\s*[[{]/.test(text)) return { ...base, lines: ["machine-readable output (for the agent)"] };
+	if (sub === "help" || sub === "--help" || sub === "-h") return { ...base, lines: ["dev-flow command reference (for the agent — you answer in words)"] };
 	const lines: string[] = [];
 	const agent: string[] = [];
 	for (const raw of text.split("\n")) {
@@ -165,15 +270,15 @@ export function presentGate(sub: string, text: string, isError: boolean, state: 
 		agent.push(...s.agent);
 	}
 	const ask = askOf(text, state);
-	return {
-		ok: !isError || ask !== undefined,
-		title: gateTitle(sub),
-		slug: state?.slug,
-		stageLine: state ? stageLine(state, cfg, facts) : undefined,
-		lines: trimBlank(lines),
-		ask,
-		agent,
-	};
+	const ok = !isError || ask !== undefined;
+	const view: GateView = { ...base, ok, slug: state?.slug ?? before?.slug, lines: trimBlank(lines), ask, agent };
+	if (state || before) {
+		view.head = reportHead(sub, view, before, state, text);
+		view.facts = state ? reportFacts(state, cfg, facts) : "";
+		view.stage = state ? state.stage : ok && before ? "done" : before?.stage;
+		view.steps = nextSteps(ask, state, cfg);
+	}
+	return view;
 }
 
 function trimBlank(lines: string[]): string[] {
@@ -189,7 +294,9 @@ export function viewGlyph(v: GateView): string {
 	return v.ok ? "✅" : "❌";
 }
 
+/** The header line: the report head when the result is about a flow, else `<glyph> <title>`. */
 export function viewHeader(v: GateView): string {
+	if (v.head) return v.head.replace(/\*\*|`/g, "");
 	return `${viewGlyph(v)} ${v.title}${v.ok || v.ask ? "" : " refused"}${v.slug ? ` · ${v.slug}` : ""}`;
 }
 
@@ -201,16 +308,26 @@ export function askLine(ask: string): string {
 
 /** Plain markdown of the user view — the /flow command's message and the fallback for hosts with no renderer. */
 export function renderPlain(v: GateView): string {
-	const out = [`**${viewHeader(v)}**`];
-	if (v.stageLine) out.push(v.stageLine);
+	const out = [v.head ?? `**${viewHeader(v)}**`];
+	if (v.head ? v.facts : v.stageLine) out.push((v.head ? v.facts : v.stageLine)!);
 	if (v.lines.length) out.push("", ...v.lines);
 	if (v.ask) out.push("", askLine(v.ask));
 	return out.join("\n");
 }
 
-/** The agent's copy: its original text, with the stage line it must open its report with. */
+/** The agent's copy: its original text, then the report skeleton the gate built — head and facts to paste,
+ *  and Next steps (a checkpoint's options, or what to write when there is no question). One shape for every
+ *  report, so the operator always reads which gate ran, where the stage went, and what they can say. */
 export function agentText(text: string, v: GateView): string {
-	return v.stageLine ? `${text}\n${AGENT_MARK}stage line for your report (paste as is): ${v.stageLine}` : text;
+	if (!v.head) return text;
+	const out = [text, `${AGENT_MARK}report head (paste as is): ${v.head}`];
+	if (v.facts) out.push(`${AGENT_MARK}report facts (paste as is, under the head): ${v.facts}`);
+	out.push(`${AGENT_MARK}then **Done:** — 1-4 bullets, outcomes in plain words`);
+	if (v.steps?.length) out.push(`${AGENT_MARK}then **Next steps:** — paste these bullets, your recommended one first in ***bold italic***:`, ...v.steps.map((x) => `${AGENT_MARK}  - ${x}`));
+	else if (v.ask) out.push(`${AGENT_MARK}then **Next steps:** — the answers to ${v.ask} as bullets (*verb* → what happens), your pick first in ***bold italic***, then "or say what to do differently"`);
+	else if (!v.ok) out.push(`${AGENT_MARK}then **Next steps:** — bullets: the ways to unblock it (*verb* → what happens), your pick first in ***bold italic***`);
+	else out.push(`${AGENT_MARK}then **Next steps:** — one bullet: *Continuing* → what you do next (no question; keep going)`);
+	return out.join("\n");
 }
 
 /** Flags only dev-flow's gates take. A generic CLI flag (`docker compose up -d --no-deps`, `gh pr merge --merge`)

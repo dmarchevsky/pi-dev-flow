@@ -150,8 +150,8 @@ No code edits before approval. Reads are always allowed.
      full page; shots never scroll; use a fresh `--user-data-dir` per UI
      state; caption planned behavior as planned; if a shot fights you twice,
      verify the state in the DOM and move on.
-5. **Ask Approve? and stop.** Report opening: **📝 plan · `<slug>`** (the
-   gate's stage line). A `--patch` / `--docs` flow: name the mode and the
+5. **Ask Approve? and stop.** Report: the gate's head and Next steps (ground
+   rules). A `--patch` / `--docs` flow: name the mode and the
    one-line change in the question — the answer grants the mode. Versioned project with playbook `version = ask`
    (the default): the same question asks the **release call** — a patch, minor or major release (propose one by
    the playbook's versioning rule) or merge unreleased. Only the kind is recorded, never a number: the gate counts

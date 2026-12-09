@@ -678,21 +678,26 @@ export async function stageFacts(root: string, state: FlowState, cfg: Config): P
 }
 
 /** A gate result as both readers need it: the agent's text (with its stage line) and the operator's view. */
-export async function presentRun(args: string[], root: string, key: string, res: RunResult): Promise<{ agent: string; view: GateView }> {
+/** The flow a gate call is about: the session's bound one, or the slug it names — read before the gate runs
+ *  (gateSubject → presentRun's `before`) so the report can say where the stage went, and after it. */
+export function gateSubject(args: string[], root: string, key: string): FlowState | null {
+	const sub = args[0] ?? "status";
+	if (!STAGE_LINE_GATES.has(sub) || !initiated(root)) return null;
+	const slugArg = args.slice(1).find((a) => !a.startsWith("--"));
+	return boundFeature(root, key) ?? (slugArg && validSlug(slugArg) ? readState(root, slugArg) : null);
+}
+
+export async function presentRun(args: string[], root: string, key: string, res: RunResult, before?: FlowState | null): Promise<{ agent: string; view: GateView }> {
 	const sub = args[0] ?? "status";
 	const cfg = initiated(root) ? loadProject(dfDir(root)).cfg : DEFAULTS;
-	let state: FlowState | null = null;
-	if (STAGE_LINE_GATES.has(sub) && initiated(root)) {
-		const slugArg = args.slice(1).find((a) => !a.startsWith("--"));
-		state = boundFeature(root, key) ?? (slugArg && validSlug(slugArg) ? readState(root, slugArg) : null);
-	}
+	const state = gateSubject(args, root, key);
 	let facts: StageFacts | undefined;
 	try {
 		facts = state ? await stageFacts(root, state, cfg) : undefined;
 	} catch {
 		facts = undefined;
 	}
-	const view = presentGate(sub, res.text, !!res.isError, state, cfg, facts);
+	const view = presentGate(sub, res.text, !!res.isError, state, cfg, facts, before === undefined ? state : before);
 	// gh#218: a session running an older build than the disk ships must hear it on every gate, not only at
 	// start and status — a fix already released never reached the session that needed it
 	let agent = agentText(res.text, view);
