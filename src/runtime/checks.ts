@@ -416,7 +416,7 @@ export async function devSlotCheck(o: GateCtx, state: FlowState): Promise<RunRes
 		`wait until ${slot.slug} is done with it`,
 	];
 	const held = `${portLabel(port)} is serving ${slot.slug} (stage ${other?.stage ?? "?"}${other?.pendingAsk ? `, waiting on ${other.pendingAsk}` : ""}, ${slot.head.slice(0, 7)}, deployed ${ago(slot.at)})`;
-	return { text: needsOperator(`${held} — this verify would replace it. Resources: ${res}.${caveat} Ask the operator which: ${opts.join(" | ")} — nothing was built or deployed yet.`, "Dev port?"), isError: true };
+	return { text: needsOperator(`${held} — this verify would replace it. Resources: ${res}.${caveat} Ask the operator which: ${opts.join(" | ")} — nothing was built or deployed yet. This answers only which stack to use — it does not record Verified?: after the deploy, flow verify asks Verified? over the running app.`, "Dev port?", "ask Dev port? in chat on its own (not Verified?), stop, and on their answer re-run flow verify --port=<n> or --replace — never with --confirmed"), isError: true };
 }
 
 /** Before a review deploy: bring the branch up to date with the default branch, so the operator reviews

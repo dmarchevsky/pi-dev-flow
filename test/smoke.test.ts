@@ -4656,6 +4656,34 @@ test("the post-Verified? warning leaves out the release-prep commit, even one th
 	assert.match(r.content[0].text, /re-run flow verify/);
 });
 
+test("Verified? recorded once is not re-answered over later commits with no operator message, reload or not (gh#310)", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	const branch: unknown[] = [{ type: "message", message: { role: "user" } }];
+	const ctx = { ...makeCtx(repo), sessionManager: { getBranch: () => branch, getSessionId: () => "sess-310", getSessionFile: () => undefined, getSessionDir: () => repo } };
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	await flow(["init", "--write", "# dev-flow\n\n## release\n\n```flow\nmerge = merge\n```\n"]);
+	trackPlaybook(repo);
+	await walkToImplement(flow, repo, "rv");
+	assert.match((await flow(["verify"])).content[0].text, /NEEDS-OPERATOR Verified\?/);
+	branch.push({ type: "message", message: { role: "user" } }); // the operator answers once
+	assert.match((await flow(["verify", "--confirmed"])).content[0].text, /verified/);
+	const wt = path.join(repo, ".dev-flow", "rv", "worktree");
+	writeFileSync(path.join(wt, "fix.js"), "// review fix\n");
+	commitWt(repo, "rv", "fix the review findings");
+	await flow(["check"]);
+	// a fresh extension (a reload) has no ledger: the persisted record alone refuses the self-grant
+	const pi2 = makePi();
+	const flow2 = (args: string[]) => pi2.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	const self = await flow2(["verify", "--confirmed"]);
+	assert.equal(self.isError, true);
+	assert.match(self.content[0].text, /NEEDS-OPERATOR Verified\? — no operator message since Verified\? was recorded over [0-9a-f]{7}/, self.content[0].text);
+	const asked = await flow2(["verify"]);
+	assert.match(asked.content[0].text, /re-verify over the review fixes[\s\S]*a standing yolo does not answer a re-verify/, asked.content[0].text);
+	branch.push({ type: "message", message: { role: "user" } });
+	assert.match((await flow2(["verify", "--confirmed"])).content[0].text, /re-verified \(confirmed by operator instruction\)/);
+});
+
 test("the flow tool refuses a --confirmed no operator message stands behind (gh#190)", async () => {
 	const pi = makePi();
 	const repo = makeRepo();

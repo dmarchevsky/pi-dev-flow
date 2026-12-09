@@ -277,6 +277,11 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 	if ("error" in verArg) return { text: `verify gate FAILED:\n- ${verArg.error}`, isError: true };
 	const foldErr = foldCallError(state!, verArg.choice);
 	if (foldErr) return { text: `verify gate FAILED:\n- ${foldErr}`, isError: true };
+	// gh#310: Verified? recorded once does not answer it again over a later tree — a --confirmed at pre-release needs an
+	// operator message after the last one was recorded (persisted, so a reload or a skipped bare call changes nothing)
+	const vm = state!.verifiedAtMessage;
+	if (flag("confirmed") && state!.stage === "pre-release" && vm && vm.key === sess.key && typeof sess.operatorMessages === "number" && sess.operatorMessages <= vm.users)
+		return { text: needsOperator(`no operator message since Verified? was recorded over ${state!.verifiedHead?.slice(0, 7) ?? "the reviewed tree"} — that answer covered that tree, not the commits since`, "Verified?", "run flow verify bare: it redeploys and asks Verified? over the fixes; ask it in chat, stop, and run flow verify --confirmed once the operator answers"), isError: true };
 	// the operator reviews the tree that ships: catch up with the default branch before anything runs
 	const caught = state!.stage === "implement" ? await catchUp(root, state!, cfg, flag("confirmed")) : { note: "" };
 	if ("text" in caught) return caught;
@@ -531,7 +536,7 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 				if (lines.length) since = ` — changed since Verified?: ${lines.slice(0, 8).join("; ")}${lines.length > 8 ? ` +${lines.length - 8}` : ""}`;
 			}
 			const stays = noDeploy ? "" : perFlowDev(cfg) ? " — the instance stays up until you answer, and is brought down on your answer" : " — the app stays up until you answer";
-			return { text: `${needsOperator(`${what}${reverify ? ` — a re-verify over the review fixes since ${state!.verifiedHead?.slice(0, 7) ?? "the last Verified?"}` : ""}${since}${drift}${steps}${deferNote}${stays}${vq ? ` — ${vq.ask}` : ""}`, "Verified?", `${noDeploy ? "check the change yourself first" : "look at the change in the running app yourself first (the playbook's self-check)"}${steps ? ", walking the plan's verify steps," : ""} then ask the operator Verified? in chat — show them the steps and where to look — and run flow verify --confirmed${vq ? ` ${vq.flags}` : ""} once they answer.${noDeploy ? "" : " Keep it running until they answer."}`)}\n${ran}` };
+			return { text: `${needsOperator(`${what}${reverify ? ` — a re-verify over the review fixes since ${state!.verifiedHead?.slice(0, 7) ?? "the last Verified?"} (always asked: a standing yolo does not answer a re-verify)` : ""}${since}${drift}${steps}${deferNote}${stays}${vq ? ` — ${vq.ask}` : ""}`, "Verified?", `${noDeploy ? "check the change yourself first" : "look at the change in the running app yourself first (the playbook's self-check)"}${steps ? ", walking the plan's verify steps," : ""} then ask the operator Verified? in chat — show them the steps and where to look — and run flow verify --confirmed${vq ? ` ${vq.flags}` : ""} once they answer.${noDeploy ? "" : " Keep it running until they answer."}`)}\n${ran}` };
 		}
 		const ok = await ui.confirm("Operator verification", `Verified? All checks green${cfg.commands.dev && !state!.docs ? `; dev deploy is up for review (${cfg.commands.dev})` : ""} \u2014 does it work?`);
 		if (!ok) {
