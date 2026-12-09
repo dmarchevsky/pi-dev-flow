@@ -378,8 +378,9 @@ export default function devFlow(pi: ExtensionAPI) {
 			// can talk to the agent while it waits, and the agent cannot see who answered. Gates answer with the
 			// chat word to ask instead; the /flow slash command (a human at the keyboard) keeps its dialogs.
 			// gh#190: --confirmed stands for the operator's chat answer — refuse it when no operator message came after the question
-			const users = operatorMessageCount((() => { try { return ctx.sessionManager?.getBranch(); } catch { return null; } })());
-			const selfGrant = grantCheck(params.args, sessionKey(ctx), users, grantLedger);
+			const branch = (() => { try { return ctx.sessionManager?.getBranch(); } catch { return null; } })();
+			const users = operatorMessageCount(branch);
+			const selfGrant = grantCheck(params.args, sessionKey(ctx), users, grantLedger, lastOperatorText(branch));
 			const before = gateSubject(params.args, root, sessionKey(ctx));
 			const res = selfGrant ? { text: selfGrant, isError: true } : await runFlow(params.args, root, NO_DIALOGS, sessFor(ctx, root), { ...finishReflectHook(id, ctx, root, signal, onUpdate), jira: jiraHooks(ctx, root) });
 			grantRecord(params.args, sessionKey(ctx), users, res, grantLedger);

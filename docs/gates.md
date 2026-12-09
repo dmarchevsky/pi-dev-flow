@@ -392,7 +392,8 @@ To drop an unreleased feature, use `flow abort` instead.
 
 - `flow status [slug]` shows where every feature stands. `--json` gives machine output.
 - `flow abort [slug]` drops a feature. Before approval, that removes it. After approval, it unbinds
-  the session and keeps the worktree, branch and state so nothing is lost.
+  the session and keeps the worktree, branch and state so nothing is lost. A written plan is not
+  dropped without your word (**Drop plan?**); answering Approve? with "drop" already is that word.
 - `flow abort [slug] --purge` removes what an aborted feature left: the worktree (uncommitted files
   included), the local branch and `.dev-flow/<slug>/`. It asks **Purge?** first and lists what would
   be lost. It never touches origin; a remote branch or open PR is named for you to remove.
