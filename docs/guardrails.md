@@ -105,12 +105,16 @@ In an initialized repo, the footer shows the bound feature:
 
 | Glyph | Means |
 |---|---|
-| 📝 🔨 🔍 🚀 | plan · implement · pre-release · release |
+| 📝 🔨 🔍 🚀 | plan · implement · pre-release · release (still publishing) |
+| 🏁 | released, finish owed: the worktree, branch and `.dev-flow/<slug>/` are still there until `flow finish` |
 | ⚡ 📚 🎱 | patch · docs · yolo mode |
 | 💬 | a checkpoint is waiting for your answer |
-| ⚠️ | a check is failing |
+| ⚠️ | a check is failing, or (with 🏁) finish stopped partway |
 
-An unbound session shows `💬 N flow(s) open` or `💬 no flows`. In pi-web, the footer is a chip you
+A finished flow has no glyph at all: finish removes its state, so it drops out of every list.
+
+An unbound session shows `💬 N flow(s) open` or `💬 no flows`, plus `· 🏁 N` when some of those flows only owe a
+finish. In pi-web, the footer is a chip you
 can click to see the other open flows. `flow status` spells all of it out.
 
 ## In pi-web

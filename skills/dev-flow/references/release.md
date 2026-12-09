@@ -32,7 +32,12 @@ it skips whatever the forge already shows as done:
   - A red CI you can't fix ends the turn: report it plainly ("stopped: … — say
     *go* to resume").
 
-Then [finish.md](finish.md): `flow finish`.
+Once the release is recorded, the same call goes straight on to finish when nothing is left for the
+operator first: the playbook lets Finish? answer itself (`finish` is not `always`), no release-stage `- [ ]`
+item is open, and the forge release did not fail. Its result follows the release record under
+`finish (run straight after the release)`. If that finish stops, the release still stands: the flow
+shows 🏁 (released, finish owed) and the next hint names why. Otherwise, or after a stop, see
+[finish.md](finish.md): `flow finish`.
 
 ### By hand (`publish = manual`, GitLab, self-hosted, no `gh`)
 

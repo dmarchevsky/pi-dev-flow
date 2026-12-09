@@ -163,6 +163,9 @@ import {
 	verifyGate,
 	versionTagGate,
 	widgetLines,
+	finishOwed,
+	hangingFlowFindings,
+	IDLE_FLOW_DAYS,
 	chipLabel,
 	writeGuard,
 	stageGuidance,
@@ -956,6 +959,48 @@ test("widgetLines: one lean line per OTHER flow — the chip label already is th
 	);
 	b.checks.test = { ok: false, at: "2026-01-01T10:00:00Z" };
 	assert.deepEqual(widgetLines(null, [b]), ["🔍 beta ⚡ 🎱 💬 · pre-release ⚠️"], "⚠️ rides on the flow's own failing checks");
+});
+
+test("finish owed: a released, unfinished flow shows 🏁 everywhere, never 🚀 nor nothing", () => {
+	const pub = { ...newState("pub", false), stage: "release" as const };
+	const rel = { ...newState("rel", false), stage: "release" as const, approvals: { release: "2026-12-01T10:00:00Z" } };
+	const plan = newState("plan", false);
+	assert.equal(finishOwed(pub), false, "still publishing: no release recorded");
+	assert.equal(finishOwed(rel), true);
+	assert.equal(finishOwed({ ...rel, aborted: "2026-12-02" }), false, "an aborted record is parked on the operator, not on a finish");
+	assert.deepEqual(statusFor(pub, 1), { text: "🚀 pub" }, "publishing keeps the rocket");
+	assert.deepEqual(statusFor(rel, 1), { text: "🏁 rel" }, "released, owing finish: the flag");
+	assert.equal(chipLabel(rel, 1), "🏁rel");
+	assert.deepEqual(widgetLines(null, [pub, rel]), ["🚀 pub · release", "🏁 rel · finish owed"], "the panel spells it out");
+	assert.deepEqual(statusFor(null, 3, [plan, pub, rel]), { text: "💬 3 flows open · 🏁 1" }, "the unbound count says how many only owe a finish");
+	assert.deepEqual(statusFor(null, 2, [plan, pub]), { text: "💬 2 flows open" }, "no owed finish, no tail");
+	assert.equal(chipLabel(null, 3, [plan, pub, rel]), "💬 3 open 🏁1", "the chip stays short");
+	const stopped = { ...rel, finishStopped: { at: "2026-12-01T11:00:00Z", reason: "worktree removal failed" } };
+	assert.deepEqual(statusFor(stopped, 1), { text: "🏁 rel ⚠️" }, "a finish that stopped flags ⚠️");
+	assert.equal(chipLabel(stopped, 1), "🏁⚠️rel");
+	assert.match(nextHint(stopped, buildConfig({})), /finish stopped \(worktree removal failed\) — fix that, then run flow finish again/, "the next session is told why");
+	assert.match(nextHint(rel, buildConfig({})), /run flow finish right away/);
+});
+
+test("hangingFlowFindings: released-but-unfinished flows with their age, and flows idle for weeks", () => {
+	const nowMs = Date.parse("2026-12-10T12:00:00Z");
+	const rel = { ...newState("rel", false), stage: "release" as const, approvals: { release: "2026-12-07T12:00:00Z" } };
+	const fresh = { ...newState("fresh", false), stage: "implement" as const };
+	const idle = { ...newState("idle", false), stage: "implement" as const };
+	const parked = { ...newState("parked", false), aborted: "2026-10-01" };
+	const out = hangingFlowFindings(
+		[
+			{ state: rel, changedMs: nowMs },
+			{ state: fresh, changedMs: nowMs - 2 * 86_400_000 },
+			{ state: idle, changedMs: nowMs - (IDLE_FLOW_DAYS + 1) * 86_400_000 },
+			{ state: parked, changedMs: nowMs - 90 * 86_400_000 },
+		],
+		nowMs,
+	);
+	assert.equal(out.length, 2, out.join("\n"));
+	assert.match(out[0], /^🏁 rel released 3d ago but never finished — .*flow use rel; flow finish/);
+	assert.match(out[1], /^idle \(implement\) idle 15d/);
+	assert.match(hangingFlowFindings([{ state: { ...rel, finishStopped: { at: "x", reason: "Finish? declined" } }, changedMs: nowMs }], nowMs)[0], /\(finish stopped: Finish\? declined\)/);
 });
 
 test("applyAnswer: dot paths, deletion, empty-object pruning", () => {

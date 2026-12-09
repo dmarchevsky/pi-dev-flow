@@ -1,7 +1,7 @@
 /** dev-flow runtime — The gate runner and the gates that do not ship anything. Moved out of extensions/dev-flow.ts as is (exports added). */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { type ReflectFinding, parseSpec, specErrors, specFlow, type ReflectOpenCheck, ALLOW_REWRITE, forcePushInvocation, guardBash, guardPath, foldCallError, skipsChecks, perFlowDev, tierOneChecks, approveGate, versionArg, playbookVersionChoice, releaseCallQuestion, describeVersionChoice, applicableItems, appendRoadmapItem, checklistHash, claimBlocks, doneItemCount, detectForge, gateHelpJson, healthProbe, parseMergeStyle, investigationBrief, pluginVersion, reflectProtocol, reflectUnfiledCount, reflectionNudges, reflectionRoutes, listFiles, needsOperator, newState, nextHint, openChecklistItems, releaseGate, roadmapDone, roadmapDrop, roadmapOpenCount, roadmapOpenRows, roadmapBriefFor, roadmapPick, roadmapTidy, statusJson, subst, sq, featureTmpDir, foreignWorktreeLinks, validSlug, verifyGate, STAGE_EMOJI, type ReflectTarget, type Config, type FlowState, parseRowIds, DF_GITIGNORE, thinBrief, thinBriefNote } from "../core.ts";
+import { type ReflectFinding, parseSpec, specErrors, specFlow, type ReflectOpenCheck, ALLOW_REWRITE, forcePushInvocation, guardBash, guardPath, foldCallError, skipsChecks, perFlowDev, tierOneChecks, approveGate, versionArg, playbookVersionChoice, releaseCallQuestion, describeVersionChoice, applicableItems, appendRoadmapItem, checklistHash, claimBlocks, doneItemCount, detectForge, gateHelpJson, healthProbe, parseMergeStyle, investigationBrief, pluginVersion, reflectProtocol, reflectUnfiledCount, reflectionNudges, reflectionRoutes, listFiles, needsOperator, newState, nextHint, openChecklistItems, releaseGate, roadmapDone, roadmapDrop, roadmapOpenCount, roadmapOpenRows, roadmapBriefFor, roadmapPick, roadmapTidy, statusJson, subst, sq, featureTmpDir, foreignWorktreeLinks, validSlug, verifyGate, stageGlyph, stageWord, type ReflectTarget, type Config, type FlowState, parseRowIds, DF_GITIGNORE, thinBrief, thinBriefNote } from "../core.ts";
 import { applyAnswers, buildDraft, doctorFindings, emptyFeatureDirs, ghostFeatureDirs, ghostInfo, lineDiff, loadProject, mdDigest, mdToConfig, parseAnswers, parseProjectMd, specsNamed } from "../projectmd.ts";
 import { linkedTag } from "../fold.ts";
 import { namesReleaseCall } from "./grants.ts";
@@ -681,7 +681,8 @@ export async function gateStatus(o: GateCtx): Promise<RunResult> {
 		const checks = Object.entries(st.checks).map(([k, v]) => `${k} ${v.ok ? "✓" : "✗"}`).join(" ");
 		const tags = [st.ui ? "ui" : "", st.patch ? "patch" : st.docs ? "docs" : "", st.specs === "openspec" && !st.patch && !st.docs ? (st.baseline ? "openspec baseline" : "openspec") : "", st.yolo ? "yolo" : "", st.noVersion ? "no-version" : ""].filter(Boolean);
 		const row = [
-			`${STAGE_EMOJI[st.stage]} ${st.stage}`,
+			`${stageGlyph(st)} ${stageWord(st)}`,
+			...(st.finishStopped && st.approvals.release ? ["⚠️ finish stopped"] : []),
 			...(tags.length ? [tags.join(", ")] : []),
 			...(checks ? [`checks ${checks}`] : []),
 			...(st.confirmations?.implement ? ["checklist ✓"] : []),
@@ -854,7 +855,7 @@ export async function gateDoctor(o: GateCtx): Promise<RunResult> {
 	const df = dfDir(root);
 	const loaded = loadProject(df);
 	const findings = doctorFindings(root, loaded.cfg, loaded.md);
-	findings.push(...(await gitConsistency(root, loaded.cfg)));
+	findings.push(...(await gitConsistency(root, loaded.cfg, o.sess.slug)));
 	const refl = readReflections(root);
 	const fold = await foldView(root, refl);
 	if (refl.length) {

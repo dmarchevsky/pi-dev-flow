@@ -16,7 +16,7 @@
  * The stage line is written here, from state, so it is the same every time — the model pastes it instead of
  * rebuilding glyphs and provenance marks from memory.
  */
-import { AGENT_MARK, applicableItems, checklistPending, NEEDS_OPERATOR, STAGE_EMOJI, type Config, type FlowState } from "./core.ts";
+import { AGENT_MARK, applicableItems, checklistPending, NEEDS_OPERATOR, stageGlyph, type Config, type FlowState } from "./core.ts";
 
 export { AGENT_MARK };
 
@@ -128,12 +128,15 @@ export function stageLine(state: FlowState, cfg: Config, f: StageFacts = {}): st
 		fields.push(merge ? `merge \`${merge}\` ✓playbook` : "merge `unset` ?");
 	}
 	if (stage === "release") {
-		fields.push(state.approvals.release ? "release `recorded` ✓" : "release `publishing` ~");
+		// recorded = released and owing flow finish (🏁): the worktree, branch and .dev-flow/<slug>/ go only at finish
+		fields.push(state.approvals.release ? "release `recorded` ✓ · finish `owed` ?" : "release `publishing` ~");
+		// why it stopped is the agent's to read (the next hint names it): the operator's line only says it did
+		if (state.approvals.release && state.finishStopped) fields.push("finish `stopped` ?");
 		if (state.forgeReleaseSkipped) fields.push("forge release `skipped` ?");
 	}
 	if (f.head && state.branch) fields.push(`\`${state.branch}@${f.head.slice(0, 7)}\``);
 	if (state.pendingAsk) fields.push(`waiting on you \`${state.pendingAsk}\` ?`);
-	return `**${STAGE_EMOJI[stage]} ${stage} · \`${state.slug}\`${marks ? ` ${marks}` : ""}** — ${fields.join(" · ")}`;
+	return `**${stageGlyph(state)} ${stage} · \`${state.slug}\`${marks ? ` ${marks}` : ""}** — ${fields.join(" · ")}`;
 }
 
 /** What the renderer and the /flow command show, plus the agent's own lines. */

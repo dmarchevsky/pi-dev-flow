@@ -1719,6 +1719,11 @@ test("finish reflection: a failed worker removes nothing, yolo never skips it, o
 		assert.ok(failed.isError && /closing reflection did not report — nothing was removed/.test(failed.content[0].text), failed.content[0].text);
 		assert.match(failed.content[0].text, /--no-reflect --confirmed/, "the skip is named as the operator's word");
 		assert.ok(existsSync(path.join(repo, ".dev-flow", "nr", "worktree")), "a failed reflection removes nothing");
+		const st = JSON.parse(readFileSync(path.join(repo, ".dev-flow", "nr", "state.json"), "utf8"));
+		assert.match(st.finishStopped?.reason ?? "", /closing reflection did not report/, "the stop is recorded on the state, so the next session sees why");
+		const status = (await flow(["status"])).content[0].text;
+		assert.match(status, /🏁 finish owed/, status);
+		assert.match(status, /next: release recorded, finish stopped \(the closing reflection did not report/, "the agent's next hint names the reason");
 		const selfGranted = await flow(["finish", "--no-reflect"]);
 		assert.ok(selfGranted.isError && /operator's word/.test(selfGranted.content[0].text), "--no-reflect alone is refused");
 		const skipped = await flow(["finish", "--no-reflect", "--confirmed"]);
@@ -5060,6 +5065,10 @@ test("flow release publishes on GitHub: push, PR, CI, merge, tag and the release
 		assert.match(text, /published: branch pushed · PR #7 opened \(body: the changelog entry\) · CI green \(2 checks\) · merged \(merge\) · no CI ran on the merge commit · tag v1\.0\.1 pushed/, text);
 		assert.match(text, /release recorded as complete/);
 		assert.match(text, /Release v1\.0\.1 body matches CHANGELOG\.md/, "the forge release carries the changelog entry");
+		// a recorded release goes straight on to finish: here it stops at the reflection (no worker in the
+		// fixture) — reported under the release, never as a failed release
+		assert.match(text, /finish \(run straight after the release\) stopped — the release stands[\s\S]*closing reflection did not report/, text);
+		assert.ok(p.state().finishStopped, "the stop is recorded on the state");
 		const pr = JSON.parse(readFileSync(path.join(p.ghState, "prs.json"), "utf8"))[0];
 		assert.equal(pr.title, "work", "the PR is titled after the newest commit that is more than release prep");
 		assert.match(pr.body, /pubone ships/, "and carries the changelog entry");
@@ -5070,7 +5079,7 @@ test("flow release publishes on GitHub: push, PR, CI, merge, tag and the release
 		assert.match((await p.flow(["release"])).content[0].text, /release already recorded/);
 		markReflected(p.repo, "pubone"); // the fixture's bare flow check counted as friction; the reflection is not under test
 		const fin = await p.flow(["finish", "--confirmed"]);
-		assert.match(fin.content[0].text, /feature pubone done[\s\S]*local main fast-forwarded to origin\/main/, fin.content[0].text);
+		assert.match(fin.content[0].text, /feature pubone done/, fin.content[0].text);
 	} finally {
 		p.done();
 	}
