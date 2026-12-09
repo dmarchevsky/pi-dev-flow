@@ -4,6 +4,8 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.116.0] - 2026-12-09
+
 ### Fixed
 - **An operator's answer is no longer spent by a work refusal** (gh#338). A `--confirmed` call that a gate refused for its work ("release gate FAILED: … re-run with --no-marker-check on the operator's word") re-armed the question, so after the fix the same answer was refused and asked again. Only a real question re-arms it now.
 - **Verified? is not re-answered over later commits** (gh#310). After one Verified?, `flow verify --confirmed` was accepted over every later head with no new operator message, and each one was recorded as the operator's answer. At pre-release a `--confirmed` now needs an operator message after the last Verified?. This holds across a reload, and a bare `flow verify` re-asks over the fixes.
