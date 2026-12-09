@@ -541,7 +541,7 @@ export default function devFlow(pi: ExtensionAPI) {
 						});
 					})()
 				: buildWorkerBrief({
-						op: wop, slug: st.slug, workDir: work,
+						op: wop, slug: st.slug, workDir: work, tools: WORKER_TOOLS[wop], budgetMin,
 						planFile: ((f) => (existsSync(f) ? f : null))(planMainFile(root, st)),
 						defaultBranch: cfg.defaultBranch,
 						commits: await git(`git log --oneline ${sq(cfg.defaultBranch)}..HEAD`),

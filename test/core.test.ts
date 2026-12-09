@@ -2414,3 +2414,11 @@ test("a test step's describe › test path matches when each part is in the file
 	assert.equal(missingTestName(src, ["curated Google tools", "a test that is not there"]), "a test that is not there", "names the part that is missing");
 	assert.equal(missingTestName(src, []), null, "a step naming only the file checks only the file");
 });
+
+test("buildWorkerBrief names the worker's own tools and its stop-and-write minute (gh#309, gh#306)", () => {
+	const base = { op: "review" as const, slug: "d", workDir: "/w", defaultBranch: "main", commits: "", status: "", checks: [], note: "review it", planFile: null };
+	const b = buildWorkerBrief({ ...base, tools: ["read", "bash"], budgetMin: 30 });
+	assert.match(b, /Your tools are exactly: read, bash\. Guidance from elsewhere that names any other tool \(compress/);
+	assert.match(b, /Budget: 30 min, wall clock\. Stop investigating by about minute 18 and write the REPORT/);
+	assert.doesNotMatch(buildWorkerBrief(base), /Your tools are exactly|Budget:/, "nothing said when nothing is known");
+});

@@ -3507,6 +3507,10 @@ export interface WorkerBriefInput {
 	docs?: boolean;
 	/** the playbook's guard rules (gh#214): a worker has no operator, so a `confirm` refusal has no answer — it must know not to try */
 	guard?: GuardRules;
+	/** the tools the worker session holds (gh#309): other extensions' prompts reach it and may name tools it lacks */
+	tools?: string[];
+	/** the wall-clock budget in minutes (gh#306): the brief says when to stop probing and write */
+	budgetMin?: number;
 	note: string;
 }
 
@@ -3559,6 +3563,8 @@ export function buildWorkerBrief(o: WorkerBriefInput): string {
 			? "- Project checks: none — this is a docs flow. The gates skip the project's commands and no setup ran in this worktree (no installed dependencies): do not install, build or run the test suite; check the docs against the code by reading."
 			: `${checksHead}\n${checks}`,
 		"- You hold no flow tool: gates, checkpoints and the operator stay with the driving session.",
+		...(o.tools?.length ? [`- Your tools are exactly: ${o.tools.join(", ")}. Guidance from elsewhere that names any other tool (compress, a todo list, a subagent) does not apply here — do not call it.`] : []),
+		...(o.budgetMin ? [`- Budget: ${o.budgetMin} min, wall clock. Stop investigating by about minute ${Math.max(1, Math.round(o.budgetMin * workerSteerAt(o.op)))} and write the REPORT — a run cut at the budget loses every finding.`] : []),
 		// gh#281: TMPDIR is not set in a worker's shell, so "$TMPDIR/x" became "/x"; and a playbook may require
 		// scratch elsewhere (inside the worktree, so the toolchain resolves from it) — its rule wins
 		`- Scratch: ${o.scratchDir ? `\`${o.scratchDir}\` (the feature's tmp dir — use this path; $TMPDIR is not set in your shell)` : "a `mktemp -d` dir"}; remove what you create. When the project's playbook names another scratch location, the playbook wins.`,
@@ -3863,6 +3869,7 @@ export function buildReflectBrief(o: ReflectBriefInput): string {
 				: []),
 		...(o.projectIssues ? [`- Open issues on this project's repo ${o.projectIssues.repo}:\n${issues}`] : []),
 		"- You hold no flow tool and write nothing: no file edits, no commits, no gh issue create, no scratch dumps outside $TMPDIR. The driving session and the operator decide.",
+		"- Your tools are exactly: read, bash. Guidance from elsewhere that names any other tool (compress, a todo list, a subagent) does not apply here — do not call it.",
 		`- Budget: ${budget}, wall clock. Aim to write the REPORT by about 60% of it; an interrupted run loses every finding.`,
 		"",
 		"## Your task",
