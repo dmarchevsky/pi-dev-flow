@@ -86,7 +86,16 @@ is an OpenSpec change in `plan/` instead of plan.md, and Approve? checks it inst
 - Verify steps name requirements by their `### Requirement:` name in quotes: `look "Theme
   selection": …`. Every ADDED and MODIFIED requirement needs a step. Steps carry no `[ ]` box.
 - `openspec validate --strict` runs over the change against the main checkout's baseline, in a
-  scratch copy. Its findings refuse the gate. A CLI that cannot run refuses too.
+  scratch copy. Its findings refuse the gate. A CLI that cannot run refuses too. `flow spec check`
+  runs the same checks at any stage without asking or recording anything.
+- A delta spec may carry **context sections** (`## Purpose`, `## Where it lives` or any other
+  `## <heading>` that is not a requirement delta). They never reach the CLI, which drops them;
+  `flow spec sync` writes each over the baseline section of the same name. A new capability needs a
+  `## Purpose`. A change can carry only context sections, to fix stale prose.
+- Each new capability is named in the Approve? output, along with the existing capabilities whose
+  names share a word with it, so the operator can say whether it belongs in one of those.
+- `tasks.md` holds the work only: a task naming the changelog, the version, `flow spec sync` or the
+  release is refused, since the gates own those and the task could not be ticked before pre-release.
 - Mockups are embedded in `design.md`.
 - Requirements are recorded as approved under `<capability>/<name>`, and a reworded block counts as
   changed at Verified?.
@@ -190,13 +199,17 @@ probes on the current tree and asks Verified? again. A standing yolo never answe
 
 ## spec: the OpenSpec baseline
 
-`flow spec [slug]` · `flow spec sync [slug]` — OpenSpec flows only.
+`flow spec [slug]` · `flow spec check [slug]` · `flow spec sync [slug]` — OpenSpec flows only.
 
 - `flow spec` says whether the change is folded into the baseline, and whether it moved since.
+- `flow spec check` runs what Approve? would over the change and records nothing: the dry run.
 - `flow spec sync` (implement or pre-release) restores the worktree's `openspec/specs/` from the
   default branch, folds the change's deltas in with `openspec archive`, and commits the result as
   `spec: fold <slug> into the OpenSpec baseline`. The change itself is never committed: the staged
-  and archived copies under `openspec/changes/` are removed.
+  and archived copies under `openspec/changes/` are removed. The delta specs' context sections are
+  written over the baseline's own sections of the same name in the same commit.
+- The fold stands until a delta spec or `.openspec.yaml` changes. Ticking a task or rewording the
+  proposal or design afterwards doesn't ask for another sync.
 - It refuses while `tasks.md` has an unticked task (`openspec archive --yes` would fold over it
   with only a warning). Tick what landed; remove or park what won't. `flow verify` lists the open
   tasks in the Verified? question.

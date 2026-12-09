@@ -11,7 +11,11 @@ note). Other sessions' worktrees are theirs.
    injected at stage start.
 2. **Commit as you go** — small reviewable commits. `flow verify` refuses a
    branch with no commit (except a release-only flow: a versioned project
-   whose code is already on main, unreleased since the last tag).
+   whose code is already on main, unreleased since the last tag). OpenSpec
+   flow: tick the task in `.dev-flow/<slug>/plan/tasks.md` in the same step
+   as the commit that lands it — not in a batch at the end (`flow check`
+   shows the count; `flow spec sync` refuses an open box). A ticked box
+   leaves the fold standing; only a changed delta spec asks for it again.
 3. **Write tests as you go.** Scratch files go in `$TMPDIR` / `mktemp` (it is
    `.dev-flow/<slug>/tmp/`, removed at finish) — never a hard-coded `/tmp/...`.
 4. `flow check` runs every tier-1 check (test, health with seeded data, named

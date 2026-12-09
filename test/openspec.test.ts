@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DEFAULTS, baselineStray, noDeployPath, thinBrief, describeItem, openspecBashGuard, openspecSetupGuard, openspecWriteGuard, parseVerifyItem, prepOnlyChange, specDrift } from "../src/core.ts";
-import { bundleChange, changeErrors, openTasksNote, taskProgress, changeSpecReqs, parseDelta, renderChange, resolveReqRef, changeReqs } from "../src/openspec.ts";
+import { bundleChange, changeErrors, openTasksNote, taskProgress, changeSpecReqs, parseDelta, renderChange, resolveReqRef, changeReqs, applyContext, changeContext, cliChange, foldFiles, newCapabilities, prepTasks, splitContext } from "../src/openspec.ts";
 import { change } from "./helpers/spec.ts";
 
 test("parseDelta reads ADDED, MODIFIED, REMOVED and RENAMED blocks and counts scenarios; fenced code does not count", () => {
@@ -157,4 +157,70 @@ test("task progress counts tasks.md boxes outside fences; nested image refs rend
 	assert.match(md, /!\[dark\]\(mockups\/dark\.png\)/);
 	assert.match(md, /!\[x\]\(https:\/\/e\.com\/a\.png\)/);
 	assert.match(md, /!\[up\]\(\.\.\/\.\.\/\.\.\/out\.png\)/, "a ref leaving plan/ is left as written");
+});
+
+test("splitContext lifts ## Purpose and ## Where it lives out of a delta spec; the deltas, and fenced code, stay for the CLI", () => {
+	const md = ["## Purpose", "", "What it is for.", "", "## Where it lives", "", "- `a.ts`", "```", "## Not a heading", "```", "", "## ADDED Requirements", "", "### Requirement: X", "The app SHALL x.", ""].join("\n");
+	const { context, rest } = splitContext(md);
+	assert.deepEqual(context.map((c) => c.heading), ["Purpose", "Where it lives"]);
+	assert.match(context[1].body, /`a\.ts`[\s\S]*## Not a heading/);
+	assert.doesNotMatch(rest, /Purpose|Where it lives/);
+	assert.match(rest, /## ADDED Requirements[\s\S]*### Requirement: X/);
+	const files = { "specs/a/spec.md": md, "proposal.md": "## Why\n\n## Purpose\n" };
+	assert.equal(cliChange(files)["proposal.md"], files["proposal.md"], "only delta specs are split");
+	assert.deepEqual([...changeContext(files).keys()], ["a"]);
+});
+
+test("applyContext rewrites the baseline section of the same name, inserts a missing one before ## Requirements, and leaves the rest", () => {
+	const base = ["# a", "", "## Purpose", "", "Old purpose.", "", "## Requirements", "", "### Requirement: X", "The app SHALL x.", "", "#### Scenario: s", "- **WHEN** a", "- **THEN** b", ""].join("\n");
+	const out = applyContext(base, [
+		{ heading: "Purpose", body: "New purpose." },
+		{ heading: "Where it lives", body: "- `b.ts`" },
+	]);
+	assert.match(out, /## Purpose\n\nNew purpose\.\n\n## Where it lives\n\n- `b\.ts`\n\n## Requirements\n\n### Requirement: X/);
+	assert.doesNotMatch(out, /Old purpose/);
+	assert.match(out, /#### Scenario: s\n- \*\*WHEN\*\* a\n- \*\*THEN\*\* b\n$/);
+	// a second fold of the same section replaces it, never duplicates it
+	assert.equal(applyContext(out, [{ heading: "where it lives", body: "- `c.ts`" }]).match(/^## /gm)?.length, 3);
+});
+
+test("the fold digest reads the delta specs and .openspec.yaml, not tasks, proposal or design", () => {
+	const files = change();
+	assert.deepEqual(Object.keys(foldFiles(files)).sort(), [".openspec.yaml", "specs/ui-theme/spec.md"]);
+});
+
+test("Approve? refuses release prep in tasks.md, ticked or not; ordinary work that mentions a version passes", () => {
+	const files = change();
+	files["tasks.md"] = files["tasks.md"].replace("- [ ] 1.1 Add the toggle and verify with a test", "- [ ] 1.1 Add the toggle\n- [x] 1.2 Add the `## [Unreleased]` CHANGELOG entry\n- [ ] 1.3 Run flow spec sync\n- [ ] 1.4 Show the server version in About");
+	assert.deepEqual(prepTasks(files), ["1.2 Add the `## [Unreleased]` CHANGELOG entry", "1.3 Run flow spec sync"]);
+	assert.ok(changeErrors(files).errors.some((e) => /tasks\.md holds release prep — "1\.2 Add the/.test(e) && /1\.3 Run flow spec sync/.test(e) && !/1\.4/.test(e)), changeErrors(files).errors.join("\n"));
+});
+
+test("a change of context sections only (stale prose) needs no requirement delta and its steps name none", () => {
+	const files = change();
+	files["specs/ui-theme/spec.md"] = "## Where it lives\n\n- `web/src/theme.ts`\n";
+	files["tasks.md"] = files["tasks.md"].replace(/- look "Theme selection": it works/, "- look: the spec reads right");
+	assert.deepEqual(changeErrors(files).errors, []);
+});
+
+test("newCapabilities names a capability the baseline lacks, with the existing ones that share a word", () => {
+	const files = { "specs/conversation-deletion/spec.md": "", "specs/skill-scopes/spec.md": "", "specs/image-transcript/spec.md": "" };
+	assert.deepEqual(newCapabilities(files, ["conversation-transcript", "skill-scopes", "image-generation", "ui-layout"]), [
+		{ cap: "conversation-deletion", near: ["conversation-transcript"] },
+		{ cap: "image-transcript", near: ["conversation-transcript", "image-generation"] },
+	]);
+});
+
+test("the openspec bash guard: the repo's openspec/ is dev-flow's, a scratch tree's is not, and a writer's --help is a read", () => {
+	const roots = ["/repo", "/repo/.dev-flow/x/worktree"];
+	assert.ok(openspecBashGuard("cp -r plan openspec/changes/x", roots));
+	assert.ok(openspecBashGuard("cp -r plan/. ./openspec/changes/x/", roots));
+	assert.ok(openspecBashGuard("cp a /repo/.dev-flow/x/worktree/openspec/specs/a/spec.md", roots));
+	assert.ok(openspecBashGuard("echo x > $PWD/openspec/specs/a/spec.md", roots));
+	assert.equal(openspecBashGuard("mkdir -p /tmp/osv/openspec/changes/x && cp -r plan/. /tmp/osv/openspec/changes/x/", roots), null);
+	assert.equal(openspecBashGuard('S=$(mktemp -d); mkdir -p "$S/openspec/changes/x"', roots), null);
+	assert.equal(openspecBashGuard("mkdir -p .dev-flow/x/openspec-stage/openspec/changes/x", roots), null);
+	assert.equal(openspecBashGuard("openspec new --help", roots), null);
+	assert.equal(openspecBashGuard("openspec instructions apply -h", roots), null);
+	assert.match(openspecBashGuard("openspec new change x", roots) ?? "", /plan/);
 });

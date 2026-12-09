@@ -87,17 +87,27 @@ No code edits before approval. Reads are always allowed.
    `.dev-flow/<slug>/plan/` (never in git; Jira holds a copy). Read the
    baseline first: `openspec list --specs`, then `openspec show <cap> --type
    spec` for each capability the change touches. Reuse a capability's exact
-   path; never edit `openspec/specs/` (refused: `flow spec sync` folds the
-   change in at pre-release). The files:
+   path, and put a requirement an existing spec already frames there as an
+   `ADDED` block rather than in a new capability beside it (Approve? names
+   every new capability and the close ones, for the operator to judge);
+   never edit `openspec/specs/` (refused: `flow spec sync` folds the change
+   in at pre-release). The change is never under `openspec/changes/`, so
+   `openspec show|validate <slug>` cannot see it: `flow spec check` runs what
+   Approve? will (dev-flow's checks and `openspec validate --strict` against
+   the baseline) and records nothing — never stage a copy by hand. The files:
    ````
    .openspec.yaml        schema: spec-driven   (skip_specs: true = no behavior change, no delta)
    proposal.md           # <title>, ## Why, ## What Changes, ## Capabilities, ## Impact, ## Out of scope
-   specs/<cap>/spec.md   ## Purpose (new capability only), then
+   specs/<cap>/spec.md   ## Purpose (required for a new capability), ## Where it lives,
+                         … (context sections: optional for an existing capability,
+                         each written over the baseline's section of that name), then
                          ## ADDED|MODIFIED|REMOVED|RENAMED Requirements
                          ### Requirement: <name>   — one behavior, SHALL/MUST, ≤500 chars
                          #### Scenario: <name>     — - **WHEN** … / - **THEN** …  (≥1 each)
    design.md             ## Context, ## Decisions (= approach, evidence), ## Risks / Trade-offs, mockup embeds
-   tasks.md              ## 1. <group> / - [ ] 1.1 <task + how it is verified> …, then
+   tasks.md              ## 1. <group> / - [ ] 1.1 <task + how it is verified> …
+                         (the work only — no changelog, version, spec sync or release
+                         task: the gates own those, and Approve? refuses them), then
                          ## Verify
                          ```flow-verify
                          deploy = app
@@ -114,7 +124,14 @@ No code edits before approval. Reads are always allowed.
      REMOVED: `**Reason**` and `**Migration**`. RENAMED: `- FROM: ### Requirement: a`
      / `- TO: ### Requirement: b`.
    - Approve? runs dev-flow's checks and `openspec validate --strict` over the
-     change against the main checkout's baseline; fix what either names.
+     change against the main checkout's baseline; fix what either names
+     (`flow spec check` shows it first). A requirement's text stays under
+     500 characters: the detail goes in its scenarios.
+   - The baseline's prose is folded too: when the change makes a capability's
+     `## Purpose` or `## Where it lives` wrong (a renamed env var, a moved
+     file), write the corrected section into that capability's delta spec —
+     the whole section, as it should read. A change that fixes only prose
+     carries just those sections and no requirement delta.
    - Every revision rewrites, never appends — as for plan.md.
    - **Baseline capture** (`flow start <slug> --baseline`; the start gate
      seeds the proposal): the baseline starts empty in an existing codebase,

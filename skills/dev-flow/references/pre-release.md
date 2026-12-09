@@ -24,8 +24,13 @@ and settle the scheme with the operator; never invent one.
    - **OpenSpec project**: `flow spec sync` folds the change's deltas into
      the worktree's `openspec/specs/` (from the default branch's baseline,
      with `openspec archive`) and commits it — the baseline ships with the
-     feature. Run it again after any edit to the change; `flow release`
-     refuses a change that moved since. It refuses while `tasks.md` has
+     feature. Run it again after any edit to a delta spec; `flow release`
+     refuses a fold whose delta specs moved since (ticking a task or
+     rewording the proposal does not count). The docs this step updates
+     include the baseline's own prose: a `## Purpose` or `## Where it lives`
+     the change made wrong is corrected by writing the section into the
+     capability's delta spec, which the fold writes over the baseline's.
+     It refuses while `tasks.md` has
      an unticked task: tick what landed; a task that won't land in this
      flow is removed (or parked with `flow roadmap add`) with the
      operator's word. Never edit `openspec/specs/` by hand.
