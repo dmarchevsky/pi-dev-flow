@@ -4699,7 +4699,7 @@ test("Verified? recorded once is not re-answered over later commits with no oper
 	assert.match((await flow2(["verify", "--confirmed"])).content[0].text, /re-verified \(confirmed by operator instruction\)/);
 });
 
-test("a playbook with no version file releases bare as merge-unreleased: the Unreleased entry stays (gh#304)", async () => {
+test("a playbook with no version file releases bare with its entry under Unreleased: nothing to fold it under (gh#304)", async () => {
 	const pi = makePi();
 	const repo = makeRepo();
 	const ctx = makeCtx(repo);
@@ -4714,7 +4714,6 @@ test("a playbook with no version file releases bare as merge-unreleased: the Unr
 	const rel = await flow(["release", "--confirmed"]);
 	assert.doesNotMatch(rel.content[0].text, /fold them under|vnew|new heading/, rel.content[0].text);
 	assert.match(rel.content[0].text, /release approved/, rel.content[0].text);
-	assert.equal(JSON.parse(readFileSync(path.join(repo, ".dev-flow", "nv", "state.json"), "utf8")).noVersion, true);
 });
 
 test("flow <gate> --help prints that gate's usage and runs nothing (gh#307)", async () => {

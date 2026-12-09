@@ -861,7 +861,7 @@ export function preReleaseGate(state: FlowState, cfg: Config, prep: ReleasePrep)
 				if (prep.manifestVersion && !entry)
 					errs.push(`${prep.changelog.file} has no entry heading for version ${prep.manifestVersion} — add the heading (a mention in prose or a link is not an entry)`);
 				// the touched and fold proofs are about the release's own entry: a project with no version to
-				// tag has no entry to prepare, so it keeps the old contract (nothing pending under Unreleased)
+				// tag has no entry to prepare — and no heading to fold Unreleased under, so its entries stay there (gh#304)
 				if (prep.manifestVersion && prep.changelogChanged === false)
 					errs.push(`${prep.changelog.file} is unchanged on this branch — a release must prepare its entry in this branch, not inherit one`);
 				const base = prep.changelogBase;
@@ -870,7 +870,7 @@ export function preReleaseGate(state: FlowState, cfg: Config, prep: ReleasePrep)
 					if (dropped.length)
 						errs.push(`${prep.changelog.file} drops ${dropped.length} Unreleased entr${dropped.length === 1 ? "y" : "ies"} from the ${base.source} under ${prep.manifestVersion ? `the ${prep.manifestVersion} heading` : "this release's version heading"} — folding means moving them in as they are (reword afterwards, or skip with --no-fold-check):\n  ${dropped.slice(0, 5).join("\n  ")}${dropped.length > 5 ? `\n  …(${dropped.length - 5} more)` : ""}`);
 				}
-				if (unreleasedPending(prep.changelog.content))
+				if (cfg.versioning.file && unreleasedPending(prep.changelog.content))
 					errs.push(`${prep.changelog.file} still has entries under Unreleased — fold them under ${prep.manifestVersion ? `the ${prep.manifestVersion} heading` : "this release's version heading"} before releasing (they were left by --no-version flows)${unversionedAlt(state)}`);
 			}
 		}
