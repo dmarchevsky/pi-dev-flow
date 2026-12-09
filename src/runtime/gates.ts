@@ -1108,5 +1108,5 @@ export async function gateAbort(o: GateCtx): Promise<RunResult> {
 	// the scratch dir is the bound session's working junk — it does not outlive the binding
 	rmSync(featureTmpDir(dfDir(root), target), { recursive: true, force: true });
 	if (st?.worktree) { st.aborted = now(); writeState(root, st); } // the doctor skips the removed worktree for stamped states (gh#138)
-	return { text: `session unbound from ${target}; state stays at .dev-flow/${target}/` + (st?.aborted ? " (marked aborted — the doctor leaves it alone once you clean the worktree up)" : "") + (st?.worktree ? `\nto remove the worktree, branch and feature folder: ask the operator, then flow abort ${target} --purge --confirmed on their word` : "") };
+	return { text: `session unbound from ${target}; state stays at .dev-flow/${target}/` + (st?.aborted ? " (marked aborted — the doctor leaves it alone once you clean the worktree up)" : "") + (st ? `\nto remove ${st.worktree && existsSync(path.resolve(root, st.worktree)) ? "the worktree, branch and feature folder" : "the branch and feature folder (the worktree is already gone)"}: ask the operator, then flow abort ${target} --purge --confirmed on their word` : "") };
 }

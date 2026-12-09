@@ -15,7 +15,7 @@ import { JiraClient } from "../jira/client.ts";
 import type { FetchLike } from "../jira/mcp.ts";
 import { type Relay, answeringStatus, classifyActivity, commentLeadHtml, commentTailHtml, escHtml, formatComment, issueBrief, shouldMirror, slugFromIssue } from "../jira/sync.ts";
 import { AGENT_MARK } from "../present.ts";
-import { dfDir, featDir, flagValue, now, readRoadmap, readState, roadmapFile, sh, tail, unfinishedStates, worktreeAbs, writeState } from "./base.ts";
+import { dfDir, featDir, flagValue, now, playbookTarget, readRoadmap, readState, roadmapFile, sh, tail, unfinishedStates, worktreeAbs, writeState } from "./base.ts";
 import type { RunResult } from "./checks.ts";
 import { bundleChange } from "../openspec.ts";
 import { changeDigest } from "./openspec.ts";
@@ -58,7 +58,7 @@ const DEFAULT_SKIP_TYPES = /^(sub-?task|epic)$/i;
 
 /** `flow jira init [--site=] [--project=KEY] [--types=A,B] [--map=Type.stage=Status[|Status]]… [--mirror=asks|all] [--confirmed]`
  *  — one question at a time: login, project, issue types, then the status mapping preview; --confirmed writes it. */
-export async function gateJiraInit(root: string, cfg: Config, rest: string[], flag: (n: string) => boolean): Promise<RunResult> {
+export async function gateJiraInit(root: string, cfg: Config, rest: string[], flag: (n: string) => boolean, bound: string | null = null): Promise<RunResult> {
 	const siteArg = flagValue(rest, "site");
 	const creds = loadCreds(siteArg ?? cfg.jira?.site, jiraSeams.env ?? process.env, jiraSeams.credsFile ?? credsPath());
 	if (!creds) return { text: needsOperator(noCreds(siteArg ?? cfg.jira?.site), "Jira login?", "ask the operator to run /flow jira login (never ask them to paste the token into the chat); once they say it is done, re-run flow jira init"), isError: true };
@@ -166,19 +166,27 @@ export async function gateJiraInit(root: string, cfg: Config, rest: string[], fl
 			),
 			isError: true,
 		};
-	const mdFile = path.join(dfDir(root), "project.md");
+	// gh#352: inside a docs or patch flow the block goes into that flow's worktree copy and rides its PR
+	const target = playbookTarget(root, bound);
+	if ("error" in target) return { text: `jira init FAILED:\n- ${target.error}`, isError: true };
+	const mdFile = target.file;
 	const text = setJiraBlock(readFileSync(mdFile, "utf8"), next);
 	const parsed = parseProjectMd(text);
 	if (parsed.hard.length) return { text: `refusing to write project.md — the result would not parse:\n- ${parsed.hard.join("\n- ")}`, isError: true };
-	copyFileSync(mdFile, `${mdFile}.bak`);
+	if (!target.inWorktree) copyFileSync(mdFile, `${mdFile}.bak`);
 	writeFileSync(mdFile, text);
-	const dirty = await sh("git status --porcelain", root);
-	const onlyPlaybook = dirty.ok && dirty.out.trim().split("\n").every((l) => l.trim().endsWith(" .dev-flow/project.md"));
-	const tracked = (await sh("git ls-files --error-unmatch .dev-flow/project.md", root)).ok;
-	let note = "flow-jira block written to .dev-flow/project.md ## global (previous copy kept as project.md.bak)";
-	if (tracked && onlyPlaybook) {
-		const commit = await sh(`git add .dev-flow/project.md && DEV_FLOW_ALLOW_MAIN=1 git commit -q -m ${sq(`playbook: jira sync with ${project}`)}`, root);
-		note += commit.ok ? " — committed as a playbook chore" : ` — commit failed (${tail(commit.out)}); commit it yourself`;
+	let note = `flow-jira block written to ${mdFile} ## global${target.inWorktree ? ` — ${bound}'s worktree copy, so it ships with that flow's PR` : " (previous copy kept as project.md.bak)"}`;
+	if (target.inWorktree) {
+		const commit = await sh(`git add -f .dev-flow/project.md && git commit -q -m ${sq(`playbook: jira sync with ${project}`)} -- .dev-flow/project.md`, target.cwd);
+		note += commit.ok ? ` — committed on ${bound}'s branch` : ` — commit failed (${tail(commit.out)}); commit it on the branch yourself`;
+	} else {
+		const dirty = await sh("git status --porcelain", root);
+		const onlyPlaybook = dirty.ok && dirty.out.trim().split("\n").every((l) => l.trim().endsWith(" .dev-flow/project.md"));
+		const tracked = (await sh("git ls-files --error-unmatch .dev-flow/project.md", root)).ok;
+		if (tracked && onlyPlaybook) {
+			const commit = await sh(`git add -f .dev-flow/project.md && DEV_FLOW_ALLOW_MAIN=1 git commit -q -m ${sq(`playbook: jira sync with ${project}`)}`, root);
+			note += commit.ok ? " — committed as a playbook chore" : ` — commit failed (${tail(commit.out)}); commit it yourself`;
+		}
 	}
 	return { text: `${head}, project ${project}\n${table}\n${note}\nJira sync is on: flow start --jira=<KEY> starts a flow from an issue; flow jira link <KEY> links the bound flow.` };
 }
@@ -1044,7 +1052,7 @@ export async function gateJira(root: string, cfg: Config, rest: string[], flag: 
 	const [verb = "status", ...more] = rest;
 	switch (verb) {
 		case "init":
-			return gateJiraInit(root, cfg, more, flag);
+			return gateJiraInit(root, cfg, more, flag, bound);
 		case "login":
 			return { text: "flow jira login is the operator's: they type /flow jira login [site] — it asks for the email and API token in a dialog, so the token never passes through the chat", isError: true };
 		case "status": {

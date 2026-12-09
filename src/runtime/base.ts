@@ -203,7 +203,7 @@ export async function writePlaybookMergePolicy(root: string, style: string): Pro
 	const tracked = (await sh("git ls-files --error-unmatch .dev-flow/project.md", root)).ok;
 	let note = `merge = ${style} written to .dev-flow/project.md (${ins.where}; previous copy kept as project.md.bak)`;
 	if (tracked && onlyPlaybook) {
-		const commit = await sh(`git add .dev-flow/project.md && DEV_FLOW_ALLOW_MAIN=1 git commit -q -m ${sq(`playbook: merge policy = ${style}`)}`, root);
+		const commit = await sh(`git add -f .dev-flow/project.md && DEV_FLOW_ALLOW_MAIN=1 git commit -q -m ${sq(`playbook: merge policy = ${style}`)}`, root);
 		note += commit.ok ? " — committed as a playbook chore" : ` — commit failed (${tail(commit.out)}); commit it yourself`;
 	} else note += `. ${GIT_TRACK_NOTE}`;
 	return { note };
@@ -513,6 +513,18 @@ export function worktreeAbs(root: string, state: FlowState): string | null {
 	return state.worktree ? path.resolve(root, state.worktree) : null;
 }
 
+/** Where a gate that rewrites the playbook writes it (gh#352): the bound docs or patch flow's own worktree copy, so
+ *  the change rides that flow's PR; the main checkout's copy when no flow is bound. Bound to any other flow, a
+ *  playbook change is refused here — it belongs in a docs flow, and the main checkout stays clean mid-flow. */
+export function playbookTarget(root: string, bound: string | null): { file: string; cwd: string; inWorktree: boolean } | { error: string } {
+	const main = { file: path.join(dfDir(root), "project.md"), cwd: root, inWorktree: false };
+	const st = bound ? readState(root, bound) : null;
+	if (!st) return main;
+	const wt = worktreeAbs(root, st);
+	if ((st.docs || st.patch) && wt && existsSync(path.join(wt, ".dev-flow", "project.md"))) return { file: path.join(wt, ".dev-flow", "project.md"), cwd: wt, inWorktree: true };
+	return { error: `this session is bound to ${st.slug}, ${st.docs || st.patch ? "whose worktree has no .dev-flow/project.md yet (approve it first)" : "a feature flow"} — a playbook change rides a docs flow's PR: flow start <slug> --docs, approve it, then run this there (or flow use another flow)` };
+}
+
 /** Git-level consistency probes for the doctor: orphan worktrees/branches, features missing their worktree. */
 export async function gitConsistency(root: string, cfg: Config, boundSlug?: string | null): Promise<string[]> {
 	const feats = unfinishedStates(root);
@@ -524,7 +536,7 @@ export async function gitConsistency(root: string, cfg: Config, boundSlug?: stri
 		for (const line of wtRaw.out.split("\n")) {
 			if (!line.startsWith("worktree ")) continue;
 			const abs = path.resolve(line.slice(9).trim());
-			if (abs !== path.resolve(root) && abs.startsWith(wtRoot) && !owned.has(abs)) out.push(`orphan worktree ${path.relative(root, abs)} — no feature owns it (git worktree remove)`);
+			if (abs !== path.resolve(root) && abs.startsWith(wtRoot) && !owned.has(abs)) out.push(`orphan worktree ${path.relative(root, abs)} — no feature owns it: git worktree remove --force ${sq(path.relative(root, abs))} (--force: git refuses a worktree with changes or untracked files; then git worktree prune)`);
 		}
 	const ownedBr = new Set(feats.map((f) => f.branch));
 	const brRaw = await sh(`git branch --list ${sq(`${featureBranchPrefix(cfg)}*`)}`, root);

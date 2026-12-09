@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DEFAULTS, newState, type Config } from "../src/core.ts";
+import { DEFAULTS, newState, nextHint, stageGlyph, stageWord, type Config } from "../src/core.ts";
 import { agentText, askOf, commandish, nextSteps, operatorCommandAsks, presentGate, renderPlain, reportFacts, reportHead, splitLine, stageLine, stageMove, viewHeader } from "../src/present.ts";
 
 const cfg: Config = { ...DEFAULTS, release: { ...DEFAULTS.release, merge: "merge" } };
@@ -152,4 +152,11 @@ test("nextSteps: a checkpoint's options as bullets — yes first, yolo last, the
 	assert.match(nextSteps("Approve?", st, until).at(-2)!, /up to Release\?/);
 	assert.deepEqual(nextSteps(undefined, st, cfg), []);
 	assert.deepEqual(nextSteps("Dev port?", st, cfg), [], "no fixed options: the agent words them");
+});
+
+test("an aborted flow reads as aborted, and its next hint is the operator's call, not its stage's work (gh#308)", () => {
+	const st = { ...newState("ab", false), stage: "implement" as const, aborted: "2026-12-09T00:00:00Z" };
+	assert.equal(stageGlyph(st), "⏸️");
+	assert.equal(stageWord(st), "aborted (at implement)");
+	assert.match(nextHint(st, DEFAULTS), /^aborted — nothing to do unless the operator resumes it \(flow use ab\)/);
 });

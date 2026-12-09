@@ -1084,7 +1084,9 @@ export default function devFlow(pi: ExtensionAPI) {
 				const co = checkoutInvocation(g.seg);
 				if (!co) continue;
 				// a path restore (`git checkout -- f`, `git checkout f`) is not a switch: only a branch that exists or is created moves
-				if (co.creates || (!/\s--(\s|$)/.test(g.seg) && (await sh(`git -C ${sq(gitDir)} rev-parse --verify -q ${sq(`refs/heads/${co.target}`)}`, ctx.cwd)).ok)) switched.set(gitDir, co.target);
+				// gh#332: a name only origin has is a switch too — git creates the tracking branch from it
+				const exists = async (ref: string) => (await sh(`git -C ${sq(gitDir)} rev-parse --verify -q ${sq(ref)}`, ctx.cwd)).ok;
+				if (co.creates || (!/\s--(\s|$)/.test(g.seg) && ((await exists(`refs/heads/${co.target}`)) || (await exists(`refs/remotes/origin/${co.target}`))))) switched.set(gitDir, co.target);
 				const homeWt = worktrees.find((w) => gitDir === w || gitDir.startsWith(w + path.sep));
 				if (co.creates && homeWt) return { block: true, reason: `a feature worktree stays on its own branch — not creating ${co.target} in ${homeWt}; an unrelated fix is its own flow (flow start <slug> --patch)` };
 				// Branch discipline: feature branches live in their worktree — never checked out or created (-b) in the main checkout

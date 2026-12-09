@@ -1917,7 +1917,7 @@ export function bashFlowGuard(o: GuardCtx): string | null {
 		const writesDefault = refs.some((r) => (r.kind === "branch" && (r.name === o.defaultBranch || r.name === "*")) || (r.kind === "current" && onMain));
 		if (writesDefault && o.stage !== "release") return `pushing to ${o.defaultBranch} requires stage "release" (verified feature)${attr}`;
 	}
-	if (git("merge") && onMain && o.stage !== "release") return `merging into ${o.defaultBranch} requires stage "release"${attr}`;
+	if (git("merge") && onMain && o.stage !== "release") return `merging into ${o.defaultBranch} requires stage "release"${attr} — to bring another branch level with ${o.defaultBranch} (a team-test branch after a release), push it there instead: git push origin ${o.defaultBranch}:<branch>`;
 	// Shipping belongs to the release stage: a tag cut (or pushed) while the feature is still before release
 	// leaves the gates unable to record it — flow release then refuses "already tagged" and the flow cannot close.
 	if (o.stage && BEFORE_RELEASE.has(o.stage)) {
@@ -1970,6 +1970,12 @@ export function checkoutInvocation(command: string): { target: string; creates: 
 	const tok = all.includes("--") ? all.slice(0, all.indexOf("--")) : all;
 	const i = tok.findIndex((t) => /^(-[bBcC]|--create|--force-create|--orphan)$/.test(t));
 	if (i >= 0) return tok[i + 1] ? { target: unquote(tok[i + 1]), creates: true } : null;
+	// gh#332: `--track origin/team-test` creates local team-test from the remote one
+	const t = tok.findIndex((x) => x === "-t" || x === "--track");
+	if (t >= 0 && tok[t + 1] && !tok[t + 1].startsWith("-")) {
+		const from = unquote(tok[t + 1]);
+		return { target: from.includes("/") ? from.slice(from.indexOf("/") + 1) : from, creates: true };
+	}
 	const target = tok.find((t) => !t.startsWith("-"));
 	return target ? { target: unquote(target), creates: false } : null;
 }
@@ -2408,10 +2414,10 @@ export const FINISH_OWED_EMOJI = "🏁";
 export const finishOwed = (state: FlowState): boolean => state.stage === "release" && !!state.approvals?.release && !state.aborted;
 
 /** The footer/panel/status glyph of a flow: its stage's, except a released flow owing finish shows 🏁. */
-export const stageGlyph = (state: FlowState): string => (finishOwed(state) ? FINISH_OWED_EMOJI : STAGE_EMOJI[state.stage]);
+export const stageGlyph = (state: FlowState): string => (state.aborted ? "⏸️" : finishOwed(state) ? FINISH_OWED_EMOJI : STAGE_EMOJI[state.stage]);
 
 /** The stage word for people: `finish owed` for a released flow owing finish, the stage itself otherwise. */
-export const stageWord = (state: FlowState): string => (finishOwed(state) ? "finish owed" : state.stage);
+export const stageWord = (state: FlowState): string => (state.aborted ? `aborted (at ${state.stage})` : finishOwed(state) ? "finish owed" : state.stage);
 
 /** Days without a state change before the doctor calls an unreleased flow idle. */
 export const IDLE_FLOW_DAYS = 14;
@@ -3254,6 +3260,8 @@ export function compactionStateBlock(state: FlowState, cfg: Config): string {
  *  holds the how; this carries only what the gate knows and the file cannot: paths, the playbook's
  *  merge command, which versioning steps apply. */
 export function nextHint(state: FlowState, cfg: Config): string {
+	// gh#308: an aborted flow is parked on the operator — its stage's hint would send the agent back to work on it
+	if (state.aborted) return `aborted — nothing to do unless the operator resumes it (flow use ${state.slug}) or drops it for good (flow abort ${state.slug} --purge --confirmed, on their word)`;
 	const base = stageHint(state, cfg);
 	// the linked reflection rows ride every hint until finish closes them: fixed by this branch, or deferred with a reason
 	const open = (state.reflections ?? []).filter((r) => !r.deferred);

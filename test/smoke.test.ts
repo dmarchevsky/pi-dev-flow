@@ -3667,6 +3667,21 @@ test("a branch switch earlier in the chain is the branch a later merge lands on 
 	assert.match((await bash("git checkout README.md && git merge feat/tt"))?.reason ?? "", /merging into main/, "nor does a bare path");
 });
 
+test("after finish, an unbound session levels a remote-only team-test with main (gh#332)", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	await flow(["init", "--write", TEST_MD]);
+	trackPlaybook(repo);
+	// team-test exists only on origin, as after a fresh clone or a finish that removed the local branches
+	execFileSync("git", ["-C", repo, "update-ref", "refs/remotes/origin/team-test", "HEAD"]);
+	const bash = (command: string) => pi.handlers.tool_call[0]({ toolName: "bash", input: { command, timeout: 60 } }, ctx) as Promise<{ block?: boolean; reason?: string } | undefined>;
+	assert.equal(await bash("git checkout team-test && git merge --no-edit main"), undefined, "git creates team-test from origin: the merge lands there");
+	assert.equal(await bash("git checkout --track origin/team-test && git merge --no-edit main"), undefined);
+	assert.match((await bash("git merge --no-edit team-test"))?.reason ?? "", /merging into main requires stage "release"[\s\S]*git push origin main:<branch>/, "on main it is still refused, with the way that is allowed");
+});
+
 test("the flow tool refuses a marshalled args array by its shape, and an unknown subcommand leads with the word (gh#238)", async () => {
 	const pi = makePi();
 	const repo = makeRepo();
