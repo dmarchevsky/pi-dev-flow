@@ -4,6 +4,16 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.112.0] - 2026-12-09
+
+### Changed
+- **A clean release finishes itself.** When `flow release` records the release and nothing is left for the operator (Finish? would answer itself, no release-stage item is open, the forge release did not fail), the same call goes on to finish: worktree, branch and `.dev-flow/<slug>/` are removed. If that finish stops, the release still stands and the result says why.
+
+### Fixed
+- **A released flow that was never finished looked the same as one still publishing.** Both showed `🚀`, and nothing flagged them once the session ended. A released flow that still owes `flow finish` now shows **🏁** in the footer, the pi-web chip and panel, `flow status` (`finish owed`) and `flow status --json` (`finishOwed`). The unbound footer adds `· 🏁 N` to the open count.
+- **A finish that stopped partway left no trace.** Finish now records why it stopped (a dirty checkout, a failed after-merge check, a reflection that did not report, Finish? declined, a worktree that would not go). The footer shows 🏁⚠️ and the next hint names the reason.
+- **Nothing reminded anyone about hanging flows.** An unbound session's context now names released-but-unfinished flows, and so does a bound session's context for other flows. `flow doctor` lists each one with how long ago it was released, plus any unreleased flow that has been idle for 14 days or more.
+
 ## [0.111.3] - 2026-12-08
 
 ### Fixed

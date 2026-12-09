@@ -108,6 +108,9 @@ export interface FlowState {
 	reviewDeploy?: { wt: string; slot: string; at: string }; // the tree (checkFingerprint) and dev slot `flow verify` deployed for the operator's review — a --confirmed over the same tree does not build and deploy it a second time
 	review?: FlowReview; // the review step ran (worker or inline) or the operator skipped it — flow verify (before Verified?) and flow release refuse without one (gh#233)
 	aborted?: string; // flow abort on a feature whose worktree exists: the state is a deliberate abandoned-feature record (gh#138) — the doctor's git-consistency sweep must never flag its hand-removed worktree as drift
+	/** finish stopped partway on a released flow (a reflection that failed, Finish? declined, a worktree that would not
+	 *  go): why, so the next session fixes that instead of guessing — the footer shows 🏁⚠️ while it is set */
+	finishStopped?: { at: string; reason: string };
 }
 
 /** A recorded review (run in implement, before Verified?): `worker` (a flow_stage review worker reported), `inline` (the agent ran the
@@ -2373,6 +2376,40 @@ export function claimBlocks(claim: SessionClaim | null, myKey: string, alive: (p
 /** Footer glyph per stage: the footer has no room for stage words and no legend of its own (README:Status bar is the legend). */
 export const STAGE_EMOJI: Record<Stage, string> = { plan: "📝", implement: "🔨", "pre-release": "🔍", release: "🚀" };
 
+/** The glyph of a released flow that still owes `flow finish`: the release is out, the worktree, branch and
+ *  .dev-flow/<slug>/ are not gone yet — never to be read as 🚀 (still publishing) nor as done (no row at all). */
+export const FINISH_OWED_EMOJI = "🏁";
+
+/** Released (approvals.release recorded) and not finished: the flow is waiting on `flow finish` and nothing else.
+ *  An aborted record is not one — it is parked on the operator, not on a finish. */
+export const finishOwed = (state: FlowState): boolean => state.stage === "release" && !!state.approvals?.release && !state.aborted;
+
+/** The footer/panel/status glyph of a flow: its stage's, except a released flow owing finish shows 🏁. */
+export const stageGlyph = (state: FlowState): string => (finishOwed(state) ? FINISH_OWED_EMOJI : STAGE_EMOJI[state.stage]);
+
+/** The stage word for people: `finish owed` for a released flow owing finish, the stage itself otherwise. */
+export const stageWord = (state: FlowState): string => (finishOwed(state) ? "finish owed" : state.stage);
+
+/** Days without a state change before the doctor calls an unreleased flow idle. */
+export const IDLE_FLOW_DAYS = 14;
+
+/** The doctor's word on flows left hanging: every released flow that never finished (its age from the recorded
+ *  release), and every other unfinished, non-aborted flow whose state has not changed in IDLE_FLOW_DAYS days
+ *  (`changedMs`: state.json's mtime). Pure — the caller stats the files. */
+export function hangingFlowFindings(flows: { state: FlowState; changedMs: number }[], nowMs: number): string[] {
+	const days = (ms: number) => Math.max(0, Math.floor((nowMs - ms) / 86_400_000));
+	const out: string[] = [];
+	for (const { state, changedMs } of flows) {
+		if (finishOwed(state)) {
+			const at = Date.parse(state.approvals.release);
+			const age = Number.isNaN(at) ? "" : ` ${days(at)}d ago`;
+			out.push(`${FINISH_OWED_EMOJI} ${state.slug} released${age} but never finished${state.finishStopped ? ` (finish stopped: ${state.finishStopped.reason})` : ""} — its worktree, branch and .dev-flow/${state.slug}/ remain: flow use ${state.slug}; flow finish`);
+		} else if (!state.aborted && days(changedMs) >= IDLE_FLOW_DAYS)
+			out.push(`${state.slug} (${state.stage}) idle ${days(changedMs)}d — no state change since; resume it (flow use ${state.slug}) or drop it (flow abort)`);
+	}
+	return out;
+}
+
 /** Mode markers in footer order: ⚡ patch / 📚 docs, 🎱 yolo, 💬 unanswered checkpoint. */
 function modeMarkers(state: FlowState): string[] {
 	// 💬 is the legend's "operator, your turn" (docs/playbook.md stage lines): a bound flow whose checkpoint
@@ -2380,37 +2417,41 @@ function modeMarkers(state: FlowState): string[] {
 	return [state.patch ? "⚡" : state.docs ? "📚" : "", state.yolo ? "🎱" : "", state.pendingAsk ? "💬" : ""].filter(Boolean);
 }
 
+/** A flow's own trouble flag: a failing check, or a finish that stopped partway (finishStopped). */
+const flowFailed = (state: FlowState): boolean => Object.values(state.checks).some((c) => !c.ok) || (finishOwed(state) && !!state.finishStopped);
+
 export function statusCompact(state: FlowState): { text: string; failed: boolean } {
-	const failed = Object.values(state.checks).some((c) => !c.ok);
-	return { text: [STAGE_EMOJI[state.stage], state.slug, ...modeMarkers(state)].join(" "), failed };
+	return { text: [stageGlyph(state), state.slug, ...modeMarkers(state)].join(" "), failed: flowFailed(state) };
 }
 
+/** How many of the unbound count only owe a finish — the footer adds ` · 🏁 N`, so "N flows open" never
+ *  hides released work that is one `flow finish` from gone. */
+const owedCount = (states: FlowState[] | undefined): number => (states ?? []).filter(finishOwed).length;
+
 /** Footer decision for any session in an initiated repo: a bound feature renders as statusCompact, its ⚠️
- *  from its own failing checks only; an unbound session shows the count of unfinished features — never a
- *  slug, so a fresh session is never shown (or made to feel bound to) a feature it did not take with flow
- *  use — and `💬 no flows` when nothing is in flight: dev-flow initiated means a footer always present.
- *  💬 is the legend's "operator, your turn": an unbound session is parked on the operator by definition (an
- *  answer to start, or nothing to do until they say), so the pre-flow glyph is the honest one there too. */
-export function statusFor(bound: FlowState | null, openCount: number): { text: string } {
+ *  from its own failing checks (or a stopped finish) only; an unbound session shows the count of unfinished
+ *  features — never a slug, so a fresh session is never shown (or made to feel bound to) a feature it did not
+ *  take with flow use — plus ` · 🏁 N` for the ones that only owe a finish, and `💬 no flows` when nothing is
+ *  in flight: dev-flow initiated means a footer always present. 💬 is the legend's "operator, your turn": an
+ *  unbound session is parked on the operator by definition (an answer to start, or nothing to do until they
+ *  say), so the pre-flow glyph is the honest one there too. */
+export function statusFor(bound: FlowState | null, openCount: number, states?: FlowState[]): { text: string } {
 	if (bound) {
 		const { text, failed } = statusCompact(bound);
 		return { text: failed ? `${text} ⚠️` : text };
 	}
 	if (openCount < 1) return { text: "💬 no flows" };
-	return { text: `💬 ${openCount} flow${openCount === 1 ? "" : "s"} open` };
+	return { text: `💬 ${openCount} flow${openCount === 1 ? "" : "s"} open${owedCount(states) ? ` · ${FINISH_OWED_EMOJI} ${owedCount(states)}` : ""}` };
 }
 
 /** The pi-web footer chip's label: pi-web chips are a fixed ~108px and ellipsize anything longer, so the
- *  unbound count drops the word "flows" (`💬 2 open`; the panel spells the flows out), and a bound flow
- *  packs every glyph up front with no spaces — stage, markers, ⚠️ — then the slug (`🔨⚡⚠️my-feature`):
+ *  unbound count drops the word "flows" (`💬 2 open`, `💬 2 open 🏁1`; the panel spells the flows out), and a
+ *  bound flow packs every glyph up front with no spaces — stage, markers, ⚠️ — then the slug (`🔨⚡⚠️my-feature`):
  *  the state survives the ellipsis, only the slug's tail clips (the hover tooltip shows it whole). */
-export function chipLabel(bound: FlowState | null, openCount: number): string {
-	if (bound) {
-		const failed = Object.values(bound.checks).some((c) => !c.ok);
-		return `${STAGE_EMOJI[bound.stage]}${modeMarkers(bound).join("")}${failed ? "⚠️" : ""}${bound.slug}`;
-	}
+export function chipLabel(bound: FlowState | null, openCount: number, states?: FlowState[]): string {
+	if (bound) return `${stageGlyph(bound)}${modeMarkers(bound).join("")}${flowFailed(bound) ? "⚠️" : ""}${bound.slug}`;
 	if (openCount < 1) return statusFor(bound, openCount).text;
-	return `💬 ${openCount} open`;
+	return `💬 ${openCount} open${owedCount(states) ? ` ${FINISH_OWED_EMOJI}${owedCount(states)}` : ""}`;
 }
 
 /** The pi-web footer chip's panel lines: the chip's label already is this session's footer (the bound
@@ -2424,7 +2465,7 @@ export function widgetLines(bound: FlowState | null, states: FlowState[]): strin
 	if (bound && !others.length) return ["no other flows open"];
 	return others.map((st) => {
 		const { text, failed } = statusCompact(st);
-		return `${text} · ${st.stage}${failed ? " ⚠️" : ""}`;
+		return `${text} · ${stageWord(st)}${failed ? " ⚠️" : ""}`;
 	});
 }
 
@@ -3244,6 +3285,7 @@ function stageHint(state: FlowState, cfg: Config): string {
 			return `${review}${spec}fix must/should${state.docs ? "" : " (a fix that changes behaviour: flow verify redeploys and re-asks Verified? over it)"}, update docs${prep ? `, ${prep}` : ""}; show the PR summary, version and changelog, then run flow release${gateAsks}`;
 		}
 		case "release":
+			if (state.approvals.release && state.finishStopped) return `release recorded, finish stopped (${state.finishStopped.reason}) — fix that, then run flow finish again; it picks up where it stopped`;
 			if (state.approvals.release) return `release recorded — commit and push any release chores in the main checkout (DEV_FLOW_ALLOW_MAIN=1 for the pre-commit hook), then run flow finish right away — do not ask Finish? first: it runs the closing reflection, files its suggestions and closes out, and asks only when something is left open`;
 			if (state.publish) return `flow release publishes (push, PR, CI wait, merge${state.noVersion ? "" : ", tag"}) and records the release — re-run it after a "publish stopped" or "publish waiting" result; then flow finish`;
 			return `publish: push the branch, open the PR, merge once CI is green (gh pr checks <n> --watch)${mergeHintFor(cfg)}${state.noVersion ? " — unversioned: no bump, no tag" : ", push the annotated tag"}; then flow finish records the release and closes out`;
@@ -3305,6 +3347,8 @@ export function statusJson(states: FlowState[], bound: string | null, cfg: Confi
 			features: states.map((st) => ({
 				slug: st.slug,
 				stage: st.stage,
+				finishOwed: finishOwed(st),
+				finishStopped: st.finishStopped?.reason ?? null,
 				current: st.slug === bound,
 				ui: st.ui,
 				patch: !!st.patch,

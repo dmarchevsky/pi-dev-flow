@@ -3,7 +3,17 @@
 ## Stage: finish
 
 `flow finish` removes the worktree, branch and `.dev-flow/<slug>/` and
-unbinds the session — so anything that needs them runs first.
+unbinds the session — so anything that needs them runs first. A clean
+release runs it by itself (see [release.md](release.md)); you call it when
+that one stopped, or when the release left work open.
+
+Until finish completes, the flow is **🏁 released, finish owed**: footer,
+`flow status` and `flow doctor` all show it. When finish stops partway (a
+refusal, a reflection that did not report, Finish? declined, a worktree
+that would not go), the reason is kept on the flow and shown as 🏁⚠️, and
+the next hint names it, so a later session picks it up. Tell the operator
+about any other 🏁 flow you see; finish it on their word (`flow use
+<slug>`, then `flow finish`).
 
 1. **`flow finish [--note="<friction the operator mentioned>"]`**
    - Published by hand and not recorded yet → it runs the release record

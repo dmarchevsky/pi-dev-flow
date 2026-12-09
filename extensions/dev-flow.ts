@@ -24,7 +24,7 @@ import path from "node:path";
 import { Type } from "typebox";
 import { compact, defineTool, isToolCallEventType, type AgentSession, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type ExtensionAPI, type ToolCallEvent, type ToolCallEventResult, type TurnEndEvent, type TurnEndEventResult } from "@earendil-works/pi-coding-agent";
-import { openspecBashGuard, openspecSetupGuard, openspecWriteGuard, ALLOW_REWRITE, OPERATOR_CONFIRMED, confirmedPrefix, guardConfirmVerdict, type GuardAsk, applicableItems, openItemsNote, bashFlowGuard, checklistPending, checkoutInvocation, claimBlocks, featureBranchPrefix, FLOW_SHELL_HINT, flowShellInvocation, forcePushInvocation, freshenChecks, gitInvocation, guardBash, guardPath, mergeStyleInvocation, parsePushRefs, playbookTamper, playbookOnlyChange, pluginVersion, reflectionNudges, buildReflectBrief, parseReflectReport, renderReflectFindings, childSessionFiles, workerSteer, workerSteerAt, recoverReflectRows, assistantTexts, WORKER_SALVAGE, WORKER_SALVAGE_MS, WORKER_NUDGE_READONLY, stageReference, needsOperator, NEEDS_OPERATOR, nextHint, roadmapOpenCount, shouldTakeOverCompaction, stripFlowTail, CORE_IN_SUMMARY, stageGuidance, stateTamper, statusFor, sq, featureTmpDir, compactionStateBlock, withTmpDir, widgetLines, chipLabel, writeGuard, buildWorkerBrief, clampBudgetMin, parseWorkerReport, workerTurnError, hollowStop, hollowStopNote, workerOpError, WORKER_NUDGE, WORKER_NUDGES, releaseOrderInvocation, worktreeWorkGuard, flowArgsShapeError, type WorkerOp, type FlowState, type PushRef } from "../src/core.ts";
+import { openspecBashGuard, openspecSetupGuard, openspecWriteGuard, ALLOW_REWRITE, OPERATOR_CONFIRMED, confirmedPrefix, guardConfirmVerdict, type GuardAsk, applicableItems, openItemsNote, bashFlowGuard, checklistPending, checkoutInvocation, claimBlocks, featureBranchPrefix, FLOW_SHELL_HINT, flowShellInvocation, forcePushInvocation, freshenChecks, gitInvocation, guardBash, guardPath, mergeStyleInvocation, parsePushRefs, playbookTamper, playbookOnlyChange, pluginVersion, reflectionNudges, buildReflectBrief, parseReflectReport, renderReflectFindings, childSessionFiles, workerSteer, workerSteerAt, recoverReflectRows, assistantTexts, WORKER_SALVAGE, WORKER_SALVAGE_MS, WORKER_NUDGE_READONLY, stageReference, needsOperator, NEEDS_OPERATOR, nextHint, roadmapOpenCount, shouldTakeOverCompaction, stripFlowTail, CORE_IN_SUMMARY, stageGuidance, stateTamper, statusFor, sq, featureTmpDir, compactionStateBlock, withTmpDir, widgetLines, chipLabel, finishOwed, writeGuard, buildWorkerBrief, clampBudgetMin, parseWorkerReport, workerTurnError, hollowStop, hollowStopNote, workerOpError, WORKER_NUDGE, WORKER_NUDGES, releaseOrderInvocation, worktreeWorkGuard, flowArgsShapeError, type WorkerOp, type FlowState, type PushRef } from "../src/core.ts";
 import { loadProject } from "../src/projectmd.ts";
 import { bashTimeout, requireTimeout, timeoutClass } from "../src/timeouts.ts";
 import { AGENT_MARK, operatorCommandAsks, operatorCommandCorrection, viewHeader, askLine, type GateView } from "../src/present.ts";
@@ -99,11 +99,11 @@ function refreshStatus(ctx: ExtensionContext, root: string): void {
 	// editor (no click to collapse), which competes with "the footer is the legend". pi-web shows the footer
 	// text once, as the chip itself — a status line beside it would only repeat it.
 	if (!web) {
-		ctx.ui.setStatus("dev-flow", statusFor(bound, un.length).text);
+		ctx.ui.setStatus("dev-flow", statusFor(bound, un.length, un).text);
 		return;
 	}
 	ctx.ui.setStatus("dev-flow", undefined);
-	setChip(chipLabel(bound, un.length), widgetLines(bound, un));
+	setChip(chipLabel(bound, un.length, un), widgetLines(bound, un));
 }
 
 
@@ -1184,6 +1184,8 @@ export default function devFlow(pi: ExtensionAPI) {
 				content += ` Also: ${refl0.length} reflection(s) open — ${nudge.fix ? `${nudge.fix}; mention it to the operator` : "run flow doctor"}.`;
 				if (nudge.tidy) content += ` Also: ${nudge.tidy}.`;
 			}
+			const owed0 = unfinishedStates(root).filter(finishOwed);
+			if (owed0.length) content += ` Also: ${owed0.map((st) => `${st.slug}${st.finishStopped ? ` (finish stopped: ${st.finishStopped.reason})` : ""}`).join(", ")} released but never finished (🏁) — its worktree, branch and .dev-flow/ folder are still there; tell the operator, and on their word flow use <slug> then flow finish.`;
 			const rmap0 = roadmapOpenCount(readRoadmap(root));
 			if (rmap0) content += ` Also: ${rmap0} roadmap item(s) open — flow roadmap lists them, flow roadmap pick <n> <slug> hands one to flow start.`;
 			content += ` Also: the playbook map is ${path.join(SKILL_DIR, "SKILL.md")} — per-stage detail sits in references/ beside it (start: flow init, modes, ownership).`;
@@ -1212,6 +1214,8 @@ export default function devFlow(pi: ExtensionAPI) {
 			const refl = readReflections(root);
 			if (refl.length) guidance.push(`↻ ${refl.length} reflection(s) open — flow finish runs the closing reflection over them before cleanup; fix them only on the operator's word.`);
 		}
+		const owedOthers = unfinishedStates(root).filter((st) => st.slug !== state.slug && finishOwed(st));
+		if (owedOthers.length) guidance.push(`🏁 ${owedOthers.map((st) => st.slug).join(", ")} released but never finished — mention it to the operator at your next checkpoint (flow use <slug>; flow finish closes it).`);
 		const rmap = roadmapOpenCount(readRoadmap(root));
 		if (rmap) guidance.push(`◇ ${rmap} roadmap item(s) open — flow roadmap lists them (pick only on the operator's word).`);
 		const stageNote = `[dev-flow] this session is bound to: ${state.slug}${state.patch ? " (patch)" : state.docs ? " (docs)" : ""} — stage: ${state.stage}${state.ui ? " (UI)" : ""}${state.worktree ? `, worktree: ${state.worktree} (branch ${state.branch})` : ""}.

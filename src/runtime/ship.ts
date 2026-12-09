@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import path from "node:path";
 import { isOpenspecFlow, readPlan } from "./plandoc.ts";
 import { archiveInto, baselineDigests, baselineTree, changeDigest, ensureOpenspecSetup } from "./openspec.ts";
-import { baselineStray, missingTestName, isPrepFile, OPENSPEC_BASELINE, specFlow, foldCallError, nonBehaviourPath, skipsChecks, applicableItems, changelogVersionsBetween, normalizeReleaseBody, pendingEntryLines, pickReleaseNotes, checklistHash, checklistPending, cmpVersions, freshenChecks, healthProbe, mergeShapeProof, preReleaseGate, reflectionNudges, conflictMarkerLines, isReleaseOnly, looksLikeShellError, needsOperator, newestTaggedVersion, nextHint, releaseGate, parseVersion, roadmapDoneForSlug, sq, tagNotesCommand, verifyGate, versionTagGate, servedBuildMatches, prepFiles, versionArg, playbookVersionChoice, describeVersionChoice, majorBump, releaseCallQuestion, releaseCallProof, cmpRelease, versionCore, resolvedDevEnv, reviewOwed, localDefaultAhead, failTail, operatorDirt, deployScope, noDeployPath, perFlowDev, tierOneChecks, type DeployScope, describeItem, owedChecks, parseSpec, specDrift, type VerifyItem } from "../core.ts";
+import { baselineStray, missingTestName, isPrepFile, OPENSPEC_BASELINE, specFlow, foldCallError, nonBehaviourPath, skipsChecks, applicableItems, changelogVersionsBetween, normalizeReleaseBody, pendingEntryLines, pickReleaseNotes, checklistHash, checklistPending, cmpVersions, freshenChecks, healthProbe, mergeShapeProof, preReleaseGate, reflectionNudges, conflictMarkerLines, isReleaseOnly, looksLikeShellError, needsOperator, NEEDS_OPERATOR, newestTaggedVersion, nextHint, releaseGate, parseVersion, roadmapDoneForSlug, sq, tagNotesCommand, verifyGate, versionTagGate, servedBuildMatches, prepFiles, versionArg, playbookVersionChoice, describeVersionChoice, majorBump, releaseCallQuestion, releaseCallProof, cmpRelease, versionCore, resolvedDevEnv, reviewOwed, localDefaultAhead, failTail, operatorDirt, deployScope, noDeployPath, perFlowDev, tierOneChecks, type DeployScope, describeItem, owedChecks, parseSpec, specDrift, type VerifyItem } from "../core.ts";
 import type { Config, FlowState } from "../core.ts";
 import { AGENT_MARK } from "../present.ts";
 import { manifestAt, recordReleaseCall, refreshDocsCode, buildSkew, copyWarning, currentBranch, featDir, flagValue, forgeMergeStyle, forgeOf, gateCwd, mergeBase, needState, now, originUrl, readReflectionsText, readRoadmap, readState, releaseTags, roadmapFile, sh, tail, worktreeAbs, writeState } from "./base.ts";
@@ -575,7 +575,27 @@ async function publishAndRecord(o: GateCtx, state: FlowState, head: string): Pro
 	const pub = await publishRelease(o.root, state, o.cfg);
 	if (!pub.ok) return { text: `${lead}${pub.text}`, isError: true };
 	const rec = await gateReleaseDone({ ...o, rest: o.rest.filter((a) => a !== "--confirmed" && a !== "--yolo") });
-	return { ...rec, text: `${lead}${pub.log}\n${rec.text}` };
+	const out = { ...rec, text: `${lead}${pub.log}\n${rec.text}` };
+	if (rec.isError) return out;
+	const fin = await chainFinish(o);
+	return fin ? { ...fin, text: `${out.text.split("\n").filter((l) => !l.startsWith(`${AGENT_MARK}next:`)).join("\n")}\n\n${fin.text}` } : out;
+}
+
+/** A recorded release goes straight on to finish when nothing is left for the operator to decide before it:
+ *  the playbook lets Finish? answer itself (finish ≠ always), no release-stage item is open (gh#205: those are
+ *  post-merge work the worktree must still stand for) and the forge release did not fail. Otherwise — or when
+ *  this release call carried the operator's words — null, and the release result says `next: flow finish`.
+ *  The finish runs bare: Release?'s --confirmed / --yolo are not a Finish? answer. A finish that stops is
+ *  not a failed release: its refusal is reported under the recorded release, and the flow shows 🏁 (⚠️). */
+async function chainFinish(o: GateCtx): Promise<RunResult | null> {
+	const st = readState(o.root, o.slugArg ?? o.sess.slug ?? "");
+	if (!st?.approvals.release || o.cfg.release.finish === "always" || checklistPending(o.cfg, st, "release") || st.forgeReleaseSkipped) return null;
+	const rest = o.rest.filter((a) => a !== "--confirmed" && a !== "--yolo");
+	const fin = await gateFinishCore({ ...o, rest, flag: (name) => rest.includes(`--${name}`), takeYoloWord: () => null });
+	const asked = fin.text.includes(NEEDS_OPERATOR);
+	if (!fin.isError || asked) return { ...fin, text: `finish (run straight after the release):\n${fin.text}` };
+	const after = readState(o.root, st.slug);
+	return { text: `finish (run straight after the release) stopped — the release stands; the flow stays 🏁 until flow finish completes:\n${fin.text}${after ? `\n${AGENT_MARK}next: ${nextHint(after, o.cfg)}` : ""}` };
 }
 
 /** Flows whose release gate is re-running over a re-cut prep: the re-cut happens once per call. */
@@ -1154,7 +1174,38 @@ export async function gateFinish(o: GateCtx): Promise<RunResult> {
 	return { ...fin, text: `${recorded}\n\n${fin.text}` };
 }
 
+/** The first line of a finish refusal, short enough for a footer-adjacent status row. */
+export function finishStopReason(text: string): string {
+	const line = text.replace(new RegExp(`^${NEEDS_OPERATOR}:?\\s*`), "").split("\n").find((l) => l.trim()) ?? "finish refused";
+	const t = line.replace(/^finish( blocked)?:?\s*(—\s*)?/, "").replace(/:$/, "").trim();
+	return t.length > 120 ? `${t.slice(0, 119)}…` : t;
+}
+
+/** flow finish, recording why it stopped: a released flow whose finish refuses (a dirty checkout, a failed
+ *  after-merge check, a reflection that did not report, a worktree that would not go, Finish? declined) gets
+ *  `finishStopped` on its state, so the footer (🏁⚠️), flow status, the next hint and the doctor name it after
+ *  this session is gone — a released flow left hanging is otherwise silent. A question to the operator is
+ *  not a stop (💬 says it), and the reason clears there; a finish that completes removes the state with it. */
 export async function gateFinishCore(o: GateCtx): Promise<RunResult> {
+	const res = await finishCoreRun(o);
+	const slug = o.slugArg ?? o.sess.slug;
+	const st = slug ? readState(o.root, slug) : null;
+	if (!st?.approvals.release) return res; // gone (finished) or never released: nothing hangs
+	const declined = !res.isError && res.text.startsWith("finish declined");
+	const asked = !!res.isError && res.text.includes(NEEDS_OPERATOR);
+	if (asked) {
+		if (st.finishStopped) {
+			delete st.finishStopped;
+			writeState(o.root, st);
+		}
+	} else if (declined || res.isError) {
+		st.finishStopped = { at: now(), reason: declined ? "Finish? declined" : finishStopReason(res.text) };
+		writeState(o.root, st);
+	}
+	return res;
+}
+
+async function finishCoreRun(o: GateCtx): Promise<RunResult> {
 	const { root, ui, sess, cfg, flag, slugArg, takeYoloWord } = o;
 	const { state, err } = needState(root, sess, slugArg);
 	if (err) return err;
@@ -1330,7 +1381,7 @@ export async function gateFinishCore(o: GateCtx): Promise<RunResult> {
 		if (!ok) {
 			delete state!.pendingAsk;
 			writeState(root, state!);
-			return { text: "finish declined" };
+			return { text: "finish declined — the flow stays released but unfinished (🏁); flow finish closes it when the operator says" };
 		}
 	}
 	const devDownNote = await releaseDevSlot(root, state!, cfg);

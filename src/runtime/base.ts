@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameS
 import path from "node:path";
 import { promisify } from "node:util";
 import { compact, SettingsManager, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isDocPath, parseVersion, checklistPending, claimBlocks, classifyMergeHistory, cmpVersions, detectForge, extractSkillCore, featureBranchPrefix, healthRetry, parseMergeStyle, parseLsRemoteTags, pluginVersion, reflectItems, sessionRunsOlderBuild, listFiles, shouldSelfCompact, sq, featureTmpDir, featureTmpEnv, staleScratch, mainCheckoutRoot, type ReflectItem, type Config, type FeatureRef, type FlowState, type SessionClaim, ensureReflectIds } from "../core.ts";
+import { isDocPath, parseVersion, checklistPending, claimBlocks, classifyMergeHistory, cmpVersions, detectForge, extractSkillCore, featureBranchPrefix, healthRetry, parseMergeStyle, parseLsRemoteTags, pluginVersion, reflectItems, sessionRunsOlderBuild, listFiles, shouldSelfCompact, sq, featureTmpDir, featureTmpEnv, staleScratch, mainCheckoutRoot, type ReflectItem, type Config, type FeatureRef, type FlowState, type SessionClaim, ensureReflectIds, hangingFlowFindings } from "../core.ts";
 import { loadProject, parseProjectMd, setPlaybookKey } from "../projectmd.ts";
 import { bashTimeout } from "../timeouts.ts";
 import { type RunResult, type Session } from "./checks.ts";
@@ -514,7 +514,7 @@ export function worktreeAbs(root: string, state: FlowState): string | null {
 }
 
 /** Git-level consistency probes for the doctor: orphan worktrees/branches, features missing their worktree. */
-export async function gitConsistency(root: string, cfg: Config): Promise<string[]> {
+export async function gitConsistency(root: string, cfg: Config, boundSlug?: string | null): Promise<string[]> {
 	const feats = unfinishedStates(root);
 	const out: string[] = [];
 	const wtRoot = path.resolve(root, cfg.worktreeDir.split("{")[0]);
@@ -536,6 +536,9 @@ export async function gitConsistency(root: string, cfg: Config): Promise<string[
 	// an aborted feature is a designed state, not drift: the abort echo tells the operator to remove
 	// the worktree by hand, and the stamp keeps that cleanup from being re-reported forever (gh#138)
 	for (const f of feats) if (f.worktree && !f.aborted && !existsSync(path.resolve(root, f.worktree))) out.push(`feature ${f.slug} (${f.stage}) has no worktree at ${f.worktree}`);
+	// flows left hanging: released but never finished (🏁), or idle for weeks — nothing else says so once the session that
+	// ran them is gone. The session's own flow is not one: its release checklist runs flow doctor before its finish.
+	out.push(...hangingFlowFindings(feats.filter((f) => f.slug !== boundSlug).map((state) => ({ state, changedMs: existsSync(stateFile(root, state.slug)) ? statSync(stateFile(root, state.slug)).mtimeMs : Date.now() })), Date.now()));
 	// the playbook belongs in git — an untracked project.md is invisible to teammates and lost on machine changes
 	if (existsSync(path.join(root, ".dev-flow", "project.md")) && !(await sh("git ls-files --error-unmatch -- .dev-flow/project.md", root)).ok)
 		out.push('.dev-flow/project.md is not tracked in git — track it: git add -f .dev-flow/project.md && DEV_FLOW_ALLOW_MAIN=1 git commit -m "track project.md" (force: a root .gitignore may exclude .dev-flow/ wholesale; the env prefix is for the installed hook — dev-flow allows a main commit whose only change is the playbook)');
