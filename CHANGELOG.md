@@ -4,6 +4,8 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.114.0] - 2026-12-09
+
 ### Added
 - **`flow spec check` validates a change without approving it.** It runs what Approve? runs (dev-flow's own checks, the new-capability check, and `openspec validate --strict` against the main checkout's baseline) at any stage, and asks and records nothing. In lettuce, nearly every OpenSpec flow tried to dry-run `openspec validate` by hand-staging its plan under some `openspec/changes/` and was refused.
 - **A spec's prose is folded too.** A delta spec may carry `## Purpose`, `## Where it lives` or any other `## <heading>` besides the requirement deltas. `flow spec sync` writes each over the baseline section of the same name. The CLI drops these sections, and `--strict` refuses all of them except Purpose, so they never reach it. Before, a fold left a spec's "Where it lives" naming an env var the same flow had removed, and nothing could fix it: the guard refuses hand edits. A change can carry only context sections, to fix stale prose.
