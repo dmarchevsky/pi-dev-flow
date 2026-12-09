@@ -1454,3 +1454,37 @@ test("specs = openspec: the issue seeds proposal.md; each plan version renders t
 		cleanup();
 	}
 });
+
+test("flow jira init inside a docs flow writes and commits that flow's worktree playbook, never the main checkout's (gh#352)", async () => {
+	const fake = fakeAtlassian();
+	const { repo, creds, cleanup } = makeRepo();
+	jiraSeams.fetch = fake.fetch;
+	jiraSeams.credsFile = creds;
+	jiraSeams.env = {};
+	resetJiraClients();
+	try {
+		const s = sess();
+		const run = (args: string[]) => runFlow(args, repo, ui, s);
+		const init = ["jira", "init", "--project=DEV", "--types=Story", "--answerers=token", "--confirmed"];
+		assert.ok(!(await run(["start", "feat"])).isError);
+		const refused = await run(init);
+		assert.ok(refused.isError);
+		assert.match(refused.text, /bound to feat, a feature flow — a playbook change rides a docs flow's PR/);
+		await run(["abort", "feat", "--confirmed"]);
+		assert.ok(!(await run(["start", "pb", "--docs"])).isError);
+		const ap = await run(["approve", "--confirmed"]);
+		assert.ok(!ap.isError, ap.text);
+		const mainBefore = readFileSync(path.join(repo, ".dev-flow", "project.md"), "utf8");
+		const done = await run(init);
+		assert.ok(!done.isError, done.text);
+		const wt = path.join(repo, ".dev-flow", "pb", "worktree");
+		assert.match(done.text, /worktree copy, so it ships with that flow's PR — committed on pb's branch/);
+		assert.equal(readFileSync(path.join(repo, ".dev-flow", "project.md"), "utf8"), mainBefore, "the main checkout is untouched");
+		assert.equal(execFileSync("git", ["-C", repo, "status", "--porcelain"], { encoding: "utf8" }).trim(), "", "and clean");
+		assert.match(readFileSync(path.join(wt, ".dev-flow", "project.md"), "utf8"), /```flow-jira[\s\S]*project = DEV/);
+		assert.match(execFileSync("git", ["-C", wt, "log", "-1", "--format=%s"], { encoding: "utf8" }), /playbook: jira sync with DEV/);
+		assert.ok(!existsSync(path.join(wt, ".dev-flow", "project.md.bak")), "git holds the previous copy");
+	} finally {
+		cleanup();
+	}
+});

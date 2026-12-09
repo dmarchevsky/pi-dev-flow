@@ -861,17 +861,17 @@ export function preReleaseGate(state: FlowState, cfg: Config, prep: ReleasePrep)
 				if (prep.manifestVersion && !entry)
 					errs.push(`${prep.changelog.file} has no entry heading for version ${prep.manifestVersion} — add the heading (a mention in prose or a link is not an entry)`);
 				// the touched and fold proofs are about the release's own entry: a project with no version to
-				// tag has no entry to prepare, so it keeps the old contract (nothing pending under Unreleased)
+				// tag has no entry to prepare — and no heading to fold Unreleased under, so its entries stay there (gh#304)
 				if (prep.manifestVersion && prep.changelogChanged === false)
 					errs.push(`${prep.changelog.file} is unchanged on this branch — a release must prepare its entry in this branch, not inherit one`);
 				const base = prep.changelogBase;
 				if (entry && base && base.source !== "none" && !prep.noFoldCheck) {
 					const dropped = missingFoldedLines(base.pending, entry);
 					if (dropped.length)
-						errs.push(`${prep.changelog.file} drops ${dropped.length} Unreleased entr${dropped.length === 1 ? "y" : "ies"} from the ${base.source} under the ${prep.manifestVersion ?? "new"} heading — folding means moving them in as they are (reword afterwards, or skip with --no-fold-check):\n  ${dropped.slice(0, 5).join("\n  ")}${dropped.length > 5 ? `\n  …(${dropped.length - 5} more)` : ""}`);
+						errs.push(`${prep.changelog.file} drops ${dropped.length} Unreleased entr${dropped.length === 1 ? "y" : "ies"} from the ${base.source} under ${prep.manifestVersion ? `the ${prep.manifestVersion} heading` : "this release's version heading"} — folding means moving them in as they are (reword afterwards, or skip with --no-fold-check):\n  ${dropped.slice(0, 5).join("\n  ")}${dropped.length > 5 ? `\n  …(${dropped.length - 5} more)` : ""}`);
 				}
-				if (unreleasedPending(prep.changelog.content))
-					errs.push(`${prep.changelog.file} still has entries under Unreleased — fold them under the ${prep.manifestVersion ?? "new"} heading before releasing (they were left by --no-version flows)${unversionedAlt(state)}`);
+				if (cfg.versioning.file && unreleasedPending(prep.changelog.content))
+					errs.push(`${prep.changelog.file} still has entries under Unreleased — fold them under ${prep.manifestVersion ? `the ${prep.manifestVersion} heading` : "this release's version heading"} before releasing (they were left by --no-version flows)${unversionedAlt(state)}`);
 			}
 		}
 	}
@@ -1917,7 +1917,7 @@ export function bashFlowGuard(o: GuardCtx): string | null {
 		const writesDefault = refs.some((r) => (r.kind === "branch" && (r.name === o.defaultBranch || r.name === "*")) || (r.kind === "current" && onMain));
 		if (writesDefault && o.stage !== "release") return `pushing to ${o.defaultBranch} requires stage "release" (verified feature)${attr}`;
 	}
-	if (git("merge") && onMain && o.stage !== "release") return `merging into ${o.defaultBranch} requires stage "release"${attr}`;
+	if (git("merge") && onMain && o.stage !== "release") return `merging into ${o.defaultBranch} requires stage "release"${attr} — to bring another branch level with ${o.defaultBranch} (a team-test branch after a release), push it there instead: git push origin ${o.defaultBranch}:<branch>`;
 	// Shipping belongs to the release stage: a tag cut (or pushed) while the feature is still before release
 	// leaves the gates unable to record it — flow release then refuses "already tagged" and the flow cannot close.
 	if (o.stage && BEFORE_RELEASE.has(o.stage)) {
@@ -1970,6 +1970,12 @@ export function checkoutInvocation(command: string): { target: string; creates: 
 	const tok = all.includes("--") ? all.slice(0, all.indexOf("--")) : all;
 	const i = tok.findIndex((t) => /^(-[bBcC]|--create|--force-create|--orphan)$/.test(t));
 	if (i >= 0) return tok[i + 1] ? { target: unquote(tok[i + 1]), creates: true } : null;
+	// gh#332: `--track origin/team-test` creates local team-test from the remote one
+	const t = tok.findIndex((x) => x === "-t" || x === "--track");
+	if (t >= 0 && tok[t + 1] && !tok[t + 1].startsWith("-")) {
+		const from = unquote(tok[t + 1]);
+		return { target: from.includes("/") ? from.slice(from.indexOf("/") + 1) : from, creates: true };
+	}
 	const target = tok.find((t) => !t.startsWith("-"));
 	return target ? { target: unquote(target), creates: false } : null;
 }
@@ -2408,10 +2414,10 @@ export const FINISH_OWED_EMOJI = "🏁";
 export const finishOwed = (state: FlowState): boolean => state.stage === "release" && !!state.approvals?.release && !state.aborted;
 
 /** The footer/panel/status glyph of a flow: its stage's, except a released flow owing finish shows 🏁. */
-export const stageGlyph = (state: FlowState): string => (finishOwed(state) ? FINISH_OWED_EMOJI : STAGE_EMOJI[state.stage]);
+export const stageGlyph = (state: FlowState): string => (state.aborted ? "⏸️" : finishOwed(state) ? FINISH_OWED_EMOJI : STAGE_EMOJI[state.stage]);
 
 /** The stage word for people: `finish owed` for a released flow owing finish, the stage itself otherwise. */
-export const stageWord = (state: FlowState): string => (finishOwed(state) ? "finish owed" : state.stage);
+export const stageWord = (state: FlowState): string => (state.aborted ? `aborted (at ${state.stage})` : finishOwed(state) ? "finish owed" : state.stage);
 
 /** Days without a state change before the doctor calls an unreleased flow idle. */
 export const IDLE_FLOW_DAYS = 14;
@@ -3254,6 +3260,8 @@ export function compactionStateBlock(state: FlowState, cfg: Config): string {
  *  holds the how; this carries only what the gate knows and the file cannot: paths, the playbook's
  *  merge command, which versioning steps apply. */
 export function nextHint(state: FlowState, cfg: Config): string {
+	// gh#308: an aborted flow is parked on the operator — its stage's hint would send the agent back to work on it
+	if (state.aborted) return `aborted — nothing to do unless the operator resumes it (flow use ${state.slug}) or drops it for good (flow abort ${state.slug} --purge --confirmed, on their word)`;
 	const base = stageHint(state, cfg);
 	// the linked reflection rows ride every hint until finish closes them: fixed by this branch, or deferred with a reason
 	const open = (state.reflections ?? []).filter((r) => !r.deferred);
@@ -3499,6 +3507,10 @@ export interface WorkerBriefInput {
 	docs?: boolean;
 	/** the playbook's guard rules (gh#214): a worker has no operator, so a `confirm` refusal has no answer — it must know not to try */
 	guard?: GuardRules;
+	/** the tools the worker session holds (gh#309): other extensions' prompts reach it and may name tools it lacks */
+	tools?: string[];
+	/** the wall-clock budget in minutes (gh#306): the brief says when to stop probing and write */
+	budgetMin?: number;
 	note: string;
 }
 
@@ -3551,6 +3563,8 @@ export function buildWorkerBrief(o: WorkerBriefInput): string {
 			? "- Project checks: none — this is a docs flow. The gates skip the project's commands and no setup ran in this worktree (no installed dependencies): do not install, build or run the test suite; check the docs against the code by reading."
 			: `${checksHead}\n${checks}`,
 		"- You hold no flow tool: gates, checkpoints and the operator stay with the driving session.",
+		...(o.tools?.length ? [`- Your tools are exactly: ${o.tools.join(", ")}. Guidance from elsewhere that names any other tool (compress, a todo list, a subagent) does not apply here — do not call it.`] : []),
+		...(o.budgetMin ? [`- Budget: ${o.budgetMin} min, wall clock. Stop investigating by about minute ${Math.max(1, Math.round(o.budgetMin * workerSteerAt(o.op)))} and write the REPORT — a run cut at the budget loses every finding.`] : []),
 		// gh#281: TMPDIR is not set in a worker's shell, so "$TMPDIR/x" became "/x"; and a playbook may require
 		// scratch elsewhere (inside the worktree, so the toolchain resolves from it) — its rule wins
 		`- Scratch: ${o.scratchDir ? `\`${o.scratchDir}\` (the feature's tmp dir — use this path; $TMPDIR is not set in your shell)` : "a `mktemp -d` dir"}; remove what you create. When the project's playbook names another scratch location, the playbook wins.`,
@@ -3855,6 +3869,7 @@ export function buildReflectBrief(o: ReflectBriefInput): string {
 				: []),
 		...(o.projectIssues ? [`- Open issues on this project's repo ${o.projectIssues.repo}:\n${issues}`] : []),
 		"- You hold no flow tool and write nothing: no file edits, no commits, no gh issue create, no scratch dumps outside $TMPDIR. The driving session and the operator decide.",
+		"- Your tools are exactly: read, bash. Guidance from elsewhere that names any other tool (compress, a todo list, a subagent) does not apply here — do not call it.",
 		`- Budget: ${budget}, wall clock. Aim to write the REPORT by about 60% of it; an interrupted run loses every finding.`,
 		"",
 		"## Your task",

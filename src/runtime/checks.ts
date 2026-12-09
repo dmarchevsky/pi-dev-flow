@@ -416,7 +416,7 @@ export async function devSlotCheck(o: GateCtx, state: FlowState): Promise<RunRes
 		`wait until ${slot.slug} is done with it`,
 	];
 	const held = `${portLabel(port)} is serving ${slot.slug} (stage ${other?.stage ?? "?"}${other?.pendingAsk ? `, waiting on ${other.pendingAsk}` : ""}, ${slot.head.slice(0, 7)}, deployed ${ago(slot.at)})`;
-	return { text: needsOperator(`${held} — this verify would replace it. Resources: ${res}.${caveat} Ask the operator which: ${opts.join(" | ")} — nothing was built or deployed yet.`, "Dev port?"), isError: true };
+	return { text: needsOperator(`${held} — this verify would replace it. Resources: ${res}.${caveat} Ask the operator which: ${opts.join(" | ")} — nothing was built or deployed yet. This answers only which stack to use — it does not record Verified?: after the deploy, flow verify asks Verified? over the running app.`, "Dev port?", "ask Dev port? in chat on its own (not Verified?), stop, and on their answer re-run flow verify --port=<n> or --replace — never with --confirmed"), isError: true };
 }
 
 /** Before a review deploy: bring the branch up to date with the default branch, so the operator reviews
@@ -697,7 +697,9 @@ export async function presentRun(args: string[], root: string, key: string, res:
 	} catch {
 		facts = undefined;
 	}
-	const view = presentGate(sub, res.text, !!res.isError, state, cfg, facts, before === undefined ? state : before);
+	// a subcommand's --help is the help, not that gate running (gh#307): present it as help
+	const helpCall = args.slice(1).some((a) => a === "--help" || a === "-h");
+	const view = presentGate(helpCall ? "help" : sub, res.text, !!res.isError, helpCall ? null : state, cfg, facts, helpCall ? null : before === undefined ? state : before);
 	// gh#218: a session running an older build than the disk ships must hear it on every gate, not only at
 	// start and status — a fix already released never reached the session that needed it
 	let agent = agentText(res.text, view);

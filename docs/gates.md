@@ -136,7 +136,9 @@ Run without `--confirmed`, it deploys for your review:
 2. Checks the dev port. If the flow holding it isn't waiting on its Verified?, nobody is reviewing
    that deploy, so verify takes it over and says so. If it is under review, verify runs alongside on
    the next free port when `parallelDev = yes` and a second instance fits; otherwise it asks
-   **Dev port?**: replace that deploy, or wait. See [concurrency](concurrency.md).
+   **Dev port?**: replace that deploy, or wait. See [concurrency](concurrency.md). Its answer is
+   `--replace` or `--port=<n>`, never `--confirmed`: it picks a stack and records no Verified?, which is
+   asked over the running app once the deploy is up.
 3. Runs the checks (re-running any that are stale or missing), the build, the `dev` deploy, and then
    the health probe against what it just deployed. How much it deploys follows the change: nothing
    when every changed path is in `noDeployPaths` (docs and tests by default), `devFull` when one is in
@@ -195,7 +197,9 @@ skipping it is your call (`flow review --skip`, asked as **Skip review?**). Beha
 
 **At pre-release, `verify` is the re-verify:** after a late fix, it re-runs the build, deploy and
 probes on the current tree and asks Verified? again. A standing yolo never answers this, and
-`flow release` refuses until the answer is recorded with `flow verify --confirmed`.
+`flow release` refuses until the answer is recorded with `flow verify --confirmed`. A Verified?
+recorded once does not cover later commits: a `--confirmed` at pre-release with no operator message
+since the last one is refused, even after a reload, and a bare `flow verify` re-asks.
 
 ## spec: the OpenSpec baseline
 
@@ -246,6 +250,8 @@ Proves the branch is ready to ship:
   pending under `Unreleased` is kept in the new section, and `Unreleased` is now empty.
 - **Merge unreleased** (`--no-version`): no bump, but the branch adds its own line under
   `Unreleased`. Docs flows are exempt.
+- **No version file** (`versionFile` unset): there is no version heading to fold into, so entries
+  under `Unreleased` stay there and a bare `flow release` doesn't ask for a fold.
 - The checks are green. The gate runs any that are stale or missing itself. Checks that passed
   before a commit holding only release prep (version file, changelog) stay green without a re-run;
   set `recheck = always` in `## release` to re-run them anyway. `release.preflight` passes if set.
@@ -296,7 +302,10 @@ On GitHub, the same `flow release` call then publishes. Your Release? answer is 
    A conflict in anything beyond the release literal aborts the merge: it names the files, pushes nothing,
    and leaves the merge to the agent. The release gate re-cuts the same way before Release?, and so does a PR
    that turns conflicting during the CI wait (it pushes the re-cut and waits for CI again).
-3. Waits for the PR's CI, up to 30 minutes. A repo with no CI is given a minute for checks to show up. A check pending for 5 minutes has its Actions job asked directly: GitHub can leave a check run `in_progress` after its job finished, and the job's result is used then.
+3. Waits for the PR's CI, up to 30 minutes. A repo with no CI is given a minute for checks to show up.
+   When a workflow runs on every pull request (`pull_request` with no `paths` filter), the first check
+   gets 10 minutes, and none by then stops the publish: nothing is merged, and a re-run resumes once
+   GitHub Actions runs again. A check pending for 5 minutes has its Actions job asked directly: GitHub can leave a check run `in_progress` after its job finished, and the job's result is used then.
 4. Merges in the playbook's `merge` style.
 5. Waits for the merge commit's own CI to go green, because the tag publishes from that commit. If it's red, the
    gate stops without tagging. If no CI runs on that commit, it tags after a minute. `tagWait = none` under
@@ -387,7 +396,10 @@ To drop an unreleased feature, use `flow abort` instead.
 - `flow abort [slug] --purge` removes what an aborted feature left: the worktree (uncommitted files
   included), the local branch and `.dev-flow/<slug>/`. It asks **Purge?** first and lists what would
   be lost. It never touches origin; a remote branch or open PR is named for you to remove.
-- `flow help` (`--json`) prints the gate contract.
+- An aborted feature shows as ⏸️ `aborted (at <stage>)` in `flow status`, and its next step is yours:
+  resume it with `flow use <slug>`, or drop it with `--purge`.
+- `flow help` (`--json`) prints the gate contract. `flow <gate> --help` (or `-h`) prints that gate's
+  usage and runs nothing.
 - `flow version [--check-upstream]` prints which dev-flow copy this session runs and whether the
   checkout is newer.
 

@@ -4,6 +4,22 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.116.0] - 2026-12-09
+
+### Fixed
+- **An operator's answer is no longer spent by a work refusal** (gh#338). A `--confirmed` call that a gate refused for its work ("release gate FAILED: … re-run with --no-marker-check on the operator's word") re-armed the question, so after the fix the same answer was refused and asked again. Only a real question re-arms it now.
+- **Verified? is not re-answered over later commits** (gh#310). After one Verified?, `flow verify --confirmed` was accepted over every later head with no new operator message, and each one was recorded as the operator's answer. At pre-release a `--confirmed` now needs an operator message after the last Verified?. This holds across a reload, and a bare `flow verify` re-asks over the fixes.
+- **Dev port? can't be answered with `--confirmed`** (gh#284). The question now says it picks a stack and records no Verified?. A `--confirmed` after it is refused, since that would have recorded Verified? over a deploy nobody had seen.
+- **The guard's refusal no longer cites gh#190** (gh#362). The bare citation read as if the refusal were the bug, and an agent retried around it.
+- **The yolo texts agree on the re-verify** (gh#305). The ground rules, the context notes and the re-verify question all say a standing yolo never answers a re-verify at pre-release.
+- **A playbook with no version file releases bare with its entry under Unreleased** (gh#304). Such a repo has no version heading to fold Unreleased into, yet a bare `flow release` demanded a fold "under the vnew heading". That demand is gone, and the fold refusal no longer prints a placeholder heading.
+- **`flow <gate> --help` is help** (gh#307). `flow release --help` ran the release. A `--help` or `-h` now prints that gate's usage and changes nothing.
+- **No CI run is a stop, not an all-clear** (gh#353). When a repo's workflows run on every pull request and no check has appeared after 10 minutes, the publish stops before merging and names the likely cause (the checks service is down). Before, it read "no CI checks on the PR" as nothing to wait for and went on to merge. A repo with no such workflow still passes after a minute.
+- **`flow jira init` in a docs flow writes that flow's playbook** (gh#352). It wrote the main checkout's copy, which dirtied `main` and left the change off the branch. It now writes and commits the bound docs or patch flow's worktree copy. Bound to a feature flow, it refuses and points to a docs flow.
+- **Levelling a remote-only branch with main is not a merge into main** (gh#332). After a finish, `git checkout team-test && git merge main` was refused when team-test existed only on origin. A checkout of a branch only origin has, and `--track origin/<b>`, now count as a switch. The refusal on `main` names `git push origin main:<branch>`.
+- **The doctor's orphan-worktree remedy is a full command** (gh#308): `git worktree remove --force <path>`. `flow abort`'s wording follows whether the worktree is still on disk. An aborted flow shows as ⏸️ `aborted (at <stage>)`, and its next hint is the operator's call rather than its stage's work.
+- **Worker briefs name the worker's tools and budget** (gh#309, gh#306). Another extension's prompt told workers to call a `compress` tool they don't have; the brief now lists the tools they do have. Review workers spent most of their budget probing; the brief now says when to stop and write the REPORT.
+
 ## [0.115.0] - 2026-12-09
 
 ### Added

@@ -541,7 +541,7 @@ export default function devFlow(pi: ExtensionAPI) {
 						});
 					})()
 				: buildWorkerBrief({
-						op: wop, slug: st.slug, workDir: work,
+						op: wop, slug: st.slug, workDir: work, tools: WORKER_TOOLS[wop], budgetMin,
 						planFile: ((f) => (existsSync(f) ? f : null))(planMainFile(root, st)),
 						defaultBranch: cfg.defaultBranch,
 						commits: await git(`git log --oneline ${sq(cfg.defaultBranch)}..HEAD`),
@@ -1084,7 +1084,9 @@ export default function devFlow(pi: ExtensionAPI) {
 				const co = checkoutInvocation(g.seg);
 				if (!co) continue;
 				// a path restore (`git checkout -- f`, `git checkout f`) is not a switch: only a branch that exists or is created moves
-				if (co.creates || (!/\s--(\s|$)/.test(g.seg) && (await sh(`git -C ${sq(gitDir)} rev-parse --verify -q ${sq(`refs/heads/${co.target}`)}`, ctx.cwd)).ok)) switched.set(gitDir, co.target);
+				// gh#332: a name only origin has is a switch too — git creates the tracking branch from it
+				const exists = async (ref: string) => (await sh(`git -C ${sq(gitDir)} rev-parse --verify -q ${sq(ref)}`, ctx.cwd)).ok;
+				if (co.creates || (!/\s--(\s|$)/.test(g.seg) && ((await exists(`refs/heads/${co.target}`)) || (await exists(`refs/remotes/origin/${co.target}`))))) switched.set(gitDir, co.target);
 				const homeWt = worktrees.find((w) => gitDir === w || gitDir.startsWith(w + path.sep));
 				if (co.creates && homeWt) return { block: true, reason: `a feature worktree stays on its own branch — not creating ${co.target} in ${homeWt}; an unrelated fix is its own flow (flow start <slug> --patch)` };
 				// Branch discipline: feature branches live in their worktree — never checked out or created (-b) in the main checkout
@@ -1198,8 +1200,8 @@ export default function devFlow(pi: ExtensionAPI) {
 		// gh#254: under yolo = until-release the standing word does not answer Release? — saying it did sent the agent
 		// to carry it onto the call as --yolo --confirmed, which the gate reads as a replay and asks again
 		if (state.yolo && cfg.release.yolo === "until-release")
-			guidance.push("YOLO mode (until-release): the operator pre-confirmed Verified? and Finish? — run verify and finish without stopping to ask; Release? is NOT pre-confirmed (the playbook sets yolo = until-release). Run flow release bare — never with --yolo — and when it returns NEEDS-OPERATOR Release?, ask Release? in chat, stop, and on their answer re-run flow release --confirmed (plus --version=… / --no-version if they named the call). Guidance the operator attached to the yolo word (e.g. patch bump, no tag) is a binding directive for the chain; checks and guardrails stay fully enforced.");
-		else if (state.yolo) guidance.push("YOLO mode: the operator pre-confirmed every gate question from here on (Verified?/Release?/Finish?) — run the remaining gates (verify → release → finish) back to back without stopping to ask; guidance the operator attached to the yolo word (e.g. patch bump, no tag) is a binding directive for the chain; checks and guardrails stay fully enforced.");
+			guidance.push("YOLO mode (until-release): the operator pre-confirmed Verified? and Finish? — run verify and finish without stopping to ask (except a re-verify at pre-release over review fixes: always asked in chat); Release? is NOT pre-confirmed (the playbook sets yolo = until-release). Run flow release bare — never with --yolo — and when it returns NEEDS-OPERATOR Release?, ask Release? in chat, stop, and on their answer re-run flow release --confirmed (plus --version=… / --no-version if they named the call). Guidance the operator attached to the yolo word (e.g. patch bump, no tag) is a binding directive for the chain; checks and guardrails stay fully enforced.");
+		else if (state.yolo) guidance.push("YOLO mode: the operator pre-confirmed every gate question from here on (Verified?/Release?/Finish?) — run the remaining gates (verify → release → finish) back to back without stopping to ask — except a re-verify at pre-release over review fixes, which a standing yolo never answers: ask that Verified? in chat; guidance the operator attached to the yolo word (e.g. patch bump, no tag) is a binding directive for the chain; checks and guardrails stay fully enforced.");
 		// The one playbook file this stage needs, named outright: the model reads it instead of
 		// guessing what a stage asks of it, and it pays for itself the first time a gate is refused.
 		const ref = stageReference(state.stage);

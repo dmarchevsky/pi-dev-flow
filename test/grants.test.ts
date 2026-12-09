@@ -137,3 +137,23 @@ test("a chat question answers only the gate that asks the same word, and only af
 	grantNoteChatAsk("s", "Release?", null, l);
 	assert.equal(l.chatAsked.size, 0, "an unreadable session notes nothing");
 });
+
+test("a work refusal after the operator's answer does not spend it; a real question does (gh#338)", () => {
+	const l = newGrantLedger();
+	grantRecord(["release"], "s", 2, { text: "NEEDS-OPERATOR Release? — publish 1.2.0", isError: true }, l);
+	// the operator answers; the confirmed run is refused for a marker line, whose way out names the operator's word
+	grantRecord(["release", "--confirmed"], "s", 3, { text: "release gate FAILED:\n- the branch adds 1 merge-conflict marker line(s) — fix and commit (or re-run with --no-marker-check on the operator's word)", isError: true }, l);
+	assert.equal(grantCheck(["release", "--confirmed"], "s", 3, l), null, "fixed, the same answer still stands");
+	grantRecord(["release", "--confirmed"], "s", 3, { text: "NEEDS-OPERATOR Release? — the call changed", isError: true }, l);
+	assert.ok(grantCheck(["release", "--confirmed"], "s", 3, l), "a new question needs a new answer");
+});
+
+test("--confirmed never answers Dev port? (gh#284), and the guard's refusal cites no bug number (gh#362)", () => {
+	const l = newGrantLedger();
+	grantRecord(["verify"], "s", 4, { text: "NEEDS-OPERATOR Dev port? — port 8090 is serving pa", isError: true }, l);
+	assert.match(grantCheck(["verify", "--confirmed"], "s", 5, l) ?? "", /--confirmed does not answer it — the operator's choice is --replace or --port=<n>/);
+	assert.equal(grantCheck(["verify", "--replace"], "s", 5, l), null);
+	const m = newGrantLedger();
+	grantRecord(["release"], "s", 1, { text: "NEEDS-OPERATOR Release? — x", isError: true }, m);
+	assert.doesNotMatch(grantCheck(["release", "--confirmed"], "s", 1, m) ?? "", /gh#/);
+});

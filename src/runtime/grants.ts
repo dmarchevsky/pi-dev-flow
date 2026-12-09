@@ -121,12 +121,16 @@ export function grantCheck(args: readonly string[], key: string, users: number |
 	// asked in chat before the gate asked: an operator message after the chat question answers it
 	const chat = ledger.chatAsked.get(key);
 	const answeredInChat = !!asked?.word && chat?.word === asked.word && users > chat.users;
+	// gh#284: Dev port? is answered by --replace or --port=<n>; a --confirmed there would record Verified? over a deploy
+	// nobody has seen yet, on a word the operator gave to a different question
+	if (asked && asked.sub === sub && asked.word === "Dev port?" && args.includes("--confirmed"))
+		return `${NEEDS_OPERATOR} flow ${sub} asked Dev port?, and --confirmed does not answer it — the operator's choice is --replace or --port=<n>, without --confirmed: Verified? is asked again over the running app once the deploy is up`;
 	if (asked && asked.sub === sub && users <= asked.users && !answeredInChat)
-		return `${NEEDS_OPERATOR} no operator message since flow ${sub} asked for their word — ${answers.join(" ")} records the operator's answer in chat, it is not yours to give. A word given before the question does not count, so re-running now is refused again: ask in chat, stop, and re-run once they reply (gh#190)`;
+		return `${NEEDS_OPERATOR} no operator message since flow ${sub} asked for their word — ${answers.join(" ")} records the operator's answer in chat, it is not yours to give. A word given before the question does not count, so re-running now is refused again: ask in chat, stop, and re-run once they reply. This refusal is the guard working, not a bug to retry around`;
 	if (sub === "start" && args.includes("--confirmed") && args.some((a) => MODE_FLAGS.includes(a))) {
 		const at = ledger.started.get(`${key}\u0000${slugOf(args)}`);
 		if (at !== undefined && users <= at)
-			return `${NEEDS_OPERATOR} ${args.filter((a) => MODE_FLAGS.includes(a)).join(" ")} on ${slugOf(args)} is operator-granted, and the operator has said nothing since it started — ask them in chat whether to turn it on, stop, and re-run with --confirmed once they reply (gh#190)`;
+			return `${NEEDS_OPERATOR} ${args.filter((a) => MODE_FLAGS.includes(a)).join(" ")} on ${slugOf(args)} is operator-granted, and the operator has said nothing since it started — ask them in chat whether to turn it on, stop, and re-run with --confirmed once they reply`;
 	}
 	return null;
 }
@@ -138,7 +142,10 @@ export function grantRecord(args: readonly string[], key: string, users: number 
 	// gh#283: a stopped or waiting publish resumes on a re-run and asks nobody — its prose may still mention the
 	// operator's word (a real failure's way forward), which must not turn the resume into a question
 	const resumable = /(?:^|\n)publish (?:stopped|waiting) —/.test(res.text);
-	if (res.isError && !resumable && (res.text.startsWith(NEEDS_OPERATOR) || ASKS_FOR_WORD.test(res.text))) {
+	// gh#338: a gate refusing its work (`release gate FAILED: … re-run with --no-marker-check on the operator's word`)
+	// asks no question — it must not spend the answer the operator already gave; only a real ask re-arms
+	const workRefusal = /^[\w-]+(?: [\w-]+)? (?:gate )?FAILED\b/.test(res.text);
+	if (res.isError && !resumable && (res.text.startsWith(NEEDS_OPERATOR) || (!workRefusal && ASKS_FOR_WORD.test(res.text)))) {
 		ledger.asked.set(key, { sub, users, word: askedWord(res.text) });
 		return;
 	}

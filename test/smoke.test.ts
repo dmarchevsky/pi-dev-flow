@@ -3667,6 +3667,21 @@ test("a branch switch earlier in the chain is the branch a later merge lands on 
 	assert.match((await bash("git checkout README.md && git merge feat/tt"))?.reason ?? "", /merging into main/, "nor does a bare path");
 });
 
+test("after finish, an unbound session levels a remote-only team-test with main (gh#332)", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	await flow(["init", "--write", TEST_MD]);
+	trackPlaybook(repo);
+	// team-test exists only on origin, as after a fresh clone or a finish that removed the local branches
+	execFileSync("git", ["-C", repo, "update-ref", "refs/remotes/origin/team-test", "HEAD"]);
+	const bash = (command: string) => pi.handlers.tool_call[0]({ toolName: "bash", input: { command, timeout: 60 } }, ctx) as Promise<{ block?: boolean; reason?: string } | undefined>;
+	assert.equal(await bash("git checkout team-test && git merge --no-edit main"), undefined, "git creates team-test from origin: the merge lands there");
+	assert.equal(await bash("git checkout --track origin/team-test && git merge --no-edit main"), undefined);
+	assert.match((await bash("git merge --no-edit team-test"))?.reason ?? "", /merging into main requires stage "release"[\s\S]*git push origin main:<branch>/, "on main it is still refused, with the way that is allowed");
+});
+
 test("the flow tool refuses a marshalled args array by its shape, and an unknown subcommand leads with the word (gh#238)", async () => {
 	const pi = makePi();
 	const repo = makeRepo();
@@ -4654,6 +4669,70 @@ test("the post-Verified? warning leaves out the release-prep commit, even one th
 	const r = await flow(["release", "--no-version"]);
 	assert.match(r.content[0].text, /1 commit\(s\) landed after the operator's Verified\? \(given over [0-9a-f]{7}\): [0-9a-f]+ fix after verify \(release prep [0-9a-f]+ not counted\)/, r.content[0].text);
 	assert.match(r.content[0].text, /re-run flow verify/);
+});
+
+test("Verified? recorded once is not re-answered over later commits with no operator message, reload or not (gh#310)", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	const branch: unknown[] = [{ type: "message", message: { role: "user" } }];
+	const ctx = { ...makeCtx(repo), sessionManager: { getBranch: () => branch, getSessionId: () => "sess-310", getSessionFile: () => undefined, getSessionDir: () => repo } };
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	await flow(["init", "--write", "# dev-flow\n\n## release\n\n```flow\nmerge = merge\n```\n"]);
+	trackPlaybook(repo);
+	await walkToImplement(flow, repo, "rv");
+	assert.match((await flow(["verify"])).content[0].text, /NEEDS-OPERATOR Verified\?/);
+	branch.push({ type: "message", message: { role: "user" } }); // the operator answers once
+	assert.match((await flow(["verify", "--confirmed"])).content[0].text, /verified/);
+	const wt = path.join(repo, ".dev-flow", "rv", "worktree");
+	writeFileSync(path.join(wt, "fix.js"), "// review fix\n");
+	commitWt(repo, "rv", "fix the review findings");
+	await flow(["check"]);
+	// a fresh extension (a reload) has no ledger: the persisted record alone refuses the self-grant
+	const pi2 = makePi();
+	const flow2 = (args: string[]) => pi2.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	const self = await flow2(["verify", "--confirmed"]);
+	assert.equal(self.isError, true);
+	assert.match(self.content[0].text, /NEEDS-OPERATOR Verified\? — no operator message since Verified\? was recorded over [0-9a-f]{7}/, self.content[0].text);
+	const asked = await flow2(["verify"]);
+	assert.match(asked.content[0].text, /re-verify over the review fixes[\s\S]*a standing yolo does not answer a re-verify/, asked.content[0].text);
+	branch.push({ type: "message", message: { role: "user" } });
+	assert.match((await flow2(["verify", "--confirmed"])).content[0].text, /re-verified \(confirmed by operator instruction\)/);
+});
+
+test("a playbook with no version file releases bare with its entry under Unreleased: nothing to fold it under (gh#304)", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	await flow(["init", "--write", "# dev-flow\n\n## release\n\n```flow\nmerge = merge\n```\n"]);
+	trackPlaybook(repo);
+	await walkToImplement(flow, repo, "nv");
+	await flow(["verify", "--confirmed"]);
+	const wt = path.join(repo, ".dev-flow", "nv", "worktree");
+	writeFileSync(path.join(wt, "CHANGELOG.md"), "# Changelog\n\n## [Unreleased]\n\n- nv ships\n");
+	commitWt(repo, "nv", "changelog: nv ships");
+	const rel = await flow(["release", "--confirmed"]);
+	assert.doesNotMatch(rel.content[0].text, /fold them under|vnew|new heading/, rel.content[0].text);
+	assert.match(rel.content[0].text, /release approved/, rel.content[0].text);
+});
+
+test("flow <gate> --help prints that gate's usage and runs nothing (gh#307)", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	await flow(["init", "--write", TEST_MD]);
+	trackPlaybook(repo);
+	await flow(["start", "hh"]);
+	const stf = path.join(repo, ".dev-flow", "hh", "state.json");
+	const before = readFileSync(stf, "utf8");
+	for (const h of ["--help", "-h"]) {
+		const r = await flow(["release", h]);
+		assert.ok(!r.isError, r.content[0].text);
+		assert.match(r.content[0].text, /^usage: flow release \[--yolo/);
+		assert.doesNotMatch(r.content[0].text, /NEEDS-OPERATOR|release gate|Released/);
+	}
+	assert.equal(readFileSync(stf, "utf8"), before, "no state changed");
 });
 
 test("the flow tool refuses a --confirmed no operator message stands behind (gh#190)", async () => {
