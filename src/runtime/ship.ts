@@ -1,9 +1,9 @@
 /** dev-flow runtime — The gates that ship: verify, release, release-done, finish. Moved out of extensions/dev-flow.ts as is (exports added). */
-import { openTasksNote } from "../openspec.ts";
+import { changeContext, changeErrors, openTasksNote } from "../openspec.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isOpenspecFlow, readPlan } from "./plandoc.ts";
-import { archiveInto, baselineDigests, baselineTree, changeDigest, ensureOpenspecSetup } from "./openspec.ts";
+import { archiveInto, baselineDigests, baselineTree, capabilityNotes, changeDigest, ensureOpenspecSetup, foldDigest, validateChange } from "./openspec.ts";
 import { baselineStray, missingTestName, isPrepFile, OPENSPEC_BASELINE, specFlow, foldCallError, nonBehaviourPath, skipsChecks, applicableItems, changelogVersionsBetween, normalizeReleaseBody, pendingEntryLines, pickReleaseNotes, checklistHash, checklistPending, cmpVersions, freshenChecks, healthProbe, mergeShapeProof, preReleaseGate, reflectionNudges, conflictMarkerLines, isReleaseOnly, looksLikeShellError, needsOperator, NEEDS_OPERATOR, newestTaggedVersion, nextHint, releaseGate, parseVersion, roadmapDoneForSlug, sq, tagNotesCommand, verifyGate, versionTagGate, servedBuildMatches, prepFiles, versionArg, playbookVersionChoice, describeVersionChoice, majorBump, releaseCallQuestion, releaseCallProof, cmpRelease, versionCore, resolvedDevEnv, reviewOwed, localDefaultAhead, failTail, operatorDirt, deployScope, noDeployPath, perFlowDev, tierOneChecks, type DeployScope, describeItem, owedChecks, parseSpec, specDrift, type VerifyItem } from "../core.ts";
 import type { Config, FlowState } from "../core.ts";
 import { AGENT_MARK } from "../present.ts";
@@ -65,9 +65,10 @@ export function specSyncOwed(root: string, state: FlowState): string | null {
 	// a patch or fold flow owes a fold only when it carries a change (a delta-only one, written when it changes
 	// behavior the baseline describes)
 	const plan = readPlan(root, state);
-	if (!plan.exists || plan.skipSpecs || !plan.reqs.length) return null;
-	const digest = changeDigest(plan.files);
-	if (state.specSynced === digest) return null;
+	if (!plan.exists || plan.skipSpecs || (!plan.reqs.length && !changeContext(plan.files).size)) return null;
+	// only what the fold reads counts: a task ticked or a proposal reworded after the fold leaves it standing (a fold
+	// recorded before 0.114 holds the whole change's digest, which still matches an unmoved change)
+	if (state.specSynced === foldDigest(plan.files) || state.specSynced === changeDigest(plan.files)) return null;
 	return state.specSynced
 		? "the OpenSpec change moved since flow spec sync folded it into openspec/specs/ — run flow spec sync again (it re-folds from the default branch's baseline and commits)"
 		: "the OpenSpec change is not folded into the baseline yet — run flow spec sync: it applies the deltas to openspec/specs/ in the worktree and commits them, so the baseline ships with the feature";
@@ -116,6 +117,20 @@ async function baselineProblem(root: string, state: FlowState, cfg: Config): Pro
 		: null;
 }
 
+/** `flow spec check`: what Approve? would say about the change — dev-flow's own checks, the new-capability notes and
+ *  `openspec validate --strict` against the main checkout's baseline, staged in a scratch tree — at any stage, asking
+ *  nothing and recording nothing. The sanctioned dry run: a hand-staged copy under some openspec/changes/ is refused. */
+async function specCheck(o: GateCtx, st: FlowState, plan: ReturnType<typeof readPlan>): Promise<RunResult> {
+	if (!plan.exists) return { text: `spec check FAILED:\n- .dev-flow/${st.slug}/plan/proposal.md is missing — there is no change to check`, isError: true };
+	const own = specFlow(st) ? changeErrors(plan.files, { baseline: st.baseline }) : { errors: [], warn: [] };
+	const caps = capabilityNotes(o.root, plan.files);
+	const errors = [...own.errors, ...caps.errors, ...(await validateChange(o.root, st.slug, plan.files))];
+	const warn = [...own.warn, ...(st.baseline ? [] : caps.warn)];
+	const warnNote = warn.length ? `\n${AGENT_MARK}${warn.join(`\n${AGENT_MARK}`)}` : "";
+	if (errors.length) return { text: `spec check FAILED (Approve? would refuse):\n- ${errors.join("\n- ")}${warnNote}`, isError: true };
+	return { text: `spec check: the change in .dev-flow/${st.slug}/plan/ passes dev-flow's checks and openspec validate --strict against the baseline — nothing recorded${warnNote}` };
+}
+
 /** `flow spec [sync]`: an openspec flow's change against the baseline. Bare: what is folded. `sync` (implement or
  *  pre-release): reset the worktree's openspec/specs/ to the default branch's, fold the change in with
  *  `openspec archive`, commit the result. The change itself stays in .dev-flow/<slug>/plan/, never in git. */
@@ -123,17 +138,19 @@ export async function gateSpec(o: GateCtx): Promise<RunResult> {
 	const { root, sess, rest } = o;
 	const words = rest.filter((a) => !a.startsWith("--"));
 	// `spec sync [slug]` or `spec [slug]`: the generic slugArg is the first word, which here may be `sync`
-	const slug = words[0] === "sync" ? words[1] : words[0];
+	const slug = words[0] === "sync" || words[0] === "check" ? words[1] : words[0];
 	const { state, err } = needState(root, sess, slug);
 	if (err) return err;
 	const st = state!;
 	if (!isOpenspecFlow(st)) return { text: `${st.slug} plans with plan.md, not OpenSpec (its plan was a plan.md at Approve?, and the format is fixed there) — nothing to fold`, isError: true };
 	const plan = readPlan(root, st);
-	const digest = plan.exists ? changeDigest(plan.files) : "";
-	const deltas = plan.reqs.length;
+	const digest = plan.exists ? foldDigest(plan.files) : "";
+	const contexts = plan.exists ? changeContext(plan.files).size : 0;
+	const deltas = plan.reqs.length + contexts;
+	if (words[0] === "check") return specCheck(o, st, plan);
 	if (words[0] !== "sync") {
 		const owed = specSyncOwed(root, st);
-		return { text: `${st.slug}: OpenSpec change in .dev-flow/${st.slug}/plan/ — ${plan.skipSpecs ? "skip_specs: no behavior change, nothing to fold" : `${deltas} requirement delta(s)`}; ${owed ?? (st.specSynced ? "folded into openspec/specs/ (current)" : "nothing to fold")}` };
+		return { text: `${st.slug}: OpenSpec change in .dev-flow/${st.slug}/plan/ — ${plan.skipSpecs ? "skip_specs: no behavior change, nothing to fold" : `${plan.reqs.length} requirement delta(s)${contexts ? `, context sections for ${contexts} capabilit${contexts > 1 ? "ies" : "y"}` : ""}`}; ${owed ?? (st.specSynced ? "folded into openspec/specs/ (current)" : "nothing to fold")}` };
 	}
 	if (st.stage !== "implement" && st.stage !== "pre-release") return { text: `spec sync runs at implement or pre-release — ${st.slug} is at ${st.stage}`, isError: true };
 	if (!plan.exists) return { text: `spec sync FAILED:\n- plan/proposal.md is missing — there is no change to fold`, isError: true };
@@ -187,7 +204,7 @@ export async function gateSpec(o: GateCtx): Promise<RunResult> {
 	st.specSyncedBase = await baselineTree(wt, base);
 	writeState(root, st);
 	const t = r.totals;
-	return { text: `spec sync: ${["added", "modified", "removed", "renamed"].filter((k) => t[k]).map((k) => `${t[k]} ${k}`).join(", ") || "no requirement change"} — ${committed}. The change stays in .dev-flow/${st.slug}/plan/ (not in git); flow release refuses if it moves again before the release.\n${AGENT_MARK}next: ${nextHint(st, o.cfg)}` };
+	return { text: `spec sync: ${["added", "modified", "removed", "renamed"].filter((k) => t[k]).map((k) => `${t[k]} ${k}`).concat(t.context ? [`${t.context} context section(s) rewritten`] : []).join(", ") || "no requirement change"} — ${committed}. The change stays in .dev-flow/${st.slug}/plan/ (not in git); flow release refuses if it moves again before the release.\n${AGENT_MARK}next: ${nextHint(st, o.cfg)}` };
 }
 
 /** The requirements changed since Approve?, for the Verified? question — "" when none (or none were recorded). */

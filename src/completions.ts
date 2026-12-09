@@ -26,7 +26,7 @@ const TOP: [string, string][] = [
 	["finish", "close the flow: reflection, then cleanup"],
 	["abort", "unbind a flow, or --purge it"],
 	["bump", "change the release call: bump <patch|minor|major|none>"],
-	["spec", "OpenSpec: is the change folded into the baseline"],
+	["spec", "OpenSpec: check the change, fold it, or see whether it is folded"],
 	["jira", "Jira sync: login, init, link, create, check"],
 	["reflect", "the agent's notes: list, plan, tidy"],
 	["roadmap", "the backlog: add, pick, done, drop"],
@@ -73,7 +73,7 @@ const SUB: Record<string, [string, string][]> = {
 		["major", "a major release"],
 		["none", "merge unreleased: no bump, no tag"],
 	],
-	spec: [["sync", "fold the change into openspec/specs/"]],
+	spec: [["check", "what Approve? would say about the change, recording nothing"], ["sync", "fold the change into openspec/specs/"]],
 };
 
 const items = (list: [string, string][], head: string, word: string, more: (w: string) => boolean): FlowCompletion[] =>

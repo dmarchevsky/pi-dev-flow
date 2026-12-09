@@ -5735,10 +5735,39 @@ test("specs = openspec: init sets OpenSpec up, Approve? validates the change, sp
 	const again = await flow(["spec", "sync"]);
 	assert.ok(!again.isError, again.content[0].text);
 	assert.match(again.content[0].text, /nothing to commit/);
+	// a note added to tasks.md or a reworded proposal after the fold leaves it standing: only the deltas are folded
+	writeFileSync(tf, `${readFileSync(tf, "utf8")}\nNote: the toggle landed in work.txt.\n`);
+	const pf = path.join(repo, ".dev-flow", "dark", "plan", "proposal.md");
+	writeFileSync(pf, readFileSync(pf, "utf8").replace("Users want dark mode at night.", "Users want dark mode after sunset."));
+	assert.equal(specSyncOwed(repo, st2), null, "tasks.md and proposal.md are not what the fold reads");
 	// the change moves after the fold: release would refuse until it is folded again
 	writeChange(repo, "dark", change({ reqs: ["Theme selection", "Theme persistence"], text: "The app SHALL follow the system theme." }));
 	assert.match(specSyncOwed(repo, st2) ?? "", /moved since flow spec sync/);
 	assert.match((await flow(["spec"])).content[0].text, /moved since flow spec sync/);
+
+	// context sections: the CLI drops them (and --strict refuses Where it lives), so dev-flow folds them itself
+	const ctxFiles = change({ reqs: ["Theme selection", "Theme persistence"] });
+	ctxFiles["specs/ui-theme/spec.md"] = ctxFiles["specs/ui-theme/spec.md"]
+		.replace("Lets users pick a light or dark look for the whole app.", "Lets users pick a light, dark or system look for the whole app.")
+		.replace("## ADDED Requirements", "## Where it lives\n\n- `web/src/theme.ts` — the theme context\n\n## ADDED Requirements");
+	ctxFiles["tasks.md"] = ctxFiles["tasks.md"].replace("- [ ] 1.1", "- [x] 1.1");
+	writeChange(repo, "dark", ctxFiles);
+	const chk = await flow(["spec", "check"]);
+	assert.ok(!chk.isError, chk.content[0].text);
+	assert.match(chk.content[0].text, /passes dev-flow's checks and openspec validate --strict[\s\S]*nothing recorded/);
+	const ctxSync = await flow(["spec", "sync"]);
+	assert.ok(!ctxSync.isError, ctxSync.content[0].text);
+	assert.match(ctxSync.content[0].text, /2 added — committed/, "a capability the fold creates takes its sections as a new spec does");
+	const folded = readFileSync(path.join(wt, "openspec", "specs", "ui-theme", "spec.md"), "utf8");
+	assert.match(folded, /## Purpose\n\nLets users pick a light, dark or system look/);
+	assert.doesNotMatch(folded, /TBD/);
+	assert.match(folded, /## Where it lives\n\n- `web\/src\/theme\.ts` — the theme context\n\n## Requirements/, folded);
+	assert.match(folded, /### Requirement: Theme persistence/);
+	// a dry run is never a hand-staged copy: one under the repo's openspec/changes/ is refused, a scratch tree's is not
+	const staged = await guard({ toolName: "bash", input: { command: `cp -r plan ${path.join(wt, "openspec", "changes", "dark")}`, timeout: 60 } }, ctx);
+	assert.ok(staged?.block && /flow spec check/.test(staged.reason ?? ""), JSON.stringify(staged));
+	const scratch = await guard({ toolName: "bash", input: { command: "mkdir -p /var/tmp/osv/openspec/changes/dark && cp -r plan/. /var/tmp/osv/openspec/changes/dark/", timeout: 60 } }, ctx);
+	assert.ok(!scratch?.block, JSON.stringify(scratch));
 });
 
 test("OpenSpec by default: a flow follows the playbook until Approve? (LET-23), plan.md is never stranded, and the first spec sync sets openspec/ up", async () => {

@@ -10,8 +10,8 @@ import { AGENT_MARK } from "../present.ts";
 import { GATE_HELP, planFormat, SELF_BUILD, refreshDocsCode, type Ui, manifestAt, recordReleaseCall, buildSkew, copyWarning, currentBranch, dfDir, featDir, featureEnv, flagValue, gateCwd, gitConsistency, initiated, loadedVersion, mergeHistoryEvidence, needState, now, originUrl, publishedVersion, readClaim, readReflections, readReflectionsText, readRoadmap, readState, roadmapFile, sh, stateFile, tail, unfinishedStates, writePlaybookMergePolicy, writeState } from "./base.ts";
 import { type RunResult, type Session, ago, behindNote, devLockHolder, releaseDevSlot, pendingChecks, probeHealth, readDevPorts, runChecks, stampChecks, triedNote } from "./checks.ts";
 import { planMainFile, readPlan, seedPlan, isOpenspecFlow } from "./plandoc.ts";
-import { changeErrors } from "../openspec.ts";
-import { baselineDigests, ensureOpenspecSetup, validateChange } from "./openspec.ts";
+import { changeErrors, taskProgress } from "../openspec.ts";
+import { baselineDigests, capabilityNotes, ensureOpenspecSetup, validateChange } from "./openspec.ts";
 import { GIT_TRACK_NOTE, isSelfRepo, renderQuestions, setupQuestions, tagPatternEvidence } from "./setup.ts";
 import { foldRows, foldView, legacyPluginRows, pluginUpstream, reflectDeferNote, reflectDoneNote, reflectList, reflectMoveNote, reflectNote, reflectPlanNote, reflectReopenNote, reflectSameNote, reflectTidy } from "./reflect.ts";
 import { gateFinish, gateRelease, gateReleaseDone, gateSpec, gateVerify } from "./ship.ts";
@@ -525,6 +525,12 @@ export async function gateApprove(o: GateCtx): Promise<RunResult> {
 	const planDoc = plan.exists ? plan.md : undefined;
 	// an openspec flow: dev-flow's own checks (files, sections, verify coverage by requirement name), then openspec validate --strict
 	const change = isOpenspecFlow(state!) ? (specFlow(state!) ? changeErrors(plan.files, { baseline: state!.baseline }) : { errors: [], warn: [] }) : undefined;
+	if (change && specFlow(state!) && plan.exists) {
+		const caps = capabilityNotes(root, plan.files);
+		change.errors.push(...caps.errors);
+		// a baseline capture creates capabilities by design
+		if (!state!.baseline) change.warn.push(...caps.warn);
+	}
 	const errs = approveGate(state!, cfg, planFiles, planDoc, foreignWorktreeLinks(dfDir(root), state!.slug, mockupHtml), change);
 	if (change && specFlow(state!) && plan.exists) errs.push(...(await validateChange(root, state!.slug, plan.files)));
 	if (errs.length) return { text: `plan gate FAILED:\n- ${errs.join("\n- ")}`, isError: true };
@@ -936,7 +942,18 @@ export async function gateCheck(o: GateCtx): Promise<RunResult> {
 	const ran = await runChecks(root, state!, cfg, tierOneChecks(cfg));
 	const behind = await behindNote(root, state!, cfg);
 	const perNote = perFlowDev(cfg) && healthProbe(cfg) ? "\nhealth: not run here — each flow's own instance is up only between flow verify and the Verified? answer; verify probes it after its deploy" : "";
-	return { text: `${docsNote}tier-1 checks:\n${ran.lines.join("\n")}${perNote}${behind ? `\n${behind}` : ""}`, isError: ran.failed };
+	return { text: `${docsNote}tier-1 checks:\n${ran.lines.join("\n")}${perNote}${behind ? `\n${behind}` : ""}${taskLine(root, state!)}`, isError: ran.failed };
+}
+
+/** An OpenSpec flow's tasks.md progress for flow check: the boxes are the plan's own record of what landed, and the
+ *  flows that ticked none until Verified? had to reconstruct it at the end. "" when every task is ticked. */
+function taskLine(root: string, state: FlowState): string {
+	if (!isOpenspecFlow(state) || state.stage !== "implement") return "";
+	const plan = readPlan(root, state);
+	if (!plan.exists) return "";
+	const { total, open } = taskProgress(plan.files);
+	if (!open.length) return "";
+	return `\n${AGENT_MARK}tasks: ${total - open.length} of ${total} ticked in plan/tasks.md — tick each task in the same step as the commit that lands it (flow spec sync refuses an open one); next open: ${open.slice(0, 3).join("; ")}`;
 }
 
 export async function gateHealth(o: GateCtx): Promise<RunResult> {

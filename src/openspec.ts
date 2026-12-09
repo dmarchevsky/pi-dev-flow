@@ -199,7 +199,12 @@ export function changeErrors(files: ChangeFiles, opts: { baseline?: boolean } = 
 	if (!changeTitle(files)) errors.push("plan/proposal.md has no `# <title>` line — the title names the change on Jira and in the PR");
 	if (files["tasks.md"] === undefined) errors.push("plan/tasks.md is missing — numbered tasks (`- [ ] 1.1 …`), then `## Verify` with the flow-verify block");
 	const reqs = changeReqs(files);
-	const skip = skipsSpecs(files);
+	// a change that only rewrites a capability's context sections (## Purpose, ## Where it lives) changes no
+	// requirement: like skip_specs, its verify steps name none
+	const skip = skipsSpecs(files) || (!reqs.length && changeContext(files).size > 0);
+	const prep = prepTasks(files);
+	if (prep.length)
+		errors.push(`plan/tasks.md holds release prep — ${prep.slice(0, 3).map((t) => `"${t.slice(0, 70)}"`).join(", ")}${prep.length > 3 ? ` +${prep.length - 3}` : ""}: the changelog, the version, the fold and the release are the gates' (Release? and flow release check them), and a task for them cannot be ticked before pre-release while flow spec sync refuses an open one — drop them from tasks.md`);
 	if (!reqs.length && !skip)
 		errors.push("the change has no delta spec — write specs/<capability>/spec.md with ## ADDED|MODIFIED|REMOVED Requirements (reuse an existing capability's exact path from openspec/specs/), or, when no behavior changes, set skip_specs: true in plan/.openspec.yaml");
 	const named = new Map<string, number>();
@@ -335,4 +340,139 @@ export function touchedBaselineIds(files: ChangeFiles): { cap: string; name: str
 			const name = r.op === "RENAMED" ? (r.from ?? r.name) : r.name;
 			return { cap: r.cap, name, id: `${r.cap}/${name}` };
 		});
+}
+
+/** The sections of a delta spec that are not requirement deltas: `## Purpose`, `## Where it lives` and any other
+ *  `## <heading>` outside `## ADDED|MODIFIED|REMOVED|RENAMED Requirements` (and outside fenced code). The CLI
+ *  carries none of them into an existing spec (and `--strict` refuses all but Purpose), so dev-flow does: spec sync
+ *  writes each over the baseline section of the same name. `body` is the text under the heading, trimmed. */
+export interface ContextSection {
+	heading: string;
+	body: string;
+}
+
+const DELTA_HEADING = /^##\s+(ADDED|MODIFIED|REMOVED|RENAMED)\s+Requirements\b/i;
+
+/** Split a delta spec into its context sections and the rest (what the CLI is given). A leading `# title` and the
+ *  text before the first `##` stay with the rest. */
+export function splitContext(md: string): { context: ContextSection[]; rest: string } {
+	const context: ContextSection[] = [];
+	const rest: string[] = [];
+	let cur: { heading: string; lines: string[] } | null = null;
+	let fence: string | null = null;
+	const close = () => {
+		if (cur) context.push({ heading: cur.heading, body: cur.lines.join("\n").trim() });
+		cur = null;
+	};
+	for (const line of md.split("\n")) {
+		const f = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+		if (f) fence = fence ? (f[1][0] === fence ? null : fence) : f[1][0];
+		if (!fence && !f && /^##\s/.test(line)) {
+			close();
+			const h = line.replace(/^##\s+/, "").replace(/\s*#*\s*$/, "").trim();
+			if (!DELTA_HEADING.test(line) && !/^requirements$/i.test(h)) {
+				cur = { heading: h, lines: [] };
+				continue;
+			}
+		}
+		if (cur) cur.lines.push(line);
+		else rest.push(line);
+	}
+	close();
+	return { context: context.filter((c) => c.body), rest: rest.join("\n").replace(/\n{3,}/g, "\n\n") };
+}
+
+/** Every delta spec's context sections, by capability (only capabilities that carry one). */
+export function changeContext(files: ChangeFiles): Map<string, ContextSection[]> {
+	const out = new Map<string, ContextSection[]>();
+	for (const f of Object.keys(files).sort()) {
+		const cap = deltaCap(f);
+		if (!cap) continue;
+		const { context } = splitContext(files[f]);
+		if (context.length) out.set(cap, context);
+	}
+	return out;
+}
+
+/** The change as the CLI sees it: delta specs without their context sections. */
+export function cliChange(files: ChangeFiles): ChangeFiles {
+	const out: ChangeFiles = {};
+	for (const [f, text] of Object.entries(files)) out[f] = deltaCap(f) ? splitContext(text).rest : text;
+	return out;
+}
+
+/** A baseline spec with each context section written over the section of the same name (case-insensitive), or,
+ *  when it has none, inserted before `## Requirements` (else appended). The spec's other text is untouched. */
+export function applyContext(spec: string, sections: ContextSection[]): string {
+	let lines = spec.replace(/\s+$/, "").split("\n");
+	for (const s of sections) {
+		const want = s.heading.toLowerCase();
+		let start = -1;
+		let end = lines.length;
+		let req = -1;
+		let fence: string | null = null;
+		for (let i = 0; i < lines.length; i++) {
+			const f = lines[i].match(/^\s{0,3}(`{3,}|~{3,})/);
+			if (f) fence = fence ? (f[1][0] === fence ? null : fence) : f[1][0];
+			if (fence || f || !/^#{1,2}\s/.test(lines[i])) continue;
+			const h = lines[i].replace(/^#{1,2}\s+/, "").replace(/\s*#*\s*$/, "").trim().toLowerCase();
+			if (start >= 0) {
+				end = i;
+				break;
+			}
+			if (/^##\s/.test(lines[i]) && h === want) start = i;
+			else if (/^##\s/.test(lines[i]) && h === "requirements" && req < 0) req = i;
+		}
+		const block = [`## ${s.heading}`, "", ...s.body.split("\n"), ""];
+		if (start >= 0) lines = [...lines.slice(0, start), ...block, ...lines.slice(end)];
+		else if (req >= 0) lines = [...lines.slice(0, req), ...block, ...lines.slice(req)];
+		else lines = [...lines, "", ...block];
+	}
+	return `${lines.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\s+$/, "")}\n`;
+}
+
+/** What a fold reads: the delta specs and .openspec.yaml. A ticked task or a reworded proposal leaves it alone, so
+ *  the fold `flow spec sync` made still stands; a changed delta is a new digest. */
+export function foldFiles(files: ChangeFiles): ChangeFiles {
+	const out: ChangeFiles = {};
+	for (const f of Object.keys(files)) if (deltaCap(f) || f === ".openspec.yaml") out[f] = files[f];
+	return out;
+}
+
+/** A task that is release prep: the changelog, the version, the fold, the release itself. The gates own those
+ *  (Release? checks the changelog and version, release refuses an unfolded change), and they cannot be ticked
+ *  before pre-release — yet spec sync refuses while any task is open and Verified? lists them as owed. */
+const PREP_TASK = /\bCHANGELOG\b|\[Unreleased\]|\bflow\s+(?:spec\s+sync|release|finish)\b|\b(?:bump|cut)\s+(?:the\s+)?(?:version|release)\b|\bversion\s+bump\b|\brelease\s+notes\b/i;
+
+/** tasks.md's tasks (ticked or not) that are release prep — Approve? refuses them. */
+export function prepTasks(files: ChangeFiles): string[] {
+	const out: string[] = [];
+	let fence: string | null = null;
+	for (const line of (files["tasks.md"] ?? "").split("\n")) {
+		const f = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+		if (f) {
+			fence = fence ? (f[1][0] === fence ? null : fence) : f[1][0];
+			continue;
+		}
+		if (fence) continue;
+		const t = line.match(/^\s*[-*+]\s+\[[ xX]\]\s+(.*)$/);
+		if (t && PREP_TASK.test(t[1])) out.push(t[1].trim());
+	}
+	return out;
+}
+
+/** The capabilities the change creates (a delta spec whose capability the baseline lacks), each with the baseline
+ *  capabilities whose name shares a word with it — a new capability next to a close one is usually a requirement
+ *  that belongs in the existing spec. */
+export function newCapabilities(files: ChangeFiles, baselineCaps: string[]): { cap: string; near: string[] }[] {
+	const have = new Set(baselineCaps);
+	const words = (c: string) => new Set(c.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2).map((w) => w.replace(/(?:ing|ion|s)$/, "")));
+	const out: { cap: string; near: string[] }[] = [];
+	for (const f of Object.keys(files).sort()) {
+		const cap = deltaCap(f);
+		if (!cap || have.has(cap)) continue;
+		const mine = words(cap);
+		out.push({ cap, near: baselineCaps.filter((b) => [...words(b)].some((w) => mine.has(w))) });
+	}
+	return out;
 }

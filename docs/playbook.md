@@ -192,9 +192,11 @@ specs = plan
   `openspec-<slug>-<version>.md`.
 - **The deltas reach the baseline with the feature.** At pre-release, `flow spec sync` folds them
   into `openspec/specs/` on the branch and commits them. The PR merges code and spec together.
-- **Only dev-flow writes the baseline.** The agent can't edit `openspec/specs/` or
-  `openspec/changes/`, or run `openspec archive`, `init` or `update`. Reading (`openspec list`,
-  `show`, `validate`) is fine.
+- **Only dev-flow writes the baseline.** The agent can't edit the repo's `openspec/specs/` or
+  `openspec/changes/`, or run `openspec archive`, `init` or `update` (their `--help` is fine).
+  Reading (`openspec list`, `show`, `validate`) is fine, and `flow spec check` validates a change the
+  way Approve? will. A capability's prose (`## Purpose`, `## Where it lives`) changes the same way
+  as its requirements: the delta spec carries the new section and the fold writes it.
 - **A flow's format is fixed at Approve?.** Before that, the plan on disk decides (a `proposal.md`
   means OpenSpec, a plan.md written before a switch stays plan.md), else the playbook. An approved
   flow keeps its format to the end, so switching the key never strands a plan.

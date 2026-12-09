@@ -4,6 +4,19 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+### Added
+- **`flow spec check` validates a change without approving it.** It runs what Approve? runs (dev-flow's own checks, the new-capability check, and `openspec validate --strict` against the main checkout's baseline) at any stage, and asks and records nothing. In lettuce, nearly every OpenSpec flow tried to dry-run `openspec validate` by hand-staging its plan under some `openspec/changes/` and was refused.
+- **A spec's prose is folded too.** A delta spec may carry `## Purpose`, `## Where it lives` or any other `## <heading>` besides the requirement deltas. `flow spec sync` writes each over the baseline section of the same name. The CLI drops these sections, and `--strict` refuses all of them except Purpose, so they never reach it. Before, a fold left a spec's "Where it lives" naming an env var the same flow had removed, and nothing could fix it: the guard refuses hand edits. A change can carry only context sections, to fix stale prose.
+- **Approve? names every new capability**, with the existing ones whose names share a word with it (`conversation-deletion`, with `conversation-transcript` already there), so the operator decides whether it belongs in one of them. A new capability without a `## Purpose` is refused, since the fold would write "TBD" into the baseline.
+- `flow check` on an OpenSpec flow in implement says how many tasks in `tasks.md` are ticked. Flows had ticked none until Verified? listed all of them as open.
+
+### Changed
+- **Release prep is not a task.** Approve? refuses a `tasks.md` task about the changelog, the version, `flow spec sync` or the release. The gates own those, and such a task can't be ticked before pre-release, yet `flow spec sync` refuses an open one and Verified? listed it as owed.
+- **Ticking a task after the fold no longer asks for another.** `flow release` used to refuse with "the OpenSpec change moved since spec sync" after any edit under `plan/`, and the re-sync then had nothing to commit. Now only a change to the delta specs or `.openspec.yaml` counts.
+
+### Fixed
+- **The OpenSpec bash guard refused scratch trees and `--help`.** It refused a write to any path containing `openspec/changes/`, including `/tmp/x/openspec/changes/…` and `$S/openspec/changes/…`, and refused `openspec new --help`. It now guards only the repo's own `openspec/` (relative paths and the main checkout's or a worktree's absolute ones), and a writer's `--help` or `-h` passes. The refusal names `flow spec check` and the context-section route.
+
 ## [0.113.0] - 2026-12-09
 
 ### Changed

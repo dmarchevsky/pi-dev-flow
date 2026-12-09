@@ -993,7 +993,7 @@ export default function devFlow(pi: ExtensionAPI) {
 			{
 				// an openspec project: the baseline, the staging dir and the CLI's writes are dev-flow's; any other
 				// dev-flow repo: OpenSpec is set up through flow init, never by hand (that half-enables it)
-				const os = cfg.specs === "openspec" ? openspecBashGuard(command) : openspecSetupGuard(command);
+				const os = cfg.specs === "openspec" ? openspecBashGuard(command, [guardRoot, ...featureRefs(guardRoot).map((f) => f.worktreeAbs).filter((w): w is string => !!w)]) : openspecSetupGuard(command);
 				if (os) return { block: true, reason: os };
 			}
 			// project safety rules first: they cover docker/gh/npm and everything else, not only git,

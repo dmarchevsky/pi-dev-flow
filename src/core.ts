@@ -1650,11 +1650,11 @@ function redirectTarget(seg: string): string | null {
  *  playbook up is safety, prose about `cp` is not a write (#53), and the loose match both refused
  *  `jq -e .stage .dev-flow/x/state.json` and waved through `rm -rf .dev-flow/x`. Each caller asks about
  *  its own subject so the block message names what was actually touched. */
-function ownedWrite(seg: string, what: "state" | "playbook" | "openspec", flowState: boolean): boolean {
+function ownedWrite(seg: string, what: "state" | "playbook" | "openspec", flowState: boolean, roots: string[] = []): boolean {
 	const stateNamed = (q: string): boolean => (flowState ? STATE_PATH.test(q) : STATE_PATH_ABS.test(q));
 	const owned = (p: string): boolean => {
 		const q = unquote(p);
-		return what === "playbook" ? PLAYBOOK_PATH.test(q) : what === "openspec" ? OPENSPEC_OWNED.test(q) : stateNamed(q) || DF_FOLDER.test(q);
+		return what === "playbook" ? PLAYBOOK_PATH.test(q) : what === "openspec" ? openspecOwned(q, roots) : stateNamed(q) || DF_FOLDER.test(q);
 	};
 	const tok = seg.split(/\s+/).filter(Boolean);
 	if (!tok.some((t) => owned(t))) return false;
@@ -1682,10 +1682,23 @@ export function stateTamper(command: string): boolean {
 	return bashSegments(command).some((seg) => ownedWrite(seg, "state", flowState));
 }
 
-/** An openspec project's baseline and the CLI's staging dir: `flow spec sync` writes them, never the agent. */
-const OPENSPEC_OWNED = /(?:^|[/\s"'=])openspec\/(?:specs|changes)(?:\/|$|["'\s])/;
+/** An openspec project's baseline and the CLI's staging dir: `flow spec sync` writes them, never the agent. A path
+ *  is the repo's when it is relative (`openspec/…`, `./openspec/…`, `$PWD/openspec/…`) or absolute inside one of
+ *  `roots` (the main checkout, the feature worktrees); a scratch tree's own `openspec/` (`/tmp/x/openspec/changes`,
+ *  `$S/openspec/changes`) is not — guarding it refused every hand-staged dry run while protecting nothing. */
+const OPENSPEC_REL = /^openspec\/(?:specs|changes)(?:\/|$)/;
+function openspecOwned(token: string, roots: string[]): boolean {
+	let q = token.includes("=") && !token.startsWith("=") ? token.slice(token.lastIndexOf("=") + 1) : token;
+	q = q.replace(/^["']|["']$/g, "").replace(/^(?:\$PWD|\$\{PWD\}|\$\(pwd\))\//, "").replace(/^(?:\.\/)+/, "");
+	if (OPENSPEC_REL.test(q)) return true;
+	if (!q.startsWith("/")) return false;
+	return roots.some((r) => {
+		const rel = path.relative(r, q).split(path.sep).join("/");
+		return !rel.startsWith("..") && !path.isAbsolute(rel) && OPENSPEC_REL.test(rel);
+	});
+}
 const OPENSPEC_REFUSAL =
-	"openspec/specs/ is the committed baseline and openspec/changes/ the CLI's staging dir — dev-flow writes both: the change lives in .dev-flow/<slug>/plan/ (edit it there at plan, or as a mid-stage change), and flow spec sync folds it into openspec/specs/";
+	"openspec/specs/ is the committed baseline and openspec/changes/ the CLI's staging dir — dev-flow writes both: the change lives in .dev-flow/<slug>/plan/ (edit it there at plan, or as a mid-stage change), flow spec check validates it the way Approve? will (no hand-staged copy needed), and flow spec sync folds it into openspec/specs/ — a stale ## Purpose or ## Where it lives is fixed by writing that section into the change's delta spec for the capability, which the fold writes over the baseline's";
 
 /** Why an edit or write to `abs` is refused in an openspec project: it lands in `openspec/specs/` or
  *  `openspec/changes/` of the main checkout or a feature worktree (`roots`). null when it does not. */
@@ -1697,13 +1710,15 @@ export function openspecWriteGuard(abs: string, roots: string[]): string | null 
 	return null;
 }
 
-/** Why a bash call is refused in an openspec project: it writes under openspec/specs/ or openspec/changes/, or runs
- *  an openspec command that does (archive, init, update — flow spec sync and flow init run those). Reads pass. */
-export function openspecBashGuard(command: string): string | null {
+/** Why a bash call is refused in an openspec project: it writes under the repo's openspec/specs/ or openspec/changes/
+ *  (`roots`: the main checkout and the feature worktrees), or runs an openspec command that does (archive, init,
+ *  update — flow spec sync and flow init run those). Reads pass, and so does a writer's `--help`. */
+export function openspecBashGuard(command: string, roots: string[] = []): string | null {
 	for (const seg of bashSegments(command)) {
-		const m = maskQuoted(seg).match(/(?:^|[\s/;|&(])openspec\s+(archive|init|update|new|instructions\s+apply)\b/);
-		if (m) return `openspec ${m[1]} is dev-flow's to run in an openspec project — ${m[1] === "archive" ? "flow spec sync folds the change into openspec/specs/" : m[1] === "init" || m[1] === "update" ? "flow init sets OpenSpec up" : "the change is .dev-flow/<slug>/plan/: write its files there"}; read commands (list, show, validate) are fine`;
-		if (ownedWrite(seg, "openspec", false)) return OPENSPEC_REFUSAL;
+		const masked = maskQuoted(seg);
+		const m = masked.match(/(?:^|[\s/;|&(])openspec\s+(archive|init|update|new|instructions\s+apply)\b/);
+		if (m && !/(?:^|\s)(?:--help|-h)(?:\s|$)/.test(masked)) return `openspec ${m[1]} is dev-flow's to run in an openspec project — ${m[1] === "archive" ? "flow spec sync folds the change into openspec/specs/" : m[1] === "init" || m[1] === "update" ? "flow init sets OpenSpec up" : "the change is .dev-flow/<slug>/plan/: write its files there"}; read commands (list, show, validate) are fine`;
+		if (ownedWrite(seg, "openspec", false, roots)) return OPENSPEC_REFUSAL;
 	}
 	return null;
 }
