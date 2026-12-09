@@ -4,6 +4,8 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.113.0] - 2026-12-09
+
 ### Changed
 - **Every gate report has one shape, and the gate builds most of it.** Reports used to open with the full stage line. It repeated defaults (`normal` ✓playbook, ui `off`, the merge style) every time, and never said which gate ran or whether the stage was entered or done. Next steps was sometimes a list and sometimes prose. Now every report is:
   - a **head**: the outcome (✅ passed, 💬 waiting on you, ⏳ in progress, ❌ refused), what happened (`Plan approved`, `Release prep done`, `Finished`, …), the flow, and where the stage went (`📝 plan → 🔨 implement`, `🔍 pre-release (stays)`, `🏁 done`);
