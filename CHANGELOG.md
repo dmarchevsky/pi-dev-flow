@@ -4,6 +4,15 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.118.1] - 2026-12-10
+
+### Fixed
+- **Stage workers have a name on a priority proxy.** A reviewer, implementer or reflect worker is a
+  pi session of its own, and it sent none of pi-session's headers, so ollamaMQ listed every worker as a
+  bare id. Each worker now sends its own `x-session-id`, its name as `x-session-name`
+  (`let-34-file-attachments-review`), and its driver's `/prio` level. When the pi-session package is
+  installed, it stays the only source of these headers.
+
 ## [0.118.0] - 2026-12-09
 
 ### Added
