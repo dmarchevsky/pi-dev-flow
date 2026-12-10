@@ -1,7 +1,7 @@
 /** dev-flow runtime — Fresh-session workers (flow_stage): transcripts, pi-web metadata, spawning. Moved out of extensions/dev-flow.ts as is (exports added). */
 import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { createAgentSession, DefaultResourceLoader, getAgentDir, SessionManager, type AgentSession } from "@earendil-works/pi-coding-agent";
+import { createAgentSession, DefaultResourceLoader, getAgentDir, SessionManager, type AgentSession, type InlineExtension, type LoadExtensionsResult } from "@earendil-works/pi-coding-agent";
 import { digestTranscript, sq, featureTmpDir, type SessionHeaderInfo, type WorkerOp } from "../core.ts";
 import { dfDir, now, sh } from "./base.ts";
 
@@ -151,12 +151,65 @@ export function workerName(glyph: string, slug: string, op: string, label: unkno
 	return `${glyph} ${slug} ${what || op}`;
 }
 
+/** The priority levels of the session headers below, and the custom entry `/prio` appends to claim
+ *  one (pi-session's type, also written by pi-web's built-in copy of it). */
+export const SESSION_PRIORITIES = ["low", "normal", "high", "top"] as const;
+export type SessionPriority = (typeof SESSION_PRIORITIES)[number];
+const SESSION_PRIORITY_ENTRY = "pi-session";
+
+/** The last `/prio` claim on a branch; none (or an unknown level) is normal. */
+export function branchPriority(entries: readonly unknown[]): SessionPriority {
+	let level: SessionPriority = "normal";
+	for (const raw of entries) {
+		const e = raw as { type?: unknown; customType?: unknown; data?: { prio?: unknown } | null } | null;
+		if (e?.type !== "custom" || e.customType !== SESSION_PRIORITY_ENTRY) continue;
+		const v = String(e.data?.prio ?? "").trim().toLowerCase();
+		if ((SESSION_PRIORITIES as readonly string[]).includes(v)) level = v as SessionPriority;
+	}
+	return level;
+}
+
+/** pi-session's `x-session-name` slug: ASCII, `[a-z0-9-]`, at most 64 — so the worker's glyph drops out. */
+export function headerSlug(text: string): string {
+	return text.normalize("NFKD").replace(/[^\x00-\x7F]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
+}
+
+export const WORKER_HEADERS_EXTENSION = "dev-flow-worker-headers";
+const WORKER_HEADERS_PATH = `<inline:${WORKER_HEADERS_EXTENSION}>`;
+
+/** A worker's own session headers (`x-session-id`, `x-session-name`, `x-session-priority`), the ones
+ *  pi-session sends: a worker is a session of its own, built from a loader that holds only what is on
+ *  disk, so whatever sends them for the driver (pi-web's built-in copy, which lives only in the
+ *  loaders pi-web builds) never reaches it, and a proxy such as ollamaMQ saw it nameless. The name is
+ *  read on every request, so the final ✓/✗ rename still slugs the same; the level is the driver's. */
+export function workerSessionHeaders(priority: SessionPriority): InlineExtension {
+	return {
+		name: WORKER_HEADERS_EXTENSION,
+		hidden: true,
+		factory: (pi) => {
+			pi.on("before_provider_headers", (event, ctx) => {
+				const sm = ctx.sessionManager;
+				event.headers["x-session-id"] = sm.getSessionId();
+				event.headers["x-session-name"] = headerSlug(sm.getSessionName() ?? "") || headerSlug(path.basename(sm.getCwd())) || "session";
+				event.headers["x-session-priority"] = priority === "normal" ? null : priority; // null deletes it
+			});
+		},
+	};
+}
+
+/** One source per header: an installed pi-session package (it registers `/prio` and sends the same
+ *  headers) wins, and the worker's own copy steps aside. */
+export function preferInstalledSessionHeaders(base: LoadExtensionsResult): LoadExtensionsResult {
+	const other = base.extensions.some((e) => e.path !== WORKER_HEADERS_PATH && e.commands.has("prio") && (e.handlers.get("before_provider_headers")?.length ?? 0) > 0);
+	return other ? { ...base, extensions: base.extensions.filter((e) => e.path !== WORKER_HEADERS_PATH) } : base;
+}
+
 /** Seam that spawns a worker as a real pi session — tests replace `.run`. With the driver's session
  *  file and directory known, the worker's header links back to the driver (`parentSession`), so pi's
  *  picker nests it under the driver, and the pi-web meta lands as the file's first data entry. */
-export const stageWorkerSpawn: { run: (o: { work: string; model: unknown; name: string; tools: string[]; parent?: string; dir?: string; subagent?: WorkerSubagentMeta }) => Promise<AgentSession> } = {
-	run: async ({ work, model, name, tools, parent, dir, subagent }) => {
-		const loader = new DefaultResourceLoader({ cwd: work, agentDir: getAgentDir() });
+export const stageWorkerSpawn: { run: (o: { work: string; model: unknown; name: string; tools: string[]; parent?: string; dir?: string; subagent?: WorkerSubagentMeta; priority?: SessionPriority }) => Promise<AgentSession> } = {
+	run: async ({ work, model, name, tools, parent, dir, subagent, priority }) => {
+		const loader = new DefaultResourceLoader({ cwd: work, agentDir: getAgentDir(), extensionFactories: [workerSessionHeaders(priority ?? "normal")], extensionsOverride: preferInstalledSessionHeaders });
 		await loader.reload();
 		const sessionManager = parent && dir ? SessionManager.create(work, dir, { parentSession: parent }) : undefined;
 		// The meta must be stamped here — before createAgentSession appends model_change/session_info,

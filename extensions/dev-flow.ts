@@ -43,7 +43,7 @@ import { bearer, loadCreds, normSite, saveCreds } from "../src/jira/creds.ts";
 import { JiraClient, MCP_URL } from "../src/jira/client.ts";
 import type { Relay } from "../src/jira/sync.ts";
 import { grantCheck, grantNoteChatAsk, grantRecord, isFriction, lastOperatorText, newGrantLedger, operatorMessageCount, operatorWords, type RefusalStreak } from "../src/runtime/grants.ts";
-import { PIWEB_SUBAGENT, WORKER_TOOLS, piwebLiveClaim, piwebStamp, piwebWorkerMeta, reflectSeams, sessionHeaders, stageWorkerSpawn, workerName, workerSessions, workerTiming, writeTranscriptDigests } from "../src/runtime/workers.ts";
+import { PIWEB_SUBAGENT, WORKER_TOOLS, branchPriority, piwebLiveClaim, piwebStamp, piwebWorkerMeta, reflectSeams, sessionHeaders, stageWorkerSpawn, workerName, workerSessions, workerTiming, writeTranscriptDigests } from "../src/runtime/workers.ts";
 export { compactionTakeover } from "../src/runtime/base.ts";
 export { reflectSeams, stageWorkerSpawn, workerTiming } from "../src/runtime/workers.ts";
 export { jiraSeams } from "../src/runtime/jira.ts";
@@ -593,7 +593,9 @@ export default function devFlow(pi: ExtensionAPI) {
 		let unsub: (() => void) | undefined;
 		let releaseLive: (status: string) => void = () => {};
 		try {
-			child = await stageWorkerSpawn.run({ work, model: ctx.model, name: `⏳ ${name}`, tools: WORKER_TOOLS[wop], parent: lineage.file, dir: lineage.dir, subagent });
+			// the driver's /prio level rides along, so a worker queues at its driver's level on a priority proxy
+			const priority = (() => { try { return branchPriority(ctx.sessionManager.getBranch() as unknown[]); } catch { return "normal" as const; } })();
+			child = await stageWorkerSpawn.run({ work, model: ctx.model, name: `⏳ ${name}`, tools: WORKER_TOOLS[wop], parent: lineage.file, dir: lineage.dir, subagent, priority });
 			if (subagent) {
 				piwebStamp(child.sessionManager, PIWEB_SUBAGENT.status, { version: 1, status: "running" });
 				releaseLive = piwebLiveClaim(child.sessionManager, subagent);
