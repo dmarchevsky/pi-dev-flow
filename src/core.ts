@@ -251,6 +251,14 @@ export interface Config {
 	branchPattern: string; // {slug} substituted
 	worktreeDir: string; // {slug} substituted, relative to repo root
 	mockupGlobs: string[]; // suffix globs required in plan/ when ui (default: rendered screenshots)
+	/** Root-relative stylesheets every `--ui` mockup must link (playbook `designSystem`): the design system's
+	 *  tokens and base styles. The system itself lives in the repo; the playbook only points at it. */
+	designSystem?: string[];
+	/** Where the project's controls and tokens are shown (playbook `designCatalog`): a catalog page, a doc or a
+	 *  Storybook. The plan brief names it so mockups are composed from what exists. */
+	designCatalog?: string;
+	/** Widths every `--ui` mockup is rendered at (playbook `mockupWidths`); unset = one render per screen. */
+	mockupWidths?: number[];
 	/** Forge the release machinery targets: github (gh), gitlab (glab), self (forge-neutral).
 	 *  "" = unset → detected from the origin URL at the moment of use. */
 	forge: string;
@@ -495,11 +503,7 @@ export function foreignWorktreeLinks(dfDir: string, slug: string, mockups: { fil
 	const out: string[] = [];
 	const base = path.join(dfDir, slug, "plan");
 	for (const m of mockups) {
-		const refs = [
-			...m.html.matchAll(/\b(?:href|src)\s*=\s*["']([^"']+)["']/gi),
-			...m.html.matchAll(/@import\s+(?:url\(\s*)?["']?([^"')\s;]+)/gi),
-		].map((x) => x[1]);
-		for (const ref of refs) {
+		for (const ref of mockupRefs(m.html)) {
 			if (/^(?:https?:|data:|#|mailto:)/i.test(ref)) continue;
 			const p = ref.replace(/^file:\/\//i, "").split(/[?#]/)[0];
 			const abs = path.isAbsolute(p) ? path.normalize(p) : path.resolve(path.dirname(path.join(base, m.file)), p);
@@ -511,7 +515,41 @@ export function foreignWorktreeLinks(dfDir: string, slug: string, mockups: { fil
 	return out;
 }
 
-export function approveGate(state: FlowState, cfg: Config, planFiles: string[], planDoc?: string, foreignLinks: string[] = [], change?: { errors: string[] }): string[] {
+/** The href/src/@import targets of a mockup's HTML, as written. */
+function mockupRefs(html: string): string[] {
+	return [...html.matchAll(/\b(?:href|src)\s*=\s*["']([^"']+)["']/gi), ...html.matchAll(/@import\s+(?:url\(\s*)?["']?([^"')\s;]+)/gi)].map((x) => x[1]);
+}
+
+/** A raw colour or font in a mockup's own CSS: what the design system's tokens are for. */
+const RAW_COLOR = /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab|lab|lch)\(/i;
+
+/** Mockups that sidestep the design system (playbook `designSystem`), as `file: why` lines. A mockup must link at
+ *  least one of the system's stylesheets — from the main checkout, the way plan.md tells the agent to (this
+ *  feature's worktree does not exist at plan) — and its own <style> / style="" may lay things out but not set a
+ *  colour or a font: a hand-picked #333 is the drift a design system exists to stop, and the operator approves a
+ *  picture that the shipped CSS will not reproduce. `root` is the main checkout, dfDir its .dev-flow. */
+export function designSystemGaps(root: string, dfDir: string, slug: string, mockups: { file: string; html: string }[], designSystem: string[]): string[] {
+	if (!designSystem.length) return [];
+	const base = path.join(dfDir, slug, "plan");
+	const targets = new Set(designSystem.flatMap((d) => [path.join(root, d), path.join(dfDir, slug, "worktree", d)].map((p) => path.normalize(p))));
+	const out: string[] = [];
+	for (const m of mockups) {
+		const linked = mockupRefs(m.html).some((ref) => {
+			if (/^(?:https?:|data:|#|mailto:)/i.test(ref)) return false;
+			const p = ref.replace(/^file:\/\//i, "").split(/[?#]/)[0];
+			return targets.has(path.isAbsolute(p) ? path.normalize(p) : path.resolve(path.dirname(path.join(base, m.file)), p));
+		});
+		if (!linked) out.push(`${m.file}: links none of the design system's stylesheets (${designSystem.join(", ")}) — link one from the main checkout, e.g. <link rel="stylesheet" href="${path.relative(path.dirname(path.join(base, m.file)), path.join(root, designSystem[0])).split(path.sep).join("/")}">`);
+		const css = [...m.html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi), ...m.html.matchAll(/\bstyle\s*=\s*"([^"]*)"/gi), ...m.html.matchAll(/\bstyle\s*=\s*'([^']*)'/gi)].map((x) => x[1]).join(";");
+		const raw = [...css.matchAll(/([\w-]+)\s*:\s*([^;{}]+)/g)]
+			.filter(([, prop, val]) => RAW_COLOR.test(val) || (prop.toLowerCase() === "font-family" && !/^\s*(?:var\(|inherit\b)/i.test(val)))
+			.map(([, prop, val]) => `${prop}: ${val.trim()}`);
+		if (raw.length) out.push(`${m.file}: sets its own ${raw.length === 1 ? "value" : "values"} (${raw.slice(0, 3).join("; ")}${raw.length > 3 ? "; …" : ""}) — use the design system's tokens (var(--…)) or its classes; a mockup's own CSS may lay out, not colour or set fonts`);
+	}
+	return out;
+}
+
+export function approveGate(state: FlowState, cfg: Config, planFiles: string[], planDoc?: string, foreignLinks: string[] = [], change?: { errors: string[] }, designGaps: string[] = []): string[] {
 	const errs: string[] = [];
 	if (state.stage !== "plan") errs.push(`stage is "${state.stage}", approval only applies to "plan"`);
 	const main = change ? "proposal.md" : "plan.md";
@@ -538,6 +576,16 @@ export function approveGate(state: FlowState, cfg: Config, planFiles: string[], 
 			});
 		if (unrendered.length) errs.push(`mockups without an embedded render — ${unrendered.join(", ")} (render each screen and name the shot after it: <screen>-<width>.png, or delete the html if that screen was dropped)`);
 	}
+	// playbook mockupWidths: every screen at every width the project designs for — one phone shot hides a desktop overflow
+	if (state.ui && cfg.mockupWidths?.length) {
+		const shots = new Set(planFiles.filter((f) => IMG_EXT.test(f)).map((f) => f.toLowerCase().replace(IMG_EXT, "")));
+		const short = planFiles
+			.filter((f) => /^mockups\/[^/]+\.html?$/i.test(f))
+			.map((f) => ({ f, miss: cfg.mockupWidths!.filter((w) => !shots.has(`${f.toLowerCase().replace(/\.html?$/, "")}-${w}`)) }))
+			.filter((x) => x.miss.length);
+		if (short.length) errs.push(`mockups not rendered at every playbook width (${cfg.mockupWidths.join(", ")}) — ${short.map((x) => `${x.f} lacks ${x.miss.map((w) => `-${w}.png`).join(", ")}`).join("; ")} (render <screen>-<width>.png at each width and embed it)`);
+	}
+	if (state.ui && designGaps.length) errs.push(`mockups must use the design system (playbook designSystem) — ${designGaps.join("; ")}`);
 	if (change) {
 		if (specFlow(state) && planDoc !== undefined) errs.push(...change.errors);
 	} else if (specFlow(state) && planDoc !== undefined) errs.push(...specErrors(planDoc).errors);
@@ -3273,6 +3321,14 @@ export function nextHint(state: FlowState, cfg: Config): string {
 const callAsk = (state: FlowState, cfg: Config): string =>
 	cfg.versioning.file && !playbookVersionChoice(cfg) && !state.versionChoice ? " together with the release call (patch, minor or major — the kind of step, not a number — or merge unreleased)" : "";
 
+/** The design-system part of a --ui plan hint: what the mockups are built from and the widths they are shot at. */
+const designHint = (cfg: Config): string =>
+	[
+		cfg.mockupWidths?.length ? ` at ${cfg.mockupWidths.join(" and ")}px` : "",
+		cfg.designSystem?.length ? `, linking the design system (${cfg.designSystem.join(", ")}) from the main checkout and no colours or fonts of their own` : "",
+		cfg.designCatalog ? `, composed from the controls in ${cfg.designCatalog} (a control it lacks is a requirement of its own: Rn. new control …)` : "",
+	].join("");
+
 function stageHint(state: FlowState, cfg: Config): string {
 	switch (state.stage) {
 		case "plan":
@@ -3280,8 +3336,8 @@ function stageHint(state: FlowState, cfg: Config): string {
 			if (state.baseline)
 				return `baseline capture: survey what the code does today (openspec list --specs shows what is already captured), write the change in .dev-flow/${state.slug}/plan/ — proposal.md, one specs/<capability>/spec.md per area with ADDED requirements only (current behavior, each with scenarios), design.md (what is covered, what is left out), tasks.md whose flow-verify proves each requirement with run or test steps against the existing code — then ask Approve?${callAsk(state, cfg)} and run flow approve --confirmed${callAsk(state, cfg) ? " --version=<kind>|--no-version" : ""} on the answer`;
 			if (state.specs === "openspec")
-				return `clarify the direction in chat, write the OpenSpec change in .dev-flow/${state.slug}/plan/ (proposal.md, specs/<capability>/spec.md, design.md, tasks.md with the flow-verify block)${state.ui ? ` and render mockups to plan/mockups/ (${cfg.mockupGlobs.join(", ")}) with headless chromium, embedded in design.md` : ""}, then ask Approve?${callAsk(state, cfg)} and run flow approve --confirmed${callAsk(state, cfg) ? " --version=<kind>|--no-version" : ""} on the answer`;
-			return `clarify the direction in chat, write .dev-flow/${state.slug}/plan/plan.md${state.ui ? ` and render mockups to plan/mockups/ (${cfg.mockupGlobs.join(", ")}) with headless chromium, embedded in plan.md` : ""}, then ask Approve?${callAsk(state, cfg)} and run flow approve --confirmed${callAsk(state, cfg) ? " --version=<kind>|--no-version" : ""} on the answer`;
+				return `clarify the direction in chat, write the OpenSpec change in .dev-flow/${state.slug}/plan/ (proposal.md, specs/<capability>/spec.md, design.md, tasks.md with the flow-verify block)${state.ui ? ` and render mockups to plan/mockups/ (${cfg.mockupGlobs.join(", ")}) with headless chromium${designHint(cfg)}, embedded in design.md` : ""}, then ask Approve?${callAsk(state, cfg)} and run flow approve --confirmed${callAsk(state, cfg) ? " --version=<kind>|--no-version" : ""} on the answer`;
+			return `clarify the direction in chat, write .dev-flow/${state.slug}/plan/plan.md${state.ui ? ` and render mockups to plan/mockups/ (${cfg.mockupGlobs.join(", ")}) with headless chromium${designHint(cfg)}, embedded in plan.md` : ""}, then ask Approve?${callAsk(state, cfg)} and run flow approve --confirmed${callAsk(state, cfg) ? " --version=<kind>|--no-version" : ""} on the answer`;
 		case "implement":
 			if (state.baseline)
 				return `baseline capture: change no code — run flow spec sync (folds the captured requirements into openspec/specs/ and commits them: the branch's deliverable), flow check, record the review, then flow verify (it runs the run/test steps against the existing code) and ask Verified? over what was captured; a requirement the code does not meet is dropped from the capture or parked as a fix (flow roadmap add), never fixed here`;

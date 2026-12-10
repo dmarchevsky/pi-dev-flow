@@ -29,6 +29,9 @@ export function buildConfig(raw: unknown): Config {
 		if (typeof r[key] === "string" || typeof r[key] === "boolean") (c[key] as never) = r[key] as never;
 	}
 	if (Array.isArray(r.mockupGlobs)) c.mockupGlobs = r.mockupGlobs.map(String);
+	if (Array.isArray(r.designSystem)) c.designSystem = r.designSystem.map(String);
+	if (typeof r.designCatalog === "string") c.designCatalog = r.designCatalog;
+	if (Array.isArray(r.mockupWidths)) c.mockupWidths = r.mockupWidths.map(Number);
 	if (r.commands && typeof r.commands === "object")
 		for (const [k, v] of Object.entries(r.commands as Record<string, unknown>)) if (typeof v === "string") (c.commands as Record<string, string>)[k] = v;
 	if (r.release && typeof r.release === "object") Object.assign(c.release, r.release);

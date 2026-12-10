@@ -74,6 +74,10 @@ the session. It also takes over a feature another session holds. Nothing binds a
 - For a `--ui` feature, every screenshot under `plan/` must be embedded in plan.md, every
   `mockups/<screen>.html` needs a `<screen>-<width>.png` render, and no mockup may link into another
   feature's worktree.
+- With `mockupWidths` in the playbook, every `mockups/<screen>.html` needs a render at each of those
+  widths. With `designSystem`, every mockup must link one of its stylesheets (from the main
+  checkout), and its own CSS may not set a colour or a font family. See
+  [playbook → design systems](playbook.md#design-systems).
 - On yes, it creates the worktree and the `feat/<slug>` branch, then runs `setup` there. If setup
   fails, the next `approve` retries it.
 
