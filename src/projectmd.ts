@@ -39,6 +39,9 @@ const KEYMAP: Record<string, Record<string, string>> = {
 		worktreeDir: "worktreeDir",
 		mainHook: "mainHook",
 		mockupGlobs: "mockupGlobs",
+		designSystem: "designSystem", // stylesheets every --ui mockup must link (comma list, root-relative)
+		designCatalog: "designCatalog", // where the controls and tokens are shown: a catalog page, doc or Storybook
+		mockupWidths: "mockupWidths", // widths every --ui mockup is rendered at (comma list of px)
 		forge: "forge",
 		"versioning.file": "versioning.file",
 		"versioning.pattern": "versioning.pattern",
@@ -317,6 +320,8 @@ export function mdToConfig(p: ParsedMd): Config {
 	// playbook values arrive as strings: normalize the boolean and list keys
 	if (typeof raw.mainHook === "string") raw.mainHook = /^(yes|true)$/i.test(raw.mainHook);
 	if (typeof raw.mockupGlobs === "string") raw.mockupGlobs = String(raw.mockupGlobs).split(",").map((s) => s.trim()).filter(Boolean);
+	if (typeof raw.designSystem === "string") raw.designSystem = String(raw.designSystem).split(/[\s,]+/).filter(Boolean);
+	if (typeof raw.mockupWidths === "string") raw.mockupWidths = String(raw.mockupWidths).split(/[\s,]+/).filter(Boolean);
 	for (const k of ["noDeployPaths", "fullDeployPaths"]) if (typeof raw[k] === "string") raw[k] = String(raw[k]).split(/[\s,]+/).filter(Boolean);
 	// flow keys were mapped to dot paths (commands.x, versioning.y, release.z) — rebuild nested
 	const nested: Record<string, unknown> = {};
@@ -358,6 +363,12 @@ function mergeInto(c: Config, r: Record<string, unknown>): void {
 	if (typeof r.worktreeDir === "string") c.worktreeDir = r.worktreeDir;
 	if (typeof r.mainHook === "boolean") c.mainHook = r.mainHook;
 	if (Array.isArray(r.mockupGlobs)) c.mockupGlobs = r.mockupGlobs.map(String);
+	if (Array.isArray(r.designSystem) && r.designSystem.length) c.designSystem = r.designSystem.map(String);
+	if (typeof r.designCatalog === "string" && r.designCatalog) c.designCatalog = r.designCatalog;
+	if (Array.isArray(r.mockupWidths)) {
+		const w = r.mockupWidths.map((x) => Number(String(x).replace(/px$/i, ""))).filter((n) => Number.isInteger(n) && n > 0);
+		if (w.length) c.mockupWidths = w;
+	}
 	if (typeof r.forge === "string") c.forge = r.forge;
 	if (r.bashTimeout === "require" || r.bashTimeout === "inject") c.bashTimeout = r.bashTimeout;
 	if (typeof r.commands === "object" && r.commands) Object.assign(c.commands, r.commands);
@@ -464,7 +475,7 @@ export function setPlaybookCheck(text: string, name: string, cmd: string): { tex
 
 /** Where each setup answer lives. `check.<name>` is a flow-check block; everything else a flow key. */
 const ANSWER_STAGE: Record<string, MdStage> = {
-	defaultBranch: "global", forge: "global", worktreeDir: "global", branchPattern: "global", mainHook: "global", mockupGlobs: "global", bashTimeout: "global",
+	defaultBranch: "global", forge: "global", worktreeDir: "global", branchPattern: "global", mainHook: "global", mockupGlobs: "global", bashTimeout: "global", designSystem: "global", designCatalog: "global", mockupWidths: "global",
 	setup: "implement", test: "implement", build: "implement", run: "implement", seedData: "implement", health: "implement", dev: "implement", healthWait: "implement", devLockWait: "implement",
 	port: "implement", parallelDev: "implement", instanceMem: "implement", instanceDisk: "implement", devDown: "implement", servedBuild: "implement",
 	specs: "plan",
@@ -682,6 +693,9 @@ export function doctorFindings(root: string, cfg: Config, md: ParsedMd | null): 
 		const gi = existsSync(path.join(root, ".gitignore")) ? readFileSync(path.join(root, ".gitignore"), "utf8") : "";
 		if (!/^\/?openspec\/changes\/?\s*$/m.test(gi)) f.push("specs = openspec but .gitignore does not list openspec/changes/ — a change is staged there only while dev-flow runs the openspec CLI; it lives in .dev-flow/<slug>/plan/ and never in git (flow init adds the line)");
 	}
+	for (const d of cfg.designSystem ?? []) if (!existsSync(path.join(root, d))) f.push(`designSystem names ${d}, which is not in the repo — every --ui mockup must link it, so Approve? refuses them all: fix the path (flow init --answers designSystem=…)`);
+	if (cfg.designCatalog && !/^https?:/i.test(cfg.designCatalog) && !existsSync(path.join(root, cfg.designCatalog))) f.push(`designCatalog names ${cfg.designCatalog}, which is not in the repo — the plan brief points mockups at it: fix the path or drop the key`);
+	if (cfg.mockupWidths === undefined && md?.flow.global.mockupWidths !== undefined) f.push("mockupWidths holds no positive pixel width — e.g. mockupWidths = 390, 1280");
 	if (cfg.commands.dev && !healthProbe(cfg)) f.push("dev deploy configured but no health check — flow verify cannot prove the deploy came back serving this build: add commands.health or a flow-check health block");
 	if (!cfg.checkList.length) f.push("implement tier-1 gates nothing — no test, no health, no flow-check block: 'flow check' would pass vacuously");
 	for (const g of emptyFeatureDirs(root)) f.push(`${g} is an empty feature dir — no state.json, no plan/, no file at all (a hand cleanup that stopped at the directory); flow init removes it`);
@@ -692,7 +706,7 @@ export function doctorFindings(root: string, cfg: Config, md: ParsedMd | null): 
 /** Compact per-stage digest of project.md content for dialog display (raw md walls are unreadable). */
 const DIGEST_STAGES: Record<string, string> = { global: "General", plan: "Planning", implement: "Implement", "pre-release": "Pre-release", release: "Release" };
 const DIGEST_CMDS: Record<string, string> = { setup: "setup", test: "test", build: "build", run: "run app", seedData: "seed data", dev: "dev deploy" };
-const DIGEST_WORDS: Record<string, string> = { defaultBranch: "default branch", branchPattern: "branch pattern", worktreeDir: "worktree dir", mainHook: "main-branch hook", mockupGlobs: "mockup files", forge: "forge", bashTimeout: "shell-call timeout mode", merge: "merge policy", yolo: "yolo reach" };
+const DIGEST_WORDS: Record<string, string> = { defaultBranch: "default branch", branchPattern: "branch pattern", worktreeDir: "worktree dir", mainHook: "main-branch hook", mockupGlobs: "mockup files", designSystem: "design system", designCatalog: "design catalog", mockupWidths: "mockup widths", forge: "forge", bashTimeout: "shell-call timeout mode", merge: "merge policy", yolo: "yolo reach" };
 
 /** Human summary of a playbook for the init confirm: one line per stage, real values and full item/guidance text, nothing truncated. */
 export function mdDigest(text: string): string {

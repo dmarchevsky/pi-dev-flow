@@ -258,6 +258,53 @@ Tips:
   can write (`find -delete`, `sort -o`) are still checked.
 - Guard rules belong in `## global` only. A block under a stage is ignored with a warning.
 
+## Design systems
+
+The design system lives in your repo as code: a tokens stylesheet, base controls built on it, a
+catalog that shows them. The playbook doesn't hold a copy. It points at them, and the `--ui` approve
+gate holds every mockup to them.
+
+````markdown
+## global
+```flow
+designSystem = src/styles/tokens.css, src/styles/app.css
+designCatalog = design-system/catalog.html
+mockupWidths = 390, 1280
+```
+````
+
+- **`designSystem`**: every mockup must link at least one of these stylesheets, from the main
+  checkout (`../../../../src/styles/tokens.css` from `plan/mockups/`). A mockup's own `<style>` or
+  `style=""` may lay things out but may not set a colour (`#hex`, `rgb()`, `hsl()`, `oklch()`…) or a
+  `font-family`. It uses tokens (`var(--…)`) and classes for those. The picture you approve is then
+  the one the shipped CSS draws.
+- **`designCatalog`**: the plan hint tells the agent to compose screens from the controls there, and to
+  name any control it lacks as a requirement of its own, so a new control shows up at Approve?.
+- **`mockupWidths`**: every screen is rendered and embedded at each width.
+- **Without these keys** the mockup gate is what it was: one render per screen, embedded.
+
+What the code does is enforced with the tools you already have:
+
+````markdown
+## implement
+```flow-check tokens
+node scripts/check-tokens.mjs
+```
+- [ ] (ui) new controls added to the catalog
+````
+
+plus, if tokens should change only with design sign-off, a guard in `## global`:
+`protect src/styles/tokens.css :: design tokens change with design sign-off`.
+
+`flow init` offers `designSystem` when it finds a stylesheet with many custom properties or the
+Tailwind entry, and `designCatalog` for `.storybook/` or `design-system/catalog.html`. `flow doctor`
+flags a path that isn't in the repo.
+
+**No design system yet?** The `flow-design` skill builds one in its own flow
+(`flow start design-system --ui`). It extracts the tokens and controls the app already has, or makes
+a small set from your brand colours and font. It also writes the catalog page and a token check, and
+sets the keys above. Moving existing screens onto the tokens is left to later flows, one per screen.
+
 ## Release settings
 
 These go under `## pre-release` or `## release`. Either section works.
@@ -322,6 +369,9 @@ merge-strategy setting for that.
 | `worktreeDir` | `.dev-flow/{slug}/worktree` | |
 | `mainHook` | `true` | install the `pre-commit` hook that blocks main commits |
 | `mockupGlobs` | `*.png` | what counts as a mockup render for `--ui` |
+| `designSystem` | — | stylesheets every `--ui` mockup must link (comma list). See [design systems](#design-systems). |
+| `designCatalog` | — | where the controls and tokens are shown: a catalog page, a doc, `.storybook` or a URL |
+| `mockupWidths` | — | widths every `--ui` mockup is rendered at, e.g. `390, 1280` |
 | `bashTimeout` | `inject` | `require`: refuse shell calls with no timeout, instead of adding one |
 
 A ` ```flow-jira ` block under `## global` turns on the Jira sync. `flow jira init` writes it; see [jira.md](jira.md).

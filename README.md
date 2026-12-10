@@ -104,6 +104,8 @@ More detail, and what this deliberately is *not*, is in
   keep. [More](https://github.com/dmarchevsky/pi-dev-flow/blob/main/docs/reflections.md)
 - **`/flow-review`** reviews a change against its plan. **`/flow-audit`** audits the whole repo.
   **`/flow-simplify`** removes dead and duplicated code, one verified commit at a time.
+  **`/flow-design`** builds a design system (tokens, controls, a catalog) that `--ui` mockups are
+  then held to. [More](https://github.com/dmarchevsky/pi-dev-flow/blob/main/docs/playbook.md#design-systems)
 - **`flow_stage` workers.** The agent can hand big chunks of work, or a second-opinion review, to a
   fresh Pi session.
 - **Jira sync (opt-in).** `flow jira init` links the project to a Jira project. A flow can then start

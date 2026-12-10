@@ -88,6 +88,7 @@ export function detectProject(root: string, defaultBranch: string): Detection {
 	const guards = detectSecrets(root, report);
 	const changelog = detectChangelog(root, report);
 	detectPublish(root, ci, report, suggestions);
+	detectDesign(root, report, suggestions);
 	const openspec = existsSync(path.join(root, "openspec", "config.yaml"));
 	if (openspec) report.push("specs: openspec/config.yaml found → specs = openspec (plans are OpenSpec changes; openspec/specs/ is the committed baseline)");
 	const agentDocs = ["CLAUDE.md", "AGENTS.md", "CONTRIBUTING.md"].filter((f) => existsSync(path.join(root, f)));
@@ -280,6 +281,37 @@ function detectChangelog(root: string, report: string[]): string | undefined {
 	}
 	report.push("changelog: none found — the release gates expect CHANGELOG.md: create one, or answer changelog= (empty) to opt out");
 	return "";
+}
+
+/** Where a UI project's design system already lives: a tokens stylesheet (a CSS file defining many custom
+ *  properties, or the Tailwind entry), and a catalog of its controls (Storybook, a catalog page). Offered as
+ *  designSystem / designCatalog answers — a pointer the --ui mockup gate checks against, never a copy. */
+function detectDesign(root: string, report: string[], suggestions: Suggestion[]): void {
+	const dirs = [".", "src", "src/styles", "src/css", "styles", "css", "app", "src/app", "design-system", "src/design-system", "src/theme"];
+	const css: { file: string; vars: number; tailwind: boolean }[] = [];
+	for (const d of dirs) {
+		let entries: string[] = [];
+		try {
+			entries = readdirSync(path.join(root, d));
+		} catch {
+			continue;
+		}
+		for (const f of entries.filter((e) => /\.css$/i.test(e) && !/\.min\.css$/i.test(e))) {
+			const file = d === "." ? f : `${d}/${f}`;
+			const text = read(path.join(root, file)) ?? "";
+			css.push({ file, vars: (text.match(/^\s*--[\w-]+\s*:/gm) ?? []).length, tailwind: /@tailwind\b|@import\s+["']tailwindcss|@theme\b/.test(text) });
+		}
+	}
+	const tw = firstExisting(root, ["tailwind.config.ts", "tailwind.config.js", "tailwind.config.mjs", "tailwind.config.cjs"]);
+	const picks = [...css.filter((c) => c.vars >= 8).sort((a, b) => b.vars - a.vars).slice(0, 2), ...css.filter((c) => c.tailwind && c.vars < 8).slice(0, 1)];
+	const tokens = firstExisting(root, ["tokens.json", "design-tokens.json", "src/tokens.json", "tokens/tokens.json"]);
+	const shadcn = existsSync(path.join(root, "components.json"));
+	if (picks.length) {
+		report.push(`design system: ${picks.map((c) => `${c.file} (${c.tailwind ? "tailwind" : ""}${c.tailwind && c.vars ? ", " : ""}${c.vars ? `${c.vars} custom properties` : ""})`).join(", ")}${tw ? ` · ${tw}` : ""}${tokens ? ` · ${tokens}` : ""}${shadcn ? " · components.json (shadcn)" : ""}`);
+		suggestions.push({ key: "designSystem", value: picks.map((c) => c.file).join(", "), why: "the stylesheets that carry the project's tokens — every --ui mockup must link them and set no colours or fonts of its own" });
+	} else if (tw || tokens || shadcn) report.push(`design system: ${[tw, tokens, shadcn ? "components.json (shadcn)" : ""].filter(Boolean).join(", ")} found, but no stylesheet carrying the tokens — name it with designSystem=<css>, or build one with the flow-design skill`);
+	const catalog = firstExisting(root, ["design-system/catalog.html", "docs/design-system.md", "docs/design-system/index.html", ".storybook"]);
+	if (catalog) suggestions.push({ key: "designCatalog", value: catalog, why: catalog === ".storybook" ? "Storybook is where the controls are shown — the plan brief points mockups at it (a deployed Storybook URL works too)" : "the page that shows every control and token — the plan brief points mockups at it" });
 }
 
 /** A release CI that publishes is the strongest hint of what release-done should verify. */

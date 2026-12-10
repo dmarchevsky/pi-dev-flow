@@ -156,10 +156,20 @@ No code edits before approval. Reads are always allowed.
    screen/state, using the project's real stylesheet and class names.
    - No worktree exists yet: link the **main checkout's** stylesheet
      (`../../../../<path>`), never another feature's worktree (refused).
+   - **Design system** (playbook `designSystem` / `designCatalog`, shown in
+     the plan hint): link its stylesheet(s) and build from its classes and
+     tokens (`var(--…)`). A mockup's own CSS may lay things out but sets no
+     colour or font: Approve? refuses one that does, or that links none of
+     the stylesheets. Compose screens from the controls in the catalog; a
+     control the catalog lacks is a requirement of its own
+     (`Rn. new control: …`). No `designSystem` and the project has screens →
+     say so once in the report; the `flow-design` skill builds one in its own
+     flow.
    - Render every mockup with headless chromium (`chromium`,
      `chromium-browser`, `google-chrome`, else playwright's
      `~/.cache/ms-playwright/*/chrome-headless-shell-linux64/chrome-headless-shell`)
-     at the project's widths (default 390 and 1280):
+     at the project's widths (playbook `mockupWidths`, which Approve? checks:
+     every screen at every width; else 390 and 1280):
      `<binary> --no-sandbox --disable-gpu --hide-scrollbars --virtual-time-budget=5000 --window-size=<w>,<h> --screenshot=plan/mockups/<screen>-<w>.png file://<abs path>`
    - Embed every render in plan.md (OpenSpec: design.md) as an image:
      `![<screen> — phone](mockups/<screen>-390.png)`. The gate refuses any

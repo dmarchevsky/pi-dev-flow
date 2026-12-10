@@ -66,6 +66,16 @@ export function setupQuestions(det: Detection, ev: { merge?: { note: string; rec
 	});
 	const dev = sug("dev");
 	q.push({ key: "health", ask: `Does the app expose a health probe (e.g. curl -fs localhost:PORT/healthz)?${dev.length ? ` And use \`${dev[0].value}\` as the dev deploy reviewed before verify?` : " Is there a dev deploy reviewed before verify?"}`, detected: dev[0]?.why, accept: dev[0] ? `dev=${dev[0].value}` : undefined, why: "verify proves the running build is healthy only with a probe; none is fine for libraries and CLIs" });
+	const ds = sug("designSystem");
+	const cat = sug("designCatalog");
+	if (ds.length || cat.length)
+		q.push({
+			key: "designSystem",
+			ask: `UI work: should --ui mockups be held to the design system${ds.length ? ` in ${ds[0].value}` : ""}${cat.length ? `${ds.length ? ", with" : " shown in"} ${cat[0].value} as the catalog` : ""}? And at which widths are screens designed (e.g. mockupWidths=390, 1280)?`,
+			detected: [...ds, ...cat].map((x) => x.why).join("; "),
+			accept: [ds[0] ? `designSystem="${ds[0].value}"` : "", cat[0] ? `designCatalog=${cat[0].value}` : ""].filter(Boolean).join(" ") || undefined,
+			why: "Approve? then refuses a mockup that links none of these stylesheets or picks its own colours and fonts, and one not rendered at every width — the picture you approve is what the shipped CSS draws; no answer keeps today's looser mockup gate",
+		});
 	if (det.partial.changelog === "") q.push({ key: "changelog", ask: "No changelog found — create CHANGELOG.md, or run without one?", accept: "changelog=", why: "the release gates fold the branch's entry into the version heading; empty = no changelog checks at all" });
 	q.push({ key: "guard", ask: `Any commands the agent must never run, or files it must never touch?${det.partial.guards?.length ? ` (drafted from disk: ${det.partial.guards.map((g) => g.split(" :: ")[0].replace(/\s+/g, " ")).join(", ")})` : ""}`, why: "flow-guard rules are hard blocks or operator confirmations on every shell call and edit; added with flow init --write-file (free text)" });
 	q.push({ key: "checklist", ask: "Anything you want to tick off by hand per stage (e.g. 'migration tested on a prod copy'), or standing guidance the agent should read at a stage?", why: "checklist items are confirmed as a set at the gate; prose is injected when the stage begins — both are free text: flow init --write-file" });

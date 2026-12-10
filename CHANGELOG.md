@@ -4,6 +4,20 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.118.0] - 2026-12-09
+
+### Added
+- **Design systems.** The playbook can now point at the project's design system instead of
+  describing it. `designSystem` names the stylesheets every `--ui` mockup must link. Approve? refuses
+  a mockup that links none of them, or that sets its own colours or fonts. `mockupWidths` makes every
+  screen render at each width. `designCatalog` tells the plan stage where the controls are shown, so
+  mockups are built from them and a new control becomes a requirement. `flow init` offers the keys
+  when it finds a tokens stylesheet, Tailwind or Storybook. `flow doctor` flags a path that isn't
+  there. Without the keys the mockup gate is unchanged.
+- **`/flow-design` skill.** It builds the design system in its own flow. It either extracts the tokens
+  and controls an existing UI already uses, or makes a small set from brand inputs. Then it writes the
+  tokens stylesheet, a rendered catalog page and a token check, and sets the playbook keys.
+
 ## [0.117.0] - 2026-12-09
 
 ### Fixed
