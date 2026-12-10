@@ -4,6 +4,8 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.118.0] - 2026-12-09
+
 ### Added
 - **Design systems.** The playbook can now point at the project's design system instead of
   describing it. `designSystem` names the stylesheets every `--ui` mockup must link. Approve? refuses
