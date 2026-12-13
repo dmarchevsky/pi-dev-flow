@@ -1012,7 +1012,7 @@ export async function gateJiraCreate(root: string, cfg: Config, rest: string[], 
 	if (!summary) return { text: `flow jira create needs --summary="<one line>" (the plan has no title yet) [--description="…"|--description-file=<path>] [--type=${jc.issueTypes.join("|")}]`, isError: true };
 	if (!flag("confirmed"))
 		return {
-			text: needsOperator(`create a ${jc.project} ${ty.type} for ${bound} and link it:\n  summary: ${summary}\n  description: ${description ? excerpt(description).replace(/\n/g, "\n    ") : "(none)"}`, "Create Jira issue?", "ask the operator (they may change the summary or type); on their yes re-run the same call with --confirmed"),
+			text: needsOperator(`create a ${jc.project} ${ty.type} for ${bound} and link it:\n  summary: ${summary}\n  description: ${description ? excerpt(description).replace(/\n/g, "\n    ") : "(none)"}`, "Create Jira issue?", "when the operator's last message already asked for this issue (\"create a bug\"), that is their word: re-run the same call with --confirmed now, without asking again; otherwise ask them (they may change the summary or type) and re-run with --confirmed on their yes"),
 			isError: true,
 		};
 	const c = jiraClient(jc);
@@ -1035,7 +1035,7 @@ export async function startWithoutKey(root: string, cfg: Config, slug: string): 
 	}
 	return [
 		`Jira sync is on, and this flow has no ${cfg.jira.project} issue.`,
-		`${AGENT_MARK}jira: offer the operator, in your next message: create a new ${cfg.jira.project} issue for it (run flow jira create --summary="<one line>" [--description="…"] [--type=${cfg.jira.issueTypes.join("|")}] — it previews and asks Create Jira issue?), link an existing one (flow jira link <KEY>), or go without. Do not create one unasked.`,
+		`${AGENT_MARK}jira: offer the operator, in your next message: create a new ${cfg.jira.project} issue for it (run flow jira create --summary="<one line>" [--description="…"] [--type=${cfg.jira.issueTypes.join("|")}] — it previews and asks Create Jira issue?), link an existing one (flow jira link <KEY>), or go without. Do not create one unasked. When the operator's message asks for one ("create a bug"), that request is their word: run the create with --confirmed, no second question.`,
 	];
 }
 
