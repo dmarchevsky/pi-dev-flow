@@ -4,6 +4,12 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+### Changed
+- **Flow sessions write in ASD-STE100.** The always-on ground rules now tell every session to use
+  Simplified Technical English. The rule applies to chat, stage reports, plans, changelog entries, PR
+  bodies and docs. Sentences are short, active and use one word for one meaning. Code, commands and
+  pasted gate output do not change.
+
 ## [0.118.1] - 2026-12-10
 
 ### Fixed

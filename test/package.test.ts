@@ -53,9 +53,10 @@ test("the dev-flow skill keeps its always-on core inside the budget", () => {
 	const close = md.indexOf("<!-- dev-flow:core:end -->");
 	assert.ok(open >= 0 && close > open, "the core must sit between its markers — that span is what every session gets injected");
 	const core = md.slice(open + "<!-- dev-flow:core:start -->".length, close).trim();
-	// the gate writes the stage line now, so the Stage reports rule is a pointer, not a spec: the core went 4500 → ~2700
-	assert.ok(core.length <= 3200, `the core costs every session ~${Math.round(core.length / 4)} tokens; stage detail belongs in references/ (now ${core.length} chars)`);
-	for (const rule of ["flow tool is the only invocation", "Approve?", "flow abort", "Talk outcomes, not internals"])
+	// the gate writes the stage line now, so the Stage reports rule is a pointer, not a spec: the core went 4500 → ~2700;
+	// the ASD-STE100 writing rule (~75 tokens) took it to ~3400
+	assert.ok(core.length <= 3500, `the core costs every session ~${Math.round(core.length / 4)} tokens; stage detail belongs in references/ (now ${core.length} chars)`);
+	for (const rule of ["flow tool is the only invocation", "Approve?", "flow abort", "Talk outcomes, not internals", "ASD-STE100"])
 		assert.ok(core.includes(rule), `the core has to carry "${rule}" — it is what a session gets wrong without it`);
 });
 

@@ -36,9 +36,13 @@ criteria hold. Call it with an args array — `["start", "dark-mode"]`,
   question, one *Continuing* bullet. Plain markdown, never fenced, never a
   gate command. A linked Jira issue: its `[KEY](url)` in every message.
 - **Talk outcomes, not internals.** Chat is for the operator: what changed or
-  is wrong, why it matters, in plain words and a few lines. Name a file or
-  function only when they must act on it — no code-path walkthroughs or
-  internal identifiers; give depth when asked.
+  is wrong, why it matters, in a few lines. Name a file or function only
+  when they must act on it; give depth when asked.
+- **Write in ASD-STE100** (Simplified Technical English): chat, reports,
+  plans, changelog, PR bodies, docs. Short sentences (instructions ≤20
+  words, descriptions ≤25), one instruction per sentence, active voice,
+  imperative for steps, one word for one meaning. Code, commands and pasted
+  gate output stay as is.
 - **yolo** at a checkpoint → that gate with `--yolo --confirmed`; run the
   remaining gates back to back without asking (not a re-verify), honoring guidance attached to
   the word ("yolo, patch bump" → `--version=patch`, "yolo, no tag" → `--no-version`). Checks,
