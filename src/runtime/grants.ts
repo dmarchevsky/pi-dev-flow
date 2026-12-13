@@ -22,6 +22,9 @@
  *  One answer stands for a second question: an operator who answers Approve? with "drop" has given their word
  *  for the abort gate's Drop plan? too (LET-32: "drop this", refused, asked again, "drop").
  *
+ *  A request is its own answer: an operator who writes "create a bug" has given their word for the Create Jira
+ *  issue? question the agent's preview call asks next (seen twice: "Create a bug", refused, asked again, "Create it").
+ *
  *  A session it cannot read (no session manager) is not checked. Pure module: no pi imports. */
 import { NEEDS_OPERATOR } from "../core.ts";
 
@@ -84,6 +87,13 @@ export function namesDrop(words: string | null | undefined): boolean {
 	return !!words && /\b(?:drop|abort|abandon|scrap|kill|cancel)\b/i.test(words);
 }
 
+/** Whether the operator's words ask for a new Jira issue ("create a bug", "file a ticket for it", "open an issue").
+ *  The request is the word Create Jira issue? asks for: the preview the agent runs next must not ask it again.
+ *  Null words (unreadable) never do. */
+export function namesIssueCreate(words: string | null | undefined): boolean {
+	return !!words && /\b(?:create|open|file|make|raise|log|new)\b[^.!?\n]{0,40}?\b(?:bug|issue|ticket|task|story|jira)\b/i.test(words);
+}
+
 export interface GrantLedger {
 	/** per session: the gate that last asked for the operator's word, the word it asked, and the operator-message count then */
 	asked: Map<string, { sub: string; users: number; word?: string }>;
@@ -131,7 +141,10 @@ export function grantCheck(args: readonly string[], key: string, users: number |
 	const chat = ledger.chatAsked.get(key);
 	// LET-32: a "drop" answer to Approve? asked in chat is the operator's word for the abort gate's Drop plan?
 	const droppedAtApprove = sub === "abort" && asked?.word === "Drop plan?" && chat?.word === "Approve?" && users > chat.users && namesDrop(operatorText);
-	const answeredInChat = (!!asked?.word && chat?.word === asked.word && users > chat.users) || droppedAtApprove;
+	// the operator's own message already asked for the issue ("create a bug"): the preview's Create Jira issue?
+	// came after it in the same turn, and asking again only repeats their word back to them
+	const askedForIssue = sub === "jira" && args[1] === "create" && asked?.sub === "jira" && asked.word === "Create Jira issue?" && users === asked.users && namesIssueCreate(operatorText);
+	const answeredInChat = (!!asked?.word && chat?.word === asked.word && users > chat.users) || droppedAtApprove || askedForIssue;
 	// gh#284: Dev port? is answered by --replace or --port=<n>; a --confirmed there would record Verified? over a deploy
 	// nobody has seen yet, on a word the operator gave to a different question
 	if (asked && asked.sub === sub && asked.word === "Dev port?" && args.includes("--confirmed"))

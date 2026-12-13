@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { grantCheck, grantNoteChatAsk, grantRecord, isFriction, lastOperatorText, namesDrop, namesReleaseCall, newGrantLedger, operatorMessageCount, type RefusalStreak } from "../src/runtime/grants.ts";
+import { grantCheck, grantNoteChatAsk, grantRecord, isFriction, lastOperatorText, namesDrop, namesIssueCreate, namesReleaseCall, newGrantLedger, operatorMessageCount, type RefusalStreak } from "../src/runtime/grants.ts";
 
 const user = { type: "message", message: { role: "user" } };
 const agent = { type: "message", message: { role: "assistant" } };
@@ -169,4 +169,16 @@ test("--confirmed never answers Dev port? (gh#284), and the guard's refusal cite
 	const m = newGrantLedger();
 	grantRecord(["release"], "s", 1, { text: "NEEDS-OPERATOR Release? — x", isError: true }, m);
 	assert.doesNotMatch(grantCheck(["release", "--confirmed"], "s", 1, m) ?? "", /gh#/);
+});
+
+test("an operator who asked for the issue has answered Create Jira issue? — one word, not two", () => {
+	const l = newGrantLedger();
+	const create = ["jira", "create", "--summary=Rules never match", "--type=Bug"];
+	// "Create a bug, approve patch" is message 5; the preview asks in the same turn
+	grantRecord(create, "s", 5, { text: "NEEDS-OPERATOR Create Jira issue? — create a OLM Bug for x and link it", isError: true }, l);
+	assert.equal(grantCheck([...create, "--confirmed"], "s", 5, l, "Create a bug, approve patch"), null, "the request is the answer");
+	assert.match(grantCheck([...create, "--confirmed"], "s", 5, l, "approve patch") ?? "", /^NEEDS-OPERATOR no operator message since flow jira asked/, "a message that asks for no issue is no answer");
+	assert.match(grantCheck(["jira", "link", "OLM-1", "--confirmed"], "s", 5, l, "Create a bug") ?? "", /^NEEDS-OPERATOR/, "only create takes it");
+	assert.ok(namesIssueCreate("file a ticket for it") && namesIssueCreate("open an issue") && namesIssueCreate("create jira"));
+	assert.ok(!namesIssueCreate("add tests for the bug") && !namesIssueCreate("the issue is in auto.rs") && !namesIssueCreate("go") && !namesIssueCreate(null));
 });
