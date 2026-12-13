@@ -4,6 +4,8 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.119.1] - 2026-12-12
+
 ### Fixed
 - **Finish no longer leaves a ghost folder.** A container can write files into a feature folder that only
   root can delete. Before, `flow finish` deleted `state.json`, then failed on those files. The folder stayed,
