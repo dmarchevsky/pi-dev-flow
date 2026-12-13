@@ -4,6 +4,8 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.119.2] - 2026-12-13
+
 ### Fixed
 - **You confirm a new Jira issue once.** Before, "create a bug" was not enough. The gate showed its preview,
   asked **Create Jira issue?**, and refused your earlier message as the answer. So you had to say "create it"
