@@ -111,6 +111,9 @@ export interface FlowState {
 	/** finish stopped partway on a released flow (a reflection that failed, Finish? declined, a worktree that would not
 	 *  go): why, so the next session fixes that instead of guessing — the footer shows 🏁⚠️ while it is set */
 	finishStopped?: { at: string; reason: string };
+	/** finish did all its work but could not delete these paths of the feature folder (files another user owns):
+	 *  the next flow finish only retries that delete */
+	cleanupLeft?: string[];
 }
 
 /** A recorded review (run in implement, before Verified?): `worker` (a flow_stage review worker reported), `inline` (the agent ran the

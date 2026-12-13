@@ -1229,6 +1229,50 @@ test("checkpoint contract: --confirmed walks every gate with zero dialogs", asyn
 	assert.equal(dialogs, 0, "still zero dialogs at the end");
 });
 
+test("finish keeps state.json when part of the feature folder will not go, and a second finish completes", { skip: process.getuid?.() === 0 && "root can delete anything" }, async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	await flow(["init", "--write", "# dev-flow\n\n## implement\n\n```flow\ntest = node --version\n```\n\n## release\n\n```flow\nmerge = merge\n```\n"]);
+	trackPlaybook(repo);
+	await flow(["start", "ck"]);
+	mkdirSync(path.join(repo, ".dev-flow", "ck", "plan"), { recursive: true });
+	writeFileSync(path.join(repo, ".dev-flow", "ck", "plan", "plan.md"), MIN_PLAN);
+	await flow(["approve", "--confirmed"]);
+	await flow(["check"]);
+	commitWt(repo, "ck");
+	await flow(["verify", "--confirmed"]);
+	execFileSync("git", ["-C", repo, "merge", "-q", "--ff", "feat/ck"]);
+	await flow(["check"]);
+	await flow(["release", "--confirmed"]);
+	await flow(["release-done"]);
+	markReflected(repo, "ck");
+	// a container's data dir: files the operator's user cannot read or delete
+	const stuck = path.join(repo, ".dev-flow", "ck", "dev-data");
+	mkdirSync(path.join(stuck, "letta-home"), { recursive: true });
+	writeFileSync(path.join(stuck, "letta-home", "db"), "x");
+	chmodSync(stuck, 0o500);
+	try {
+		const fin = await flow(["finish", "--confirmed"]);
+		assert.ok(fin.isError, fin.content[0].text);
+		assert.match(fin.content[0].text, /^finish stopped — could not remove \.dev-flow\/ck\/dev-data.*sudo rm -rf/s);
+		assert.match(fin.content[0].text, /The rest is done: feature ck done — worktree and branch feat\/ck removed/);
+		const st = JSON.parse(readFileSync(path.join(repo, ".dev-flow", "ck", "state.json"), "utf8"));
+		assert.deepEqual(st.cleanupLeft, [".dev-flow/ck/dev-data"], "state.json stays and names what is left — no ghost");
+		assert.match(st.finishStopped?.reason ?? "", /could not remove/);
+		assert.ok(!existsSync(path.join(repo, ".dev-flow", "ck", "plan")), "everything else went");
+		const again = await flow(["finish"]);
+		assert.ok(again.isError && /could not remove/.test(again.content[0].text), "still stuck: the re-run asks again, with no Finish? question");
+	} finally {
+		chmodSync(stuck, 0o700);
+	}
+	const done = await flow(["finish"]);
+	assert.ok(!done.isError, done.content[0].text);
+	assert.match(done.content[0].text, /feature ck done — \.dev-flow\/ck\/ removed \(the rest was closed by the earlier finish\)/);
+	assert.ok(!existsSync(path.join(repo, ".dev-flow", "ck")));
+});
+
 test("release with a stale session build: a note, never a question or a block; stamped for release-done", async () => {
 	const pi = makePi();
 	const repo = makeRepo();

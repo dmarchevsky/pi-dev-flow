@@ -596,7 +596,15 @@ export function ghostFeatureDirs(root: string): string[] {
 
 /** True when a directory holds no file anywhere beneath it — only (nested) empty directories. */
 function holdsNoFile(dir: string): boolean {
-	for (const e of readdirSync(dir, { withFileTypes: true })) {
+	let entries;
+	try {
+		entries = readdirSync(dir, { withFileTypes: true });
+	} catch {
+		// unreadable (a container's root-owned data dir): it may hold anything, so it is never swept as empty —
+		// and flow status, which asks this of every feature dir, must not crash on it
+		return false;
+	}
+	for (const e of entries) {
 		if (!e.isDirectory()) return false;
 		if (!holdsNoFile(path.join(dir, e.name))) return false;
 	}

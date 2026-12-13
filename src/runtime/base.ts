@@ -241,6 +241,43 @@ export const featDir = (root: string, slug: string) => path.join(dfDir(root), sl
 export const stateFile = (root: string, slug: string) => path.join(featDir(root, slug), "state.json");
 export const claimFile = (root: string, slug: string) => path.join(featDir(root, slug), "claim.json");
 
+/** Remove a feature folder, state.json last. A plain recursive rm can delete state.json, then fail on files a
+ *  container left behind (owned by root), and leave a ghost no command owns: `flow finish` again says "no state".
+ *  Here a child that will not go keeps state.json, so the flow stays visible and a re-run completes.
+ *  Returns the paths that stayed (relative to root); empty when the folder is gone. */
+export function removeFeatureDir(root: string, slug: string): string[] {
+	const dir = featDir(root, slug);
+	if (!existsSync(dir)) return [];
+	const rel = (p: string) => path.relative(root, p);
+	let names: string[];
+	try {
+		names = readdirSync(dir);
+	} catch {
+		return [rel(dir)];
+	}
+	const left: string[] = [];
+	for (const name of names) {
+		if (name === "state.json") continue;
+		try {
+			rmSync(path.join(dir, name), { recursive: true, force: true });
+		} catch {
+			left.push(rel(path.join(dir, name)));
+		}
+	}
+	if (left.length) return left;
+	try {
+		rmSync(dir, { recursive: true, force: true });
+	} catch {
+		return [rel(dir)];
+	}
+	return [];
+}
+
+/** What to tell the operator about a feature folder that did not go away, and how to finish the job. */
+export function leftoverNote(root: string, left: string[], rerun: string): string {
+	return `could not remove ${left.join(", ")} — another user owns files in it (often root, from a container). Remove it by hand: sudo rm -rf ${left.map((p) => sq(path.join(root, p))).join(" ")} — then ${rerun}. state.json stays until then, so the flow stays visible.`;
+}
+
 export function readState(root: string, slug: string): FlowState | null {
 	let st: FlowState;
 	try {
@@ -526,6 +563,48 @@ export function playbookTarget(root: string, bound: string | null): { file: stri
 }
 
 /** Git-level consistency probes for the doctor: orphan worktrees/branches, features missing their worktree. */
+/** Orphan worktrees under .dev-flow/ (no flow owns them, typically made by hand with git worktree add) that hold
+ *  nothing to lose: a clean tree on a branch already merged into origin/<default>, proved by ancestry or, for a
+ *  squash merge, by the forge. Everything else stays a doctor finding. */
+export async function mergedOrphanWorktrees(root: string, defaultBranch: string, forge: string): Promise<{ wt: string; branch: string }[]> {
+	const raw = await sh("git worktree list --porcelain", root);
+	if (!raw.ok) return [];
+	const owned = new Set(unfinishedStates(root).map((f) => (f.worktree ? path.resolve(root, f.worktree) : "")));
+	const df = path.resolve(dfDir(root)) + path.sep;
+	const out: { wt: string; branch: string }[] = [];
+	for (const block of raw.out.split(/\n\s*\n/)) {
+		const wt = block.match(/^worktree (.+)$/m)?.[1]?.trim();
+		const branch = block.match(/^branch refs\/heads\/(.+)$/m)?.[1]?.trim();
+		if (!wt || !branch || !path.resolve(wt).startsWith(df) || owned.has(path.resolve(wt)) || !existsSync(wt)) continue;
+		const status = await sh("git status --porcelain", wt);
+		if (!status.ok || status.out.trim()) continue;
+		let merged = (await sh(`git merge-base --is-ancestor ${sq(`refs/heads/${branch}`)} ${sq(`refs/remotes/origin/${defaultBranch}`)}`, root)).ok;
+		if (!merged && forge) merged = (await forgeMergeStyle(root, forge, branch)) !== null;
+		if (merged) out.push({ wt: path.resolve(wt), branch });
+	}
+	return out;
+}
+
+/** Remove what mergedOrphanWorktrees found: the worktree, its local branch, and its .dev-flow/<name>/ folder once
+ *  that holds nothing else. Returns one note per worktree. */
+export async function sweepMergedOrphans(root: string, found: { wt: string; branch: string }[]): Promise<string[]> {
+	const notes: string[] = [];
+	for (const { wt, branch } of found) {
+		const rel = path.relative(root, wt);
+		const rm = await sh(`git worktree remove ${sq(wt)}`, root);
+		if (!rm.ok) {
+			notes.push(`${rel} kept — git worktree remove failed: ${tail(rm.out)}`);
+			continue;
+		}
+		// merged is proved; a squash merge is not an ancestor, so -d would refuse
+		const br = await sh(`git branch -D ${sq(branch)}`, root);
+		const parent = path.dirname(wt);
+		if (path.dirname(parent) === path.resolve(dfDir(root)) && existsSync(parent) && !readdirSync(parent).length) rmSync(parent, { recursive: true, force: true });
+		notes.push(`${rel} (branch ${branch}${br.ok ? ", deleted" : ", could not be deleted"})`);
+	}
+	return notes;
+}
+
 export async function gitConsistency(root: string, cfg: Config, boundSlug?: string | null): Promise<string[]> {
 	const feats = unfinishedStates(root);
 	const out: string[] = [];

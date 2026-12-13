@@ -7,7 +7,7 @@ import { linkedTag } from "../fold.ts";
 import { namesReleaseCall } from "./grants.ts";
 import { detectProject } from "../detect.ts";
 import { AGENT_MARK } from "../present.ts";
-import { GATE_HELP, planFormat, SELF_BUILD, refreshDocsCode, type Ui, manifestAt, recordReleaseCall, buildSkew, copyWarning, currentBranch, dfDir, featDir, featureEnv, flagValue, gateCwd, gitConsistency, initiated, loadedVersion, mergeHistoryEvidence, needState, now, originUrl, publishedVersion, readClaim, readReflections, readReflectionsText, readRoadmap, readState, roadmapFile, sh, stateFile, tail, unfinishedStates, writePlaybookMergePolicy, writeState } from "./base.ts";
+import { GATE_HELP, planFormat, SELF_BUILD, refreshDocsCode, type Ui, manifestAt, recordReleaseCall, buildSkew, copyWarning, currentBranch, dfDir, featDir, leftoverNote, mergedOrphanWorktrees, removeFeatureDir, sweepMergedOrphans, featureEnv, flagValue, gateCwd, gitConsistency, initiated, loadedVersion, mergeHistoryEvidence, needState, now, originUrl, publishedVersion, readClaim, readReflections, readReflectionsText, readRoadmap, readState, roadmapFile, sh, stateFile, tail, unfinishedStates, writePlaybookMergePolicy, writeState } from "./base.ts";
 import { type RunResult, type Session, ago, behindNote, devLockHolder, releaseDevSlot, pendingChecks, probeHealth, readDevPorts, runChecks, stampChecks, triedNote } from "./checks.ts";
 import { planMainFile, readPlan, seedPlan, isOpenspecFlow } from "./plandoc.ts";
 import { changeErrors, taskProgress } from "../openspec.ts";
@@ -229,6 +229,10 @@ export async function gateInit(o: GateCtx): Promise<RunResult> {
 		for (const g of empties) rmSync(path.join(root, g), { recursive: true, force: true });
 		notes.push(`removed ${empties.length} empty feature dir(s) — no state.json, no plan/, no file: ${empties.map((g) => g.slice(".dev-flow/".length)).join(", ")}`);
 	}
+	// orphan worktrees made by hand under .dev-flow/ whose branch already merged and whose tree is clean hold
+	// nothing to lose either — same rule as the empties: removed with a note, no question
+	const swept = await sweepMergedOrphans(root, await mergedOrphanWorktrees(root, branch, origin ? detectForge(origin) : ""));
+	if (swept.length) notes.push(`removed ${swept.length} merged orphan worktree(s) — clean, no flow owned them: ${swept.join("; ")}`);
 	// ghosts: feature dirs whose state.json is gone — inert, invisible to status and guards, and only findable by eye
 	const ghosts = ghostFeatureDirs(root);
 	if (ghosts.length) {
@@ -1068,8 +1072,9 @@ export async function gateAbort(o: GateCtx): Promise<RunResult> {
 			const ok = ui.hasUI && (await ui.confirm("Drop plan?", `Abort ${target}? Its plan/ (${written.join(", ")}) is deleted for good.`));
 			if (!ok) return { text: needsOperator(`aborting ${target} deletes its written plan (${written.join(", ")})`, "Drop plan?", "an operator's \"drop\" answer to Approve? already is their word: re-run with --confirmed; otherwise ask the operator, then re-run with --confirmed"), isError: true };
 		}
+		const left = removeFeatureDir(root, target);
+		if (left.length) return { text: `abort stopped — ${leftoverNote(root, left, `flow abort ${target} --confirmed again`)}`, isError: true };
 		if (sess.slug === target) sess.bind(null);
-		rmSync(featDir(root, target), { recursive: true, force: true });
 		return { text: `aborted ${target} — feature removed (nothing approved, nothing to recover)` };
 	}
 	// --purge: an abandoned feature leaves nothing to clean by hand. The agent may not delete a feature folder or
@@ -1100,9 +1105,9 @@ export async function gateAbort(o: GateCtx): Promise<RunResult> {
 		const brNote = st.branch && (await sh(`git rev-parse --verify --quiet ${sq(`refs/heads/${st.branch}`)}`, root)).ok
 			? (await sh(`git branch -D ${sq(st.branch)}`, root)).ok ? `, branch ${st.branch} deleted` : `, branch ${st.branch} could not be deleted (git branch -D ${st.branch})`
 			: "";
+		const left = removeFeatureDir(root, target);
+		if (left.length) return { text: `purge stopped — worktree removed${brNote}; ${leftoverNote(root, left, `flow abort ${target} --purge --confirmed again`)}${devNote}${remoteNote}`, isError: true };
 		if (sess.slug === target) sess.bind(null);
-		rmSync(featureTmpDir(dfDir(root), target), { recursive: true, force: true });
-		rmSync(featDir(root, target), { recursive: true, force: true });
 		return { text: `purged ${target} — worktree removed${brNote}; .dev-flow/${target}/ removed.${devNote}${remoteNote}${publishedNote}` };
 	}
 	if (sess.slug === target) sess.bind(null);

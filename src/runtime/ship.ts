@@ -7,7 +7,7 @@ import { archiveInto, baselineDigests, baselineTree, capabilityNotes, changeDige
 import { baselineStray, missingTestName, isPrepFile, OPENSPEC_BASELINE, specFlow, foldCallError, nonBehaviourPath, skipsChecks, applicableItems, changelogVersionsBetween, normalizeReleaseBody, pendingEntryLines, pickReleaseNotes, checklistHash, checklistPending, cmpVersions, freshenChecks, healthProbe, mergeShapeProof, preReleaseGate, reflectionNudges, conflictMarkerLines, isReleaseOnly, looksLikeShellError, needsOperator, NEEDS_OPERATOR, newestTaggedVersion, nextHint, releaseGate, parseVersion, roadmapDoneForSlug, sq, tagNotesCommand, verifyGate, versionTagGate, servedBuildMatches, prepFiles, versionArg, playbookVersionChoice, describeVersionChoice, majorBump, releaseCallQuestion, releaseCallProof, cmpRelease, versionCore, resolvedDevEnv, reviewOwed, localDefaultAhead, failTail, operatorDirt, deployScope, noDeployPath, perFlowDev, tierOneChecks, type DeployScope, describeItem, owedChecks, parseSpec, specDrift, type VerifyItem } from "../core.ts";
 import type { Config, FlowState } from "../core.ts";
 import { AGENT_MARK } from "../present.ts";
-import { manifestAt, recordReleaseCall, refreshDocsCode, buildSkew, copyWarning, currentBranch, featDir, flagValue, forgeMergeStyle, forgeOf, gateCwd, mergeBase, needState, now, originUrl, readReflectionsText, readRoadmap, readState, releaseTags, roadmapFile, sh, tail, worktreeAbs, writeState } from "./base.ts";
+import { manifestAt, recordReleaseCall, refreshDocsCode, buildSkew, copyWarning, currentBranch, featDir, flagValue, leftoverNote, removeFeatureDir, forgeMergeStyle, forgeOf, gateCwd, mergeBase, needState, now, originUrl, readReflectionsText, readRoadmap, readState, releaseTags, roadmapFile, sh, tail, worktreeAbs, writeState } from "./base.ts";
 import { type RunResult, acquireDevLock, changedPaths, claimInstance, readPlanVerify, ago, releaseDevLock, releaseDevSlot, updateDevPorts, keepThroughPrep, branchState, catchUp, describeBranchState, devEnv, devPortOf, devSlotCheck, healthRerunsAfterDeploy, pendingChecks, probeHealth, readDevPorts, runChecks, slotKey, triedNote, unreleasedOnMain, worktreeFingerprint } from "./checks.ts";
 import { type GateCtx, markPendingAsk } from "./gates.ts";
 import { applyReflectFindings, closeLinkedReflections } from "./reflect.ts";
@@ -1233,6 +1233,17 @@ async function finishCoreRun(o: GateCtx): Promise<RunResult> {
 	if (err) return err;
 	if (!state!.approvals.release)
 		return { text: `finish closes a released feature — stage is "${state!.stage}" and no release is recorded; publish it first — flow release (to abandon an unfinished feature, run flow abort)`, isError: true };
+	// an earlier finish did everything but delete the feature folder: only that delete is left to retry
+	if (state!.cleanupLeft?.length) {
+		const left = removeFeatureDir(root, state!.slug);
+		if (left.length) {
+			state!.cleanupLeft = left;
+			writeState(root, state!);
+			return { text: `finish stopped — ${leftoverNote(root, left, "flow finish again")}`, isError: true };
+		}
+		if (sess.slug === state!.slug) sess.bind(null);
+		return { text: `feature ${state!.slug} done — .dev-flow/${state!.slug}/ removed (the rest was closed by the earlier finish).` };
+	}
 	// after this the flow state is gone: nothing may sit uncommitted or unpushed
 	const dirty = await sh("git status --porcelain", root);
 	// dev-flow's own folder is never the operator's uncommitted work — another flow's state least of all
@@ -1436,8 +1447,11 @@ async function finishCoreRun(o: GateCtx): Promise<RunResult> {
 			else remoteNote = ` origin/${br} kept — merged state not verifiable from here (git push origin --delete ${br} when sure)`;
 		}
 	}
-	rmSync(featDir(root, state!.slug), { recursive: true, force: true });
-	if (sess.slug === state!.slug) sess.bind(null);
+	const left = removeFeatureDir(root, state!.slug);
+	if (left.length) {
+		state!.cleanupLeft = left;
+		writeState(root, state!);
+	} else if (sess.slug === state!.slug) sess.bind(null);
 	// a feature picked from the backlog closes its own item: check off what `roadmap pick` stamped (slug)
 	let roadmapNote = "";
 	if (existsSync(roadmapFile(root))) {
@@ -1456,5 +1470,7 @@ async function finishCoreRun(o: GateCtx): Promise<RunResult> {
 	const nudgeNote = [nudge.fix, nudge.tidy].filter(Boolean).map((n) => ` ${n} — offer it to the operator.`).join("");
 	const owedFin = owedChecks(state!);
 	const owedFinNote = owedFin.length ? ` Still owed — checks nobody made before it shipped: ${owedFin.join("; ")}.` : "";
-	return { text: `feature ${state!.slug} done — ${closeNote}${owedFinNote}${remoteNote}; .dev-flow/${state!.slug}/ removed.${devDownNote}${roadmapNote}${reflNote}${forgeSkipNote}${reflectSkipNote}${quietNote}${releaseChecksNote}${autoNote}${syncNote}${nudgeNote}${appliedLines.length ? `\n${appliedLines.join("\n")}\n` : ""} Re-read flow status before reporting open flows — a sibling feature may have finished while this session ran.` };
+	// a folder that stayed is the first line, so the stop reason names it (gateFinishCore records it as finishStopped)
+	const head = left.length ? `finish stopped — ${leftoverNote(root, left, "flow finish again")}\nThe rest is done: ` : "";
+	return { ...(left.length ? { isError: true } : {}), text: `${head}feature ${state!.slug} done — ${closeNote}${owedFinNote}${remoteNote}; ${left.length ? "feature folder not fully removed (above)" : `.dev-flow/${state!.slug}/ removed`}.${devDownNote}${roadmapNote}${reflNote}${forgeSkipNote}${reflectSkipNote}${quietNote}${releaseChecksNote}${autoNote}${syncNote}${nudgeNote}${appliedLines.length ? `\n${appliedLines.join("\n")}\n` : ""} Re-read flow status before reporting open flows — a sibling feature may have finished while this session ran.` };
 }
