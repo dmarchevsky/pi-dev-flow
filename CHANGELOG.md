@@ -4,6 +4,17 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+### Fixed
+- **Finish no longer leaves a ghost folder.** A container can write files into a feature folder that only
+  root can delete. Before, `flow finish` deleted `state.json`, then failed on those files. The folder stayed,
+  and no command could close it. Now finish deletes `state.json` last. If some files stay, finish names them
+  and gives the command to remove them. Run `flow finish` again and it completes. `flow abort` works the same way.
+- **`flow status` does not crash on a folder it cannot read.** A root-owned `dev-data/` folder stopped it
+  with `EACCES`. Such a folder now counts as "not empty", and dev-flow never removes it.
+- **`flow init` removes merged worktrees that no flow owns.** A worktree made by hand under `.dev-flow/` stayed
+  after its PR merged. Now `flow init` removes it, its local branch and its empty folder. It does this only when
+  the tree is clean and the branch is merged into `origin/<default>`. Other orphans stay a doctor finding.
+
 ## [0.119.0] - 2026-12-12
 
 ### Changed
