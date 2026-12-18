@@ -209,7 +209,11 @@ export function changeErrors(files: ChangeFiles, opts: { baseline?: boolean } = 
 		errors.push("the change has no delta spec — write specs/<capability>/spec.md with ## ADDED|MODIFIED|REMOVED Requirements (reuse an existing capability's exact path from openspec/specs/), or, when no behavior changes, set skip_specs: true in plan/.openspec.yaml");
 	const named = new Map<string, number>();
 	for (const r of reqs) named.set(reqId(r).toLowerCase(), (named.get(reqId(r).toLowerCase()) ?? 0) + 1);
-	for (const [id, n] of named) if (n > 1) errors.push(`${id} appears ${n} times across the delta specs — one block per requirement`);
+	for (const [id, n] of named)
+		if (n > 1) {
+			const same = reqs.filter((r) => reqId(r).toLowerCase() === id);
+			errors.push(`${reqId(same[0])} appears ${n} times across the delta specs (${same.map((r) => r.op).join(", ")} in specs/${same[0].cap}/spec.md) — one block per requirement: keep one, and after a RENAMED write no MODIFIED or REMOVED block of the old name`);
+		}
 	const v = changeVerify(files);
 	if (!v) {
 		errors.push("the change has no flow-verify block — tasks.md ends with ## Verify holding a fenced ```flow-verify block: deploy = none|app|full and one `- <kind> \"<requirement>\": …` step per check (no `[ ]` box: OpenSpec would count it as a task)");
@@ -232,6 +236,8 @@ export function changeErrors(files: ChangeFiles, opts: { baseline?: boolean } = 
 		for (const ref of i.reqs) {
 			const hit = resolveReqRef(ref, reqs);
 			if (!hit.length) errors.push(`verify step names "${ref}", which no delta spec has as a requirement (### Requirement: ${ref})`);
+			// a duplicate block inside one capability is reported once above; "<capability>/…" would not tell it apart
+			else if (hit.length > 1 && new Set(hit.map((h) => reqId(h).toLowerCase())).size === 1) covered.add(reqId(hit[0]));
 			else if (hit.length > 1) errors.push(`verify step names "${ref}", which ${hit.map(reqId).join(" and ")} share — write "<capability>/${ref}"`);
 			else covered.add(reqId(hit[0]));
 		}
@@ -243,7 +249,8 @@ export function changeErrors(files: ChangeFiles, opts: { baseline?: boolean } = 
 		warn.push("a baseline capture proves what the code already does — prefer run and test steps (the gate reruns them); keep looks for what only a person can see");
 	if (typed.length && typed.every((i) => i.kind === "look" || i.kind === "defer"))
 		warn.push("every verify step is a look or a defer — where a command or a test can prove a requirement, make it a run or test step: the gate checks those itself, every time");
-	return { errors, warn };
+	// one mistake, one line: a step that names a missing requirement twice printed it twice (six identical lines once)
+	return { errors: [...new Set(errors)], warn };
 }
 
 /** The change as one markdown document, the way a person reads it: the proposal (its title kept as the

@@ -224,3 +224,17 @@ test("the openspec bash guard: the repo's openspec/ is dev-flow's, a scratch tre
 	assert.equal(openspecBashGuard("openspec instructions apply -h", roots), null);
 	assert.match(openspecBashGuard("openspec new change x", roots) ?? "", /plan/);
 });
+
+test("spec check says each mistake once: a duplicated requirement block, and a missing name several steps repeat (LET-44, LET-45)", () => {
+	// LET-44: one requirement written twice in one capability, named by six steps — six identical bullets pointed at
+	// a "<capability>/" fix that could not tell the two copies apart
+	const dup = change({ reqs: ["Partial run", "Partial run"], steps: Array.from({ length: 6 }, () => 'run "Partial run": true') });
+	const e1 = changeErrors(dup).errors;
+	assert.deepEqual(e1.filter((x) => /Partial run/.test(x)).length, 1, e1.join("\n"));
+	assert.match(e1.join("\n"), /ui-theme\/Partial run appears 2 times across the delta specs \(ADDED, ADDED in specs\/ui-theme\/spec\.md\) — one block per requirement/);
+	assert.doesNotMatch(e1.join("\n"), /share — write "<capability>/);
+	// LET-45: a step naming a requirement that is not there, three times over
+	const missing = change({ reqs: ["The Memory tab can start a dream run"], steps: ['look "The Memory tab can start a dream run": ok', ...Array.from({ length: 3 }, () => 'run "Memory tab can start a dream run": true')] });
+	const e2 = changeErrors(missing).errors.filter((x) => /no delta spec has/.test(x));
+	assert.equal(e2.length, 1, e2.join("\n"));
+});
