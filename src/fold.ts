@@ -152,6 +152,14 @@ export function dedupeReflections(items: FoldItemInput[], issues: GhIssue[]): Fo
 /** The tag a linked local row carries. */
 export const linkedTag = (issue: number) => ` ⟷ gh#${issue}`;
 
+/** Whether an issue title says the same thing as a note: the same normalized text, or token overlap at the hint
+ *  threshold — the duplicate check before a plugin note is filed upstream. */
+export function sameIssue(note: string, title: string): boolean {
+	if (normKey(note) && normKey(note) === normKey(title)) return true;
+	const a = contentTokens(note);
+	return a.size >= SIM_MIN_TOKENS && jaccard(a, contentTokens(title)) >= SIM_THRESHOLD;
+}
+
 /** One similarity hint line — an unmerged near-miss the operator has to judge. */
 export const similarNote = (s: FoldSimilar, itemNumber: number) =>
 	`~ gh#${s.issue} may duplicate local item ${itemNumber} (${Math.round(s.score * 100)}% similar) — verify before fixing the same thing twice`;

@@ -2916,9 +2916,14 @@ export function guessReflectSections(note: string): ReflectGuess {
 /** How a plugin note is filed: never into reflections.md — search the upstream tracker, then open an
  *  issue whose body ends in the `— reflection from` tail the fold matches on. dev-flow runs nothing
  *  itself; the agent runs these on the operator's fold answer. */
+/** A plugin note's upstream issue title: the note's body, one line. */
+export const pluginIssueTitle = (note: string): string => reflectionBody(note).replace(/"/g, "'").replace(/\s+/g, " ").slice(0, 200);
+/** The line an upstream issue body ends with: where the note came from. */
+export const pluginIssueTail = (slug: string | null, date: string): string => `— reflection from ${slug ? `${slug} ` : ""}${date}`;
+
 export function pluginIssueRecipe(note: string, upstream: string, slug: string | null, date: string): string[] {
-	const title = reflectionBody(note).replace(/"/g, "'");
-	const tail = `— reflection from ${slug ? `${slug} ` : ""}${date}`;
+	const title = pluginIssueTitle(note);
+	const tail = pluginIssueTail(slug, date);
 	if (!upstream)
 		return [
 			`plugin note — not written to reflections.md (dev-flow feedback is filed upstream, never kept in a project): "${title}"`,

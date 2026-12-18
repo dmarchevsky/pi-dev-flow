@@ -22,6 +22,9 @@ import { readState } from "../src/runtime/base.ts";
 import { loadProject } from "../src/projectmd.ts";
 import { verificationSection } from "../src/runtime/publish.ts";
 
+// a finish in these tests never files a public issue from the operator's own ~/.pi/agent/dev-flow/settings.json
+process.env.DEV_FLOW_PLUGIN_FEEDBACK = "ask";
+
 type Handler = (event: { toolName?: string; input?: Record<string, unknown> }, ctx: unknown) => Promise<{ block?: boolean; reason?: string } | undefined>;
 
 interface Stub {
@@ -1735,6 +1738,51 @@ test("finish files the reviewer's recommendations: a dup row counts a recurrence
 	assert.match(text, /\[r1\] the seed skips admins[^\n]*seen again/, "the recurrence lands on its row");
 	assert.ok(!/finish asked twice|dead script/.test(text), "neither the plugin note nor the filed one became a row");
 	assert.match(text, /- \[ \] \[r2\]/, "a fixed row stays open until the operator says so");
+});
+
+test("pluginFeedback = file: a plugin finding is filed upstream after a duplicate check; a dup or a gh failure is said", async () => {
+	const { applyReflectFindings, pluginFeedbackMode } = await import("../src/runtime/reflect.ts");
+	const { parseReflectReport } = await import("../src/core.ts");
+	const repo = makeRepo();
+	const report = parseReflectReport(["F1 | fold | plugin | worker brief tells workers to tick tasks.md but the write guard refuses it | dup: none | why: brief and guard contradict | evidence: w.jsonl:76"].join("\n"));
+	const sess = { slug: "fx", key: "k" } as never;
+	const calls: string[] = [];
+	let bodyText = "";
+	const gh = (list: string, create: { ok: boolean; out: string }) => async (cmd: string) => {
+		calls.push(cmd);
+		if (cmd.startsWith("gh issue list")) return { ok: true, out: list };
+		const file = /--body-file "([^"]+)"/.exec(cmd)?.[1];
+		if (file) bodyText = readFileSync(file, "utf8");
+		return create;
+	};
+	const filed = (await applyReflectFindings(repo, sess, report, { mode: "file", run: gh("[]", { ok: true, out: "https://github.com/dmarchevsky/pi-dev-flow/issues/400\n" }) })).join("\n");
+	assert.match(filed, /1\. filed upstream as gh#400 https:\/\/github\.com\/dmarchevsky\/pi-dev-flow\/issues\/400: worker brief tells workers/, filed);
+	assert.match(calls[0], /^gh issue list --repo dmarchevsky\/pi-dev-flow --state all --search "worker brief tells workers tick tasks/);
+	assert.match(calls[1], /^gh issue create --repo dmarchevsky\/pi-dev-flow --title "worker brief tells workers to tick tasks\.md but the write guard refuses it"/);
+	assert.match(bodyText, /\*\*Why it matters:\*\* brief and guard contradict[\s\S]*\*\*Evidence:\*\* w\.jsonl:76[\s\S]*— reflection from fx \d{4}-\d{2}-\d{2}$/);
+	assert.ok(!/dev-flow feedback to file upstream/.test(filed), "nothing is left for the operator to file");
+	calls.length = 0;
+	const dup = (await applyReflectFindings(repo, sess, report, { mode: "file", run: gh(JSON.stringify([{ number: 391, title: "Worker brief tells workers to tick tasks.md, but the write guard refuses it", state: "CLOSED" }]), { ok: false, out: "" }) })).join("\n");
+	assert.match(dup, /already filed upstream as gh#391 \(closed\)/);
+	assert.equal(calls.length, 1, "a duplicate is never re-filed");
+	const down = (await applyReflectFindings(repo, sess, report, { mode: "file", run: async () => ({ ok: false, out: "gh: not logged in" }) })).join("\n");
+	assert.match(down, /dev-flow feedback to file upstream on the operator's word[\s\S]*not filed: gh issue list: gh: not logged in/);
+	// the setting: the operator's file, overridden by the env; a test run is pinned to ask
+	const dir = mkdtempSync(path.join(tmpdir(), "df-settings-"));
+	const f = path.join(dir, "settings.json");
+	writeFileSync(f, JSON.stringify({ pluginFeedback: "file" }));
+	const prev = process.env.DEV_FLOW_PLUGIN_FEEDBACK;
+	try {
+		delete process.env.DEV_FLOW_PLUGIN_FEEDBACK;
+		assert.equal(pluginFeedbackMode(f), process.env.NODE_TEST_CONTEXT ? "ask" : "file", "under node --test the real setting never posts");
+		process.env.DEV_FLOW_PLUGIN_FEEDBACK = "file";
+		assert.equal(pluginFeedbackMode(path.join(dir, "missing.json")), "file");
+		process.env.DEV_FLOW_PLUGIN_FEEDBACK = "ask";
+		assert.equal(pluginFeedbackMode(f), "ask");
+	} finally {
+		process.env.DEV_FLOW_PLUGIN_FEEDBACK = prev;
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test("finish reflection: a failed worker removes nothing, yolo never skips it, only --no-reflect --confirmed does", async () => {
