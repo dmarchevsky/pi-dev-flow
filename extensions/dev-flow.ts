@@ -42,7 +42,7 @@ import { mirrorClosingMessage, disarmWatch, jiraSeams, resetJiraClients } from "
 import { bearer, loadCreds, normSite, saveCreds } from "../src/jira/creds.ts";
 import { JiraClient, MCP_URL } from "../src/jira/client.ts";
 import type { Relay } from "../src/jira/sync.ts";
-import { grantCheck, grantNoteChatAsk, grantRecord, isFriction, lastOperatorText, newGrantLedger, operatorMessageCount, operatorWords, type RefusalStreak } from "../src/runtime/grants.ts";
+import { grantCheck, grantNoteChatAsk, grantRecord, isFriction, lastOperatorText, newGrantLedger, operatorMessageCount, operatorWords, planUnansweredSince, type RefusalStreak } from "../src/runtime/grants.ts";
 import { PIWEB_SUBAGENT, WORKER_TOOLS, branchPriority, piwebLiveClaim, piwebStamp, piwebWorkerMeta, reflectSeams, sessionHeaders, stageWorkerSpawn, workerName, workerSessions, workerTiming, writeTranscriptDigests } from "../src/runtime/workers.ts";
 export { compactionTakeover } from "../src/runtime/base.ts";
 export { reflectSeams, stageWorkerSpawn, workerTiming } from "../src/runtime/workers.ts";
@@ -380,7 +380,7 @@ export default function devFlow(pi: ExtensionAPI) {
 			// gh#190: --confirmed stands for the operator's chat answer — refuse it when no operator message came after the question
 			const branch = (() => { try { return ctx.sessionManager?.getBranch(); } catch { return null; } })();
 			const users = operatorMessageCount(branch);
-			const selfGrant = grantCheck(params.args, sessionKey(ctx), users, grantLedger, lastOperatorText(branch));
+			const selfGrant = grantCheck(params.args, sessionKey(ctx), users, grantLedger, lastOperatorText(branch), planUnansweredSince(branch));
 			const before = gateSubject(params.args, root, sessionKey(ctx));
 			const res = selfGrant ? { text: selfGrant, isError: true } : await runFlow(params.args, root, NO_DIALOGS, sessFor(ctx, root), { ...finishReflectHook(id, ctx, root, signal, onUpdate), jira: jiraHooks(ctx, root) });
 			grantRecord(params.args, sessionKey(ctx), users, res, grantLedger);

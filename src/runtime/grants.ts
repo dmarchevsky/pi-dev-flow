@@ -40,6 +40,46 @@ export function operatorMessageCount(entries: readonly unknown[] | null | undefi
 	return n;
 }
 
+/** Approve? is answered over a plan the operator could have read (LET-48): an agent took a Jira ticket, wrote the
+ *  whole plan, never asked, and ran `flow approve --confirmed --note="operator answered via Jira…"` on an answer
+ *  nobody gave. Rule A could not see it — no gate had asked yet — and the only operator message was the kickoff
+ *  prompt, sent before `flow start`. True when, after the last `flow start`/`flow use` that took up a new slug in
+ *  the branch (a mode re-start of the same slug keeps its first one), the agent
+ *  wrote or edited files under `.dev-flow/<slug>/plan/` and no operator message came after that start. An
+ *  operator's "approve" right before a start with no plan written since (a docs or patch flow proposed in chat)
+ *  stays an answer, and so does one given after the start: fixing the plan after Approve?'s own refusal must not
+ *  spend the operator's word twice (gh#338). False when the branch holds no start or use (nothing to judge by). */
+export function planUnansweredSince(entries: readonly unknown[] | null | undefined): boolean {
+	if (!Array.isArray(entries)) return false;
+	let lastStart = -1;
+	let lastUser = -1;
+	let planWritten = false;
+	const taken = new Set<string>();
+	entries.forEach((e, i) => {
+		// SAFETY: narrow structural view of the SessionEntry union; user messages and assistant tool calls are read
+		const m = e as { type?: string; message?: { role?: string; content?: unknown } };
+		if (m.type !== "message") return;
+		if (m.message?.role === "user") {
+			lastUser = i;
+			return;
+		}
+		if (m.message?.role !== "assistant" || !Array.isArray(m.message.content)) return;
+		for (const c of m.message.content as { type?: string; name?: string; arguments?: Record<string, unknown> }[]) {
+			if (c?.type !== "toolCall") continue;
+			const a = c.arguments ?? {};
+			const flowArgs = Array.isArray(a.args) ? (a.args as unknown[]).map(String) : [];
+			// a re-start that only changes the mode (`start <slug> --ui|--patch`) keeps the slug's first baseline
+			const slug = flowArgs.slice(1).find((x) => !x.startsWith("-")) ?? "";
+			if (c.name === "flow" && (flowArgs[0] === "start" || flowArgs[0] === "use") && !taken.has(slug)) {
+				taken.add(slug);
+				lastStart = i;
+				planWritten = false;
+			} else if (lastStart >= 0 && (c.name === "write" || c.name === "edit") && /(?:^|[\\/])\.dev-flow[\\/][^\\/]+[\\/]plan[\\/]/.test(String(a.path ?? ""))) planWritten = true;
+		}
+	});
+	return lastStart >= 0 && planWritten && lastUser < lastStart;
+}
+
 /** The text of the operator's newest message in the branch, or null when it cannot be read. */
 export function lastOperatorText(entries: readonly unknown[] | null | undefined): string | null {
 	if (!Array.isArray(entries)) return null;
@@ -132,10 +172,12 @@ export function answerFlags(args: readonly string[]): string[] {
 const slugOf = (args: readonly string[]) => args.slice(1).find((a) => !a.startsWith("--")) ?? "";
 
 /** The refusal for a `--confirmed` no operator message stands behind, or null when the call may run. */
-export function grantCheck(args: readonly string[], key: string, users: number | null, ledger: GrantLedger, operatorText?: string | null): string | null {
+export function grantCheck(args: readonly string[], key: string, users: number | null, ledger: GrantLedger, operatorText?: string | null, planUnanswered = false): string | null {
 	const answers = answerFlags(args);
 	if (users === null || !answers.length) return null;
 	const sub = args[0] ?? "";
+	if (sub === "approve" && args.includes("--confirmed") && planUnanswered)
+		return `${NEEDS_OPERATOR} Approve? — no operator message since the plan was written — the operator has not seen it: ask Approve? in chat (dev-flow mirrors it to Jira), stop, and run flow approve --confirmed only on their reply. A --note is not an answer, and the request that opened the session does not cover a plan written after it. This refusal is the guard working, not a bug to retry around`;
 	const asked = ledger.asked.get(key);
 	// asked in chat before the gate asked: an operator message after the chat question answers it
 	const chat = ledger.chatAsked.get(key);
