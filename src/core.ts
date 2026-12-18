@@ -2654,16 +2654,38 @@ export function ensureReflectIds(text: string, archive = ""): string {
 /** Parse `r42`, `42`, `r3,r7` into ids; NaN marks a token that is not one. */
 export const parseRowIds = (arg: string): number[] => [...new Set(String(arg ?? "").split(",").map((p) => p.trim()).filter(Boolean).map((p) => (/^r?\d+$/i.test(p) ? Number(p.replace(/^r/i, "")) : Number.NaN)))];
 
-/** How many times a row was reported: the filing, plus each `· seen again` a recurrence appended. */
-export const rowOccurrences = (line: string): number => 1 + (line.match(/ · seen again /g)?.length ?? 0);
+/** Older recurrences folded into a count: ` · seen <n>× earlier (first <stamp>)`. */
+const SEEN_FOLDED = / · seen (\d+)× earlier \(first ([^)]*)\)/;
+/** The newest recurrences a row keeps word for word; older ones fold into the count. */
+const SEEN_KEEP = 2;
+/** A recurrence's evidence is clipped to this: the row is a pointer to the transcript, not a copy of it. */
+const SEEN_NOTE_MAX = 300;
+
+/** How many times a row was reported: the filing, the folded count, plus each `· seen again` still written out. */
+export const rowOccurrences = (line: string): number => 1 + Number(SEEN_FOLDED.exec(line)?.[1] ?? 0) + (line.match(/ · seen again /g)?.length ?? 0);
 
 /** A recurrence: append ` · seen again <stamp>[: evidence]` to open row `id` — the count, not a new row, ranks it.
- *  null when no open row has that id. */
+ *  Only the newest SEEN_KEEP notes stay written out, each clipped; older ones fold into ` · seen <n>× earlier
+ *  (first <stamp>)`. Appending forever made single rows 8 KB (lettuce's queue reached 142 KB), and every
+ *  reflect worker reads the whole queue. null when no open row has that id. */
 export function reflectSame(text: string, id: number, stamp: string, evidence = ""): string | null {
 	const row = reflectRow(text, id);
 	if (!row?.open) return null;
 	const lines = text.split("\n");
-	lines[row.index] = `${lines[row.index].trimEnd()} · seen again ${stamp}${evidence.trim() ? `: ${evidence.trim()}` : ""}`;
+	const [headRaw, ...notes] = lines[row.index].trimEnd().split(" · seen again ");
+	const ev = evidence.trim();
+	notes.push(`${stamp}${ev ? `: ${ev.length > SEEN_NOTE_MAX ? `${ev.slice(0, SEEN_NOTE_MAX).trimEnd()}…` : ev}` : ""}`);
+	const folded = SEEN_FOLDED.exec(headRaw);
+	let head = headRaw.replace(SEEN_FOLDED, "");
+	let n = Number(folded?.[1] ?? 0);
+	let first = folded?.[2];
+	if (notes.length > SEEN_KEEP) {
+		const old = notes.splice(0, notes.length - SEEN_KEEP);
+		first ??= old[0].split(":")[0].trim();
+		n += old.length;
+	}
+	if (n) head += ` · seen ${n}× earlier (first ${first})`;
+	lines[row.index] = [head, ...notes].join(" · seen again ");
 	return lines.join("\n");
 }
 

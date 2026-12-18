@@ -1448,6 +1448,16 @@ test("reflection ids: assigned once, never reused, addressed by id whatever move
 	assert.match(seen, /open one — s 2026-01-02 · seen again 2026-02-01 f2: w\.jsonl:40/);
 	assert.equal(reflectItems(seen)[0].hits, 2);
 	assert.equal(reflectItems(seen)[0].body, "open one", "a recurrence does not change what the row is compared on");
+	// older recurrences fold into a count; the newest two stay written out, each clipped
+	let many = seen;
+	for (let d = 2; d <= 6; d++) many = reflectSame(many, 9, `2026-02-0${d} f${d}`, d === 6 ? "x".repeat(900) : `w.jsonl:${d}`)!;
+	const row = many.split("\n").find((l) => l.includes("[r9]"))!;
+	assert.match(row, /open one — s 2026-01-02 · seen 4× earlier \(first 2026-02-01 f2\) · seen again 2026-02-05 f5: w\.jsonl:5 · seen again 2026-02-06 f6: x{300}…$/);
+	assert.equal(reflectItems(many)[0].hits, 7, "the filing, four folded, two written out");
+	assert.equal(reflectItems(many)[0].body, "open one");
+	const more = reflectSame(many, 9, "2026-02-07 f7")!;
+	assert.match(more, /seen 5× earlier \(first 2026-02-01 f2\) · seen again 2026-02-06 f6: x{300}… · seen again 2026-02-07 f7$/m);
+	assert.equal(reflectItems(more)[0].hits, 8);
 	const reopened = reflectReopen(withIds, 8, "2026-02-02 f3", "it came back")!;
 	assert.match(reopened, /- \[ \] \[r8\] closed one — s 2026-01-01 · reopened 2026-02-02 f3: it came back \(was fixed: v1\)/);
 	assert.equal(reflectReopen(withIds, 9, "x", "y"), null, "an open row is not reopened");
