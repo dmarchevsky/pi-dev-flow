@@ -4,6 +4,8 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.120.1] - 2026-12-18
+
 ### Fixed
 - **A feature PR is titled after the feature, not its last commit.** `flow release` titled the PR with the
   newest commit subject. On a 42-commit feature branch that was a small docs cleanup, so the PR for a whole
