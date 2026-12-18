@@ -8,7 +8,7 @@ import { buildConfig } from "./util/config.ts";
 import { mdToConfig, parseProjectMd } from "../src/projectmd.ts";
 import { commandish, splitLine } from "../src/present.ts";
 import { MIN_PLAN, spec } from "./helpers/spec.ts";
-import { workerHomeSlug,
+import { selfKillPattern, SELF_KILL_NOTE, workerHomeSlug,
 	applyAnswer,
 	deployScope,
 	parsePlanVerify,
@@ -2439,3 +2439,19 @@ test("buildWorkerBrief names the worker's own tools and its stop-and-write minut
 	assert.match(b, /Budget: 30 min, wall clock\. Stop investigating by about minute 18 and write the REPORT/);
 	assert.doesNotMatch(buildWorkerBrief(base), /Your tools are exactly|Budget:/, "nothing said when nothing is known");
 });
+
+test("selfKillPattern: a pattern kill whose pattern is in the shell's own command line (17 exit-143s, Dec 15–18)", () => {
+	for (const c of [
+		`pkill -f 'release/llmherd' ; sleep 2; pgrep -a llmherd`,
+		`pkill -f "[t]enant-walk" ; sleep 1; ss -ltn | grep 8081`,
+		`pgrep -f "llmherd -c .* --port 8092" | xargs -r kill; sleep 1`,
+		`for p in $(pgrep -f "port 8081"); do kill $p; done`,
+		`kill $(pgrep -f "tmp.K4yBOORATh/appconf.yaml") 2>/dev/null`,
+		`pkill -9 -f scheduler_load_hour`,
+	])
+		assert.ok(selfKillPattern(c), c);
+	for (const c of [`pgrep -af llmherd`, `kill 3500813`, `pkill llmherd`, `fuser -k 8081/tcp`, `pgrep -f llmherd`, `git log --format=%f`])
+		assert.ok(!selfKillPattern(c), c);
+	assert.match(SELF_KILL_NOTE, /fuser -k <port>\/tcp/);
+});
+

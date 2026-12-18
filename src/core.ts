@@ -2359,6 +2359,19 @@ export function inScratchDir(abs: string, repoRoot?: string | null): boolean {
 	return real === tmp || real.startsWith(tmp + path.sep);
 }
 
+/** A shell command that kills processes by a pattern matched against whole command lines (`pkill -f`, `pgrep -f …
+ *  | xargs kill`, `kill $(pgrep -f …)`). The pattern sits in this very `bash -c` command line too, so the shell
+ *  matches it and kills itself: exit 143, the rest of the command never ran (17 times Dec 15–18, mostly while
+ *  restarting a review instance, which then stayed down). */
+export function selfKillPattern(command: string): boolean {
+	if (/\bpkill\b[^;|&\n]*\s-[a-zA-Z]*f\b/.test(command)) return true;
+	if (/\bpgrep\b[^;|&\n]*\s-[a-zA-Z]*f\b/.test(command) && /\bkill\b/.test(command.replace(/\bpkill\b/g, ""))) return true;
+	return /\bkillall\b[^;|&\n]*\s-[a-zA-Z]*r\b/.test(command);
+}
+
+/** Appended to a bash result that died with 143 after a pattern kill (selfKillPattern). */
+export const SELF_KILL_NOTE = "[dev-flow] exit 143: this shell killed itself — pkill -f / pgrep -f matched its own bash -c command line (the pattern is in it), so nothing after the kill ran. Stop a process by its port (fuser -k <port>/tcp) or by a pid you saved when you started it (echo $! > <pidfile>; kill \"$(cat <pidfile>)\"), then run the rest again.";
+
 /** The feature a flow_stage worker works for: the one whose worktree holds the worker's cwd (a worker is spawned
  *  there, and never binds). Its writes are then judged as that feature's: the brief names `.dev-flow/<slug>/tmp/`
  *  as scratch and the skill says to tick `plan/tasks.md`, and twelve worker writes (Dec 15–18) were refused there

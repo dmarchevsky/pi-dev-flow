@@ -5088,6 +5088,22 @@ test("the next hint after a release names the open release-stage items, and fini
 	assert.match(done.content[0].text, /feature tailn done/, done.content[0].text);
 });
 
+test("a bash call that pattern-killed its own shell (exit 143) says so in its result", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	await pi.tools.flow.execute("id", { args: ["init", "--write", "# dev-flow\n"] }, undefined, undefined, ctx);
+	const guard = pi.handlers.tool_call[0];
+	const result = pi.handlers.tool_result[0];
+	const died = { content: [{ type: "text", text: "(no output)\n\nCommand exited with code 143" }], isError: true };
+	await guard({ toolName: "bash", toolCallId: "k1", input: { command: `pkill -f "port 8081"; sleep 1; ./serve --port 8081 &`, timeout: 60 } }, ctx);
+	const r = (await result({ ...died, toolCallId: "k1" })) as { content: { text: string }[] } | undefined;
+	assert.match(r?.content.at(-1)?.text ?? "", /exit 143: this shell killed itself — pkill -f/);
+	// any other bash call that exits 143 is left alone
+	await guard({ toolName: "bash", toolCallId: "k2", input: { command: "kill 4242; ./serve", timeout: 60 } }, ctx);
+	assert.equal(await result({ ...died, toolCallId: "k2" }), undefined);
+});
+
 /** A gh stand-in for the publish path, backed by files under GH_STATE: PRs it "opened", a script of check
  *  results (one row set per poll, the last repeats), and a real merge into the bare origin. Anything it was
  *  not written for exits 97 — no test reaches the real gh. */
