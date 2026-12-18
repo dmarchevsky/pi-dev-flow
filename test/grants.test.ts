@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { grantCheck, grantNoteChatAsk, grantRecord, isFriction, lastOperatorText, namesDrop, namesIssueCreate, namesReleaseCall, newGrantLedger, operatorMessageCount, type RefusalStreak } from "../src/runtime/grants.ts";
+import { grantCheck, grantNoteChatAsk, grantRecord, isFriction, lastOperatorText, namesDrop, namesIssueCreate, namesReleaseCall, newGrantLedger, operatorMessageCount, planUnansweredSince, type RefusalStreak } from "../src/runtime/grants.ts";
 
 const user = { type: "message", message: { role: "user" } };
 const agent = { type: "message", message: { role: "assistant" } };
@@ -181,4 +181,43 @@ test("an operator who asked for the issue has answered Create Jira issue? — on
 	assert.match(grantCheck(["jira", "link", "OLM-1", "--confirmed"], "s", 5, l, "Create a bug") ?? "", /^NEEDS-OPERATOR/, "only create takes it");
 	assert.ok(namesIssueCreate("file a ticket for it") && namesIssueCreate("open an issue") && namesIssueCreate("create jira"));
 	assert.ok(!namesIssueCreate("add tests for the bug") && !namesIssueCreate("the issue is in auto.rs") && !namesIssueCreate("go") && !namesIssueCreate(null));
+});
+
+// LET-48: the agent wrote its plan, never asked Approve?, and ran approve --confirmed on an answer nobody gave
+const call = (name: string, args: Record<string, unknown>) => ({ type: "message", message: { role: "assistant", content: [{ type: "toolCall", name, arguments: args }] } });
+const planWrite = call("write", { path: "/r/.dev-flow/let-48/plan/proposal.md", content: "x" });
+const flowStart = call("flow", { args: ["start", "let-48", "--jira=LET-48"] });
+
+test("approve --confirmed with no operator message since the plan was written is refused (LET-48)", () => {
+	const branch = [user, flowStart, planWrite, call("flow", { args: ["spec", "check"] })];
+	assert.equal(planUnansweredSince(branch), true);
+	const why = grantCheck(["approve", "--confirmed", "--yolo", "--version=patch", "--note=Operator answered via Jira"], "s", 1, newGrantLedger(), null, planUnansweredSince(branch));
+	assert.match(why ?? "", /^NEEDS-OPERATOR Approve\? — no operator message since the plan was written/);
+	assert.match(why ?? "", /A --note is not an answer/);
+});
+
+test("an operator message after the plan (chat or a Jira-relayed answer) answers Approve?", () => {
+	const branch = [user, flowStart, planWrite, agent, user];
+	assert.equal(planUnansweredSince(branch), false);
+	assert.equal(grantCheck(["approve", "--confirmed", "--version=patch"], "s", 2, newGrantLedger(), "approve patch", planUnansweredSince(branch)), null);
+});
+
+test("a plan fixed after the operator's answer keeps that answer (gh#338)", () => {
+	const branch = [user, flowStart, planWrite, user, call("edit", { path: ".dev-flow/let-48/plan/tasks.md", edits: [] })];
+	assert.equal(planUnansweredSince(branch), false);
+});
+
+test("flow use is a baseline too; a branch with no start or use is not judged", () => {
+	assert.equal(planUnansweredSince([user, call("flow", { args: ["use", "x"] }), planWrite]), true);
+	assert.equal(planUnansweredSince([user, call("flow", { args: ["use", "x"] }), planWrite, user]), false);
+	assert.equal(planUnansweredSince([user, planWrite]), false);
+	assert.equal(planUnansweredSince(null), false);
+	assert.equal(grantCheck(["approve"], "s", 1, newGrantLedger(), null, true), null, "a bare approve only asks");
+});
+
+test("an answer to a flow proposed in chat stays an answer: start then approve with no plan written since", () => {
+	// seen five times: "Approve docs, yolo" → flow start fold-playbook --docs → flow approve --confirmed --yolo
+	assert.equal(planUnansweredSince([user, agent, user, flowStart, call("flow", { args: ["status"] })]), false);
+	// "yolo" → a re-start that only switches mode (--ui) → mockups → approve: the first start is the baseline
+	assert.equal(planUnansweredSince([user, flowStart, planWrite, user, call("flow", { args: ["start", "let-48", "--ui"] }), planWrite]), false);
 });

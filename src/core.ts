@@ -41,7 +41,7 @@ export interface FlowState {
 	createdAt: string;
 	approvals: Record<string, string>;
 	checks: Record<string, Check>;
-	confirmations?: Record<string, { hash: string; at: string }>;
+	confirmations?: Record<string, { hash: string; at: string; note?: string }>;
 	patch?: boolean; // chore release: no plan document, all gates intact
 	docs?: boolean; // docs-only release: no plan document, no tier-1 checks; worktree discipline and the full release stay
 	flowVersion?: string; // dev-flow build that started the feature (stamped at start, shown by status)
@@ -2050,8 +2050,10 @@ export function branchCreateInvocation(command: string): string | null {
 export function worktreeWorkGuard(o: { subs: string[]; command: string; branch: string; home: { slug: string; branch: string; released: boolean; wt: string } }): string | null {
 	const { subs, home } = o;
 	const newFlow = `follow-up work is its own flow: flow start <new-slug> (--patch for a small fix) — it gets a worktree, plan, checks, review and Verified? of its own`;
-	const created = subs.includes("branch") ? branchCreateInvocation(o.command) : null;
-	if (created) return `a feature worktree stays on its own branch — not creating ${created} in ${home.wt}; ${newFlow}`;
+	// `git branch <name>` only makes a ref: the worktree stays on its feature branch, and a commit or merge on any
+	// other branch is refused below. A safety ref before a risky merge (`git branch backup/pre-rebase`) was refused
+	// as a side branch, and the merge then ran with no backup. A branch the worktree switches to is still refused
+	// where the checkout is judged (`checkout -b` / `switch -c`).
 	const writes = subs.includes("commit") || subs.includes("merge") || subs.includes("cherry-pick") || subs.includes("revert");
 	if (!writes) return null;
 	if (o.branch && home.branch && o.branch !== home.branch)
@@ -2359,6 +2361,28 @@ export function inScratchDir(abs: string, repoRoot?: string | null): boolean {
 	return real === tmp || real.startsWith(tmp + path.sep);
 }
 
+/** A shell command that kills processes by a pattern matched against whole command lines (`pkill -f`, `pgrep -f …
+ *  | xargs kill`, `kill $(pgrep -f …)`). The pattern sits in this very `bash -c` command line too, so the shell
+ *  matches it and kills itself: exit 143, the rest of the command never ran (17 times Dec 15–18, mostly while
+ *  restarting a review instance, which then stayed down). */
+export function selfKillPattern(command: string): boolean {
+	if (/\bpkill\b[^;|&\n]*\s-[a-zA-Z]*f\b/.test(command)) return true;
+	if (/\bpgrep\b[^;|&\n]*\s-[a-zA-Z]*f\b/.test(command) && /\bkill\b/.test(command.replace(/\bpkill\b/g, ""))) return true;
+	return /\bkillall\b[^;|&\n]*\s-[a-zA-Z]*r\b/.test(command);
+}
+
+/** Appended to a bash result that died with 143 after a pattern kill (selfKillPattern). */
+export const SELF_KILL_NOTE = "[dev-flow] exit 143: this shell killed itself — pkill -f / pgrep -f matched its own bash -c command line (the pattern is in it), so nothing after the kill ran. Stop a process by its port (fuser -k <port>/tcp) or by a pid you saved when you started it (echo $! > <pidfile>; kill \"$(cat <pidfile>)\"), then run the rest again.";
+
+/** The feature a flow_stage worker works for: the one whose worktree holds the worker's cwd (a worker is spawned
+ *  there, and never binds). Its writes are then judged as that feature's: the brief names `.dev-flow/<slug>/tmp/`
+ *  as scratch and the skill says to tick `plan/tasks.md`, and twelve worker writes (Dec 15–18) were refused there
+ *  as an unbound session's. Null when the cwd is in no feature's worktree. */
+export function workerHomeSlug(cwd: string, features: FeatureRef[]): string | null {
+	const at = realAbs(cwd);
+	return features.find((f) => within(at, f.worktreeAbs ? realAbs(f.worktreeAbs) : null))?.state.slug ?? null;
+}
+
 /**
  * Write guard with per-path attribution: writes inside a worktree are judged by that
  * worktree's own feature; main-checkout writes are judged by the session's bound feature
@@ -2630,16 +2654,38 @@ export function ensureReflectIds(text: string, archive = ""): string {
 /** Parse `r42`, `42`, `r3,r7` into ids; NaN marks a token that is not one. */
 export const parseRowIds = (arg: string): number[] => [...new Set(String(arg ?? "").split(",").map((p) => p.trim()).filter(Boolean).map((p) => (/^r?\d+$/i.test(p) ? Number(p.replace(/^r/i, "")) : Number.NaN)))];
 
-/** How many times a row was reported: the filing, plus each `· seen again` a recurrence appended. */
-export const rowOccurrences = (line: string): number => 1 + (line.match(/ · seen again /g)?.length ?? 0);
+/** Older recurrences folded into a count: ` · seen <n>× earlier (first <stamp>)`. */
+const SEEN_FOLDED = / · seen (\d+)× earlier \(first ([^)]*)\)/;
+/** The newest recurrences a row keeps word for word; older ones fold into the count. */
+const SEEN_KEEP = 2;
+/** A recurrence's evidence is clipped to this: the row is a pointer to the transcript, not a copy of it. */
+const SEEN_NOTE_MAX = 300;
+
+/** How many times a row was reported: the filing, the folded count, plus each `· seen again` still written out. */
+export const rowOccurrences = (line: string): number => 1 + Number(SEEN_FOLDED.exec(line)?.[1] ?? 0) + (line.match(/ · seen again /g)?.length ?? 0);
 
 /** A recurrence: append ` · seen again <stamp>[: evidence]` to open row `id` — the count, not a new row, ranks it.
- *  null when no open row has that id. */
+ *  Only the newest SEEN_KEEP notes stay written out, each clipped; older ones fold into ` · seen <n>× earlier
+ *  (first <stamp>)`. Appending forever made single rows 8 KB (lettuce's queue reached 142 KB), and every
+ *  reflect worker reads the whole queue. null when no open row has that id. */
 export function reflectSame(text: string, id: number, stamp: string, evidence = ""): string | null {
 	const row = reflectRow(text, id);
 	if (!row?.open) return null;
 	const lines = text.split("\n");
-	lines[row.index] = `${lines[row.index].trimEnd()} · seen again ${stamp}${evidence.trim() ? `: ${evidence.trim()}` : ""}`;
+	const [headRaw, ...notes] = lines[row.index].trimEnd().split(" · seen again ");
+	const ev = evidence.trim();
+	notes.push(`${stamp}${ev ? `: ${ev.length > SEEN_NOTE_MAX ? `${ev.slice(0, SEEN_NOTE_MAX).trimEnd()}…` : ev}` : ""}`);
+	const folded = SEEN_FOLDED.exec(headRaw);
+	let head = headRaw.replace(SEEN_FOLDED, "");
+	let n = Number(folded?.[1] ?? 0);
+	let first = folded?.[2];
+	if (notes.length > SEEN_KEEP) {
+		const old = notes.splice(0, notes.length - SEEN_KEEP);
+		first ??= old[0].split(":")[0].trim();
+		n += old.length;
+	}
+	if (n) head += ` · seen ${n}× earlier (first ${first})`;
+	lines[row.index] = [head, ...notes].join(" · seen again ");
 	return lines.join("\n");
 }
 
@@ -2870,9 +2916,14 @@ export function guessReflectSections(note: string): ReflectGuess {
 /** How a plugin note is filed: never into reflections.md — search the upstream tracker, then open an
  *  issue whose body ends in the `— reflection from` tail the fold matches on. dev-flow runs nothing
  *  itself; the agent runs these on the operator's fold answer. */
+/** A plugin note's upstream issue title: the note's body, one line. */
+export const pluginIssueTitle = (note: string): string => reflectionBody(note).replace(/"/g, "'").replace(/\s+/g, " ").slice(0, 200);
+/** The line an upstream issue body ends with: where the note came from. */
+export const pluginIssueTail = (slug: string | null, date: string): string => `— reflection from ${slug ? `${slug} ` : ""}${date}`;
+
 export function pluginIssueRecipe(note: string, upstream: string, slug: string | null, date: string): string[] {
-	const title = reflectionBody(note).replace(/"/g, "'");
-	const tail = `— reflection from ${slug ? `${slug} ` : ""}${date}`;
+	const title = pluginIssueTitle(note);
+	const tail = pluginIssueTail(slug, date);
 	if (!upstream)
 		return [
 			`plugin note — not written to reflections.md (dev-flow feedback is filed upstream, never kept in a project): "${title}"`,
@@ -3376,6 +3427,10 @@ function stageHint(state: FlowState, cfg: Config): string {
 		}
 		case "release":
 			if (state.approvals.release && state.finishStopped) return `release recorded, finish stopped (${state.finishStopped.reason}) — fix that, then run flow finish again; it picks up where it stopped`;
+			// twelve of twelve releases (Dec 15–18) ran finish "right away" over open release-stage items and were stopped
+			// once for them: name the items here, and the --note that reports them lets finish go straight on
+			if (state.approvals.release && checklistPending(cfg, state, "release") && cfg.release.finish !== "always")
+				return `release recorded — the release-stage checklist is work to do now, from ${cfg.defaultBranch} (the main checkout, not the worktree): ${applicableItems(cfg, state, "release").map((i) => `"${i.text}"`).join(" | ")}. Do each item (commit and push any release chores with DEV_FLOW_ALLOW_MAIN=1 for the pre-commit hook), then run flow finish --note="<what each item showed>" — no question to ask: it runs the closing reflection, files its suggestions and closes out`;
 			if (state.approvals.release) return `release recorded — commit and push any release chores in the main checkout (DEV_FLOW_ALLOW_MAIN=1 for the pre-commit hook), then run flow finish right away — do not ask Finish? first: it runs the closing reflection, files its suggestions and closes out, and asks only when something is left open`;
 			if (state.publish) return `flow release publishes (push, PR, CI wait, merge${state.noVersion ? "" : ", tag"}) and records the release — re-run it after a "publish stopped" or "publish waiting" result; then flow finish`;
 			return `publish: push the branch, open the PR, merge once CI is green (gh pr checks <n> --watch)${mergeHintFor(cfg)}${state.noVersion ? " — unversioned: no bump, no tag" : ", push the annotated tag"}; then flow finish records the release and closes out`;
@@ -3918,6 +3973,8 @@ export function buildReflectBrief(o: ReflectBriefInput): string {
 		...(digests
 			? [`- **Start here — digests already built for you** (operator messages, flow calls and answers, tool errors, guard refusals, repeated commands; each row tagged L<n> = its line in the raw JSONL). Read these in full; open a raw entry only when a row needs context (sed -n '<n>p' <file> | jq .). Do not re-dump the raw transcripts:\n${digests}`]
 			: ["- Transcripts are pi JSONL, one entry per line (type session / message / custom …; messages carry role, content, tool calls and tool results). Skim with jq or grep — e.g. jq -c 'select(.type==\"message\")' <file> — for tool errors, guard or gate refusals, NEEDS-OPERATOR, retries, repeated commands, operator corrections; then read the surrounding entries."]),
+		// six closing reviews (Dec 15–18) filed "released but never finished" over the very finish call running them
+		"- The driver's last flow call (flow finish, or flow_stage) is the one running you: its result is not in the transcript yet, by design. Never report that call as unanswered, unprocessed or the flow as \"released but never finished\" — the call finishes after your REPORT.",
 		`- This project's playbook: ${o.projectMd}`,
 		`- This project's reflection queue: ${o.reflectionsFile} — open items:\n${open}`,
 		`- dev-flow ${o.version ?? "(version unknown)"}; upstream repo: ${up}${o.selfRepo ? " — this checkout IS dev-flow, so plugin findings are this project's code findings" : ""}`,

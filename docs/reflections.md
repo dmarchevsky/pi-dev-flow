@@ -47,8 +47,18 @@ Finish files the reviewer's own recommendation for each finding, without asking:
 note (or counts a recurrence on the note it duplicates), a drop records nothing. The output lists
 each one with how to undo it (`flow reflect done <id> "dropped"`, or `flow reflect --playbook|--code
 "<note>"` to keep a drop). A plugin finding outside the dev-flow repo is an upstream issue, which is
-public, so it's named for you to file and never filed by the gate. Set `finish = always` in
-`## release` to answer fold/drop yourself, for example `fold 1,3 drop 2`.
+public, so by default it's named for you to file. To have finish file it for you, opt in once for
+all your projects in `~/.pi/agent/dev-flow/settings.json`:
+
+```json
+{ "pluginFeedback": "file" }
+```
+
+Finish then searches the dev-flow repo's issues (open and closed) for the same title and either
+names the issue that already covers it or runs `gh issue create` with the finding, why it
+matters and its evidence, and prints the new issue's link. If gh is missing or not logged in, it
+falls back to naming the finding for you. `DEV_FLOW_PLUGIN_FEEDBACK=ask|file` overrides the file.
+Set `finish = always` in `## release` to answer fold/drop yourself, for example `fold 1,3 drop 2`.
 
 The review is skipped when the flow ran into no friction: no guard block, no gate refusing for a
 process reason (wrong stage, a missing plan, a proof that doesn't hold), no gate refusing twice in a

@@ -8,7 +8,7 @@ import { buildConfig } from "./util/config.ts";
 import { mdToConfig, parseProjectMd } from "../src/projectmd.ts";
 import { commandish, splitLine } from "../src/present.ts";
 import { MIN_PLAN, spec } from "./helpers/spec.ts";
-import {
+import { selfKillPattern, SELF_KILL_NOTE, workerHomeSlug,
 	applyAnswer,
 	deployScope,
 	parsePlanVerify,
@@ -562,6 +562,22 @@ test("reflectionRoutes route from the section an item is filed under, not from i
 	const foreign = investigationBrief("the gate prompt asks twice", false).join(" ");
 	assert.match(foreign, /dev-flow feedback \("gate" names dev-flow itself\) — an upstream issue, not a local row/);
 	assert.match(foreign, /flow reflect --plugin/);
+});
+
+test("a flow_stage worker writes as the feature whose worktree it runs in: its tmp scratch and plan/tasks.md", () => {
+	const df = "/repo/.dev-flow";
+	const impl = { ...newState("b", false), stage: "implement" as const, worktree: ".dev-flow/b/worktree" };
+	const other = { ...newState("c", false), stage: "implement" as const, worktree: ".dev-flow/c/worktree" };
+	const feats = [{ state: impl, worktreeAbs: "/repo/.dev-flow/b/worktree" }, { state: other, worktreeAbs: "/repo/.dev-flow/c/worktree" }];
+	assert.equal(workerHomeSlug("/repo/.dev-flow/b/worktree/src", feats), "b");
+	assert.equal(workerHomeSlug("/repo", feats), null);
+	// unbound, the Dec 15–18 refusals
+	assert.match(writeGuard({ abs: "/repo/.dev-flow/b/tmp/rename.py", dfDir: df, features: feats, boundSlug: null }) ?? "", /unbound session may write only/);
+	const slug = workerHomeSlug("/repo/.dev-flow/b/worktree", feats);
+	assert.equal(writeGuard({ abs: "/repo/.dev-flow/b/tmp/rename.py", dfDir: df, features: feats, boundSlug: slug }), null);
+	assert.equal(writeGuard({ abs: "/repo/.dev-flow/b/plan/tasks.md", dfDir: df, features: feats, boundSlug: slug }), null);
+	assert.ok(writeGuard({ abs: "/repo/.dev-flow/c/plan/tasks.md", dfDir: df, features: feats, boundSlug: slug }), "another feature's plan stays refused");
+	assert.ok(writeGuard({ abs: "/repo/.dev-flow/b/state.json", dfDir: df, features: feats, boundSlug: slug }), "state.json stays dev-flow's");
 });
 
 test("writeGuard: path attribution + session binding rules", () => {
@@ -1148,6 +1164,7 @@ test("buildReflectBrief: transcripts, queue, upstream dedupe and the row contrac
 	assert.match(brief, /no gh issue create/);
 	assert.match(brief, /F<n> \| fold\|drop \| docs\|code\|plugin/);
 	assert.match(brief, /O<id> \| still-open\|fixed\|recurred/);
+	assert.match(brief, /last flow call \(flow finish, or flow_stage\) is the one running you: its result is not in the transcript yet/, "the review never reports its own finish call as missing");
 	const self = buildReflectBrief({ slug: "s", root: "/r", today: "d", driverFile: null, children: [], reflectionsFile: "f", items: [], projectMd: "p", version: null, upstream: "", selfRepo: true, note: "" });
 	assert.match(self, /not file-backed/);
 	assert.match(self, /no flow_stage worker ran/);
@@ -1431,6 +1448,16 @@ test("reflection ids: assigned once, never reused, addressed by id whatever move
 	assert.match(seen, /open one — s 2026-01-02 · seen again 2026-02-01 f2: w\.jsonl:40/);
 	assert.equal(reflectItems(seen)[0].hits, 2);
 	assert.equal(reflectItems(seen)[0].body, "open one", "a recurrence does not change what the row is compared on");
+	// older recurrences fold into a count; the newest two stay written out, each clipped
+	let many = seen;
+	for (let d = 2; d <= 6; d++) many = reflectSame(many, 9, `2026-02-0${d} f${d}`, d === 6 ? "x".repeat(900) : `w.jsonl:${d}`)!;
+	const row = many.split("\n").find((l) => l.includes("[r9]"))!;
+	assert.match(row, /open one — s 2026-01-02 · seen 4× earlier \(first 2026-02-01 f2\) · seen again 2026-02-05 f5: w\.jsonl:5 · seen again 2026-02-06 f6: x{300}…$/);
+	assert.equal(reflectItems(many)[0].hits, 7, "the filing, four folded, two written out");
+	assert.equal(reflectItems(many)[0].body, "open one");
+	const more = reflectSame(many, 9, "2026-02-07 f7")!;
+	assert.match(more, /seen 5× earlier \(first 2026-02-01 f2\) · seen again 2026-02-06 f6: x{300}… · seen again 2026-02-07 f7$/m);
+	assert.equal(reflectItems(more)[0].hits, 8);
 	const reopened = reflectReopen(withIds, 8, "2026-02-02 f3", "it came back")!;
 	assert.match(reopened, /- \[ \] \[r8\] closed one — s 2026-01-01 · reopened 2026-02-02 f3: it came back \(was fixed: v1\)/);
 	assert.equal(reflectReopen(withIds, 9, "x", "y"), null, "an open row is not reopened");
@@ -2422,3 +2449,19 @@ test("buildWorkerBrief names the worker's own tools and its stop-and-write minut
 	assert.match(b, /Budget: 30 min, wall clock\. Stop investigating by about minute 18 and write the REPORT/);
 	assert.doesNotMatch(buildWorkerBrief(base), /Your tools are exactly|Budget:/, "nothing said when nothing is known");
 });
+
+test("selfKillPattern: a pattern kill whose pattern is in the shell's own command line (17 exit-143s, Dec 15–18)", () => {
+	for (const c of [
+		`pkill -f 'release/llmherd' ; sleep 2; pgrep -a llmherd`,
+		`pkill -f "[t]enant-walk" ; sleep 1; ss -ltn | grep 8081`,
+		`pgrep -f "llmherd -c .* --port 8092" | xargs -r kill; sleep 1`,
+		`for p in $(pgrep -f "port 8081"); do kill $p; done`,
+		`kill $(pgrep -f "tmp.K4yBOORATh/appconf.yaml") 2>/dev/null`,
+		`pkill -9 -f scheduler_load_hour`,
+	])
+		assert.ok(selfKillPattern(c), c);
+	for (const c of [`pgrep -af llmherd`, `kill 3500813`, `pkill llmherd`, `fuser -k 8081/tcp`, `pgrep -f llmherd`, `git log --format=%f`])
+		assert.ok(!selfKillPattern(c), c);
+	assert.match(SELF_KILL_NOTE, /fuser -k <port>\/tcp/);
+});
+

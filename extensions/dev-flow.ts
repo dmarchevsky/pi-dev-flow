@@ -24,7 +24,7 @@ import path from "node:path";
 import { Type } from "typebox";
 import { compact, defineTool, isToolCallEventType, type AgentSession, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type ExtensionAPI, type ToolCallEvent, type ToolCallEventResult, type TurnEndEvent, type TurnEndEventResult } from "@earendil-works/pi-coding-agent";
-import { openspecBashGuard, openspecSetupGuard, openspecWriteGuard, ALLOW_REWRITE, OPERATOR_CONFIRMED, confirmedPrefix, guardConfirmVerdict, type GuardAsk, applicableItems, openItemsNote, bashFlowGuard, checklistPending, checkoutInvocation, claimBlocks, featureBranchPrefix, FLOW_SHELL_HINT, flowShellInvocation, forcePushInvocation, freshenChecks, gitInvocation, guardBash, guardPath, mergeStyleInvocation, parsePushRefs, playbookTamper, playbookOnlyChange, pluginVersion, reflectionNudges, buildReflectBrief, parseReflectReport, renderReflectFindings, childSessionFiles, workerSteer, workerSteerAt, recoverReflectRows, assistantTexts, WORKER_SALVAGE, WORKER_SALVAGE_MS, WORKER_NUDGE_READONLY, stageReference, needsOperator, NEEDS_OPERATOR, nextHint, roadmapOpenCount, shouldTakeOverCompaction, stripFlowTail, CORE_IN_SUMMARY, stageGuidance, stateTamper, statusFor, sq, featureTmpDir, compactionStateBlock, withTmpDir, widgetLines, chipLabel, finishOwed, writeGuard, buildWorkerBrief, clampBudgetMin, parseWorkerReport, workerTurnError, hollowStop, hollowStopNote, workerOpError, WORKER_NUDGE, WORKER_NUDGES, releaseOrderInvocation, worktreeWorkGuard, flowArgsShapeError, type WorkerOp, type FlowState, type PushRef } from "../src/core.ts";
+import { openspecBashGuard, openspecSetupGuard, openspecWriteGuard, ALLOW_REWRITE, OPERATOR_CONFIRMED, confirmedPrefix, guardConfirmVerdict, type GuardAsk, applicableItems, openItemsNote, bashFlowGuard, checklistPending, checkoutInvocation, claimBlocks, featureBranchPrefix, FLOW_SHELL_HINT, flowShellInvocation, forcePushInvocation, freshenChecks, gitInvocation, guardBash, guardPath, mergeStyleInvocation, parsePushRefs, playbookTamper, playbookOnlyChange, pluginVersion, reflectionNudges, buildReflectBrief, parseReflectReport, renderReflectFindings, childSessionFiles, workerSteer, workerSteerAt, recoverReflectRows, assistantTexts, WORKER_SALVAGE, WORKER_SALVAGE_MS, WORKER_NUDGE_READONLY, stageReference, needsOperator, NEEDS_OPERATOR, nextHint, roadmapOpenCount, shouldTakeOverCompaction, stripFlowTail, CORE_IN_SUMMARY, stageGuidance, stateTamper, statusFor, sq, featureTmpDir, compactionStateBlock, withTmpDir, widgetLines, chipLabel, finishOwed, writeGuard, buildWorkerBrief, clampBudgetMin, parseWorkerReport, workerTurnError, hollowStop, hollowStopNote, workerOpError, WORKER_NUDGE, WORKER_NUDGES, releaseOrderInvocation, worktreeWorkGuard, workerHomeSlug, selfKillPattern, SELF_KILL_NOTE, flowArgsShapeError, type WorkerOp, type FlowState, type PushRef } from "../src/core.ts";
 import { loadProject } from "../src/projectmd.ts";
 import { bashTimeout, requireTimeout, timeoutClass } from "../src/timeouts.ts";
 import { AGENT_MARK, operatorCommandAsks, operatorCommandCorrection, viewHeader, askLine, type GateView } from "../src/present.ts";
@@ -42,7 +42,7 @@ import { mirrorClosingMessage, disarmWatch, jiraSeams, resetJiraClients } from "
 import { bearer, loadCreds, normSite, saveCreds } from "../src/jira/creds.ts";
 import { JiraClient, MCP_URL } from "../src/jira/client.ts";
 import type { Relay } from "../src/jira/sync.ts";
-import { grantCheck, grantNoteChatAsk, grantRecord, isFriction, lastOperatorText, newGrantLedger, operatorMessageCount, operatorWords, type RefusalStreak } from "../src/runtime/grants.ts";
+import { grantCheck, grantNoteChatAsk, grantRecord, isFriction, lastOperatorText, newGrantLedger, operatorMessageCount, operatorWords, planUnansweredSince, type RefusalStreak } from "../src/runtime/grants.ts";
 import { PIWEB_SUBAGENT, WORKER_TOOLS, branchPriority, piwebLiveClaim, piwebStamp, piwebWorkerMeta, reflectSeams, sessionHeaders, stageWorkerSpawn, workerName, workerSessions, workerTiming, writeTranscriptDigests } from "../src/runtime/workers.ts";
 export { compactionTakeover } from "../src/runtime/base.ts";
 export { reflectSeams, stageWorkerSpawn, workerTiming } from "../src/runtime/workers.ts";
@@ -380,7 +380,7 @@ export default function devFlow(pi: ExtensionAPI) {
 			// gh#190: --confirmed stands for the operator's chat answer — refuse it when no operator message came after the question
 			const branch = (() => { try { return ctx.sessionManager?.getBranch(); } catch { return null; } })();
 			const users = operatorMessageCount(branch);
-			const selfGrant = grantCheck(params.args, sessionKey(ctx), users, grantLedger, lastOperatorText(branch));
+			const selfGrant = grantCheck(params.args, sessionKey(ctx), users, grantLedger, lastOperatorText(branch), planUnansweredSince(branch));
 			const before = gateSubject(params.args, root, sessionKey(ctx));
 			const res = selfGrant ? { text: selfGrant, isError: true } : await runFlow(params.args, root, NO_DIALOGS, sessFor(ctx, root), { ...finishReflectHook(id, ctx, root, signal, onUpdate), jira: jiraHooks(ctx, root) });
 			grantRecord(params.args, sessionKey(ctx), users, res, grantLedger);
@@ -923,7 +923,16 @@ export default function devFlow(pi: ExtensionAPI) {
 		armedTimeouts.set(id, v);
 		if (armedTimeouts.size > 500) armedTimeouts.delete(armedTimeouts.keys().next().value as string);
 	};
+	// bash calls that kill by a command-line pattern: a 143 on them is the shell killing itself (selfKillPattern)
+	const patternKills = new Set<string>();
 	pi.on("tool_result", async (event) => {
+		if (patternKills.delete(event.toolCallId) && event.isError) {
+			const text = event.content.map((c) => (c.type === "text" ? c.text : "")).join("");
+			if (/exited with code 143\b/.test(text)) {
+				armedTimeouts.delete(event.toolCallId);
+				return { content: [...event.content, { type: "text" as const, text: `\n\n${SELF_KILL_NOTE}` }] };
+			}
+		}
 		const armed = armedTimeouts.get(event.toolCallId);
 		if (!armed) return undefined;
 		armedTimeouts.delete(event.toolCallId);
@@ -945,6 +954,10 @@ export default function devFlow(pi: ExtensionAPI) {
 		const noDf = !initiated(ctx.cwd);
 		// in an initiated repo the silent default stays armed either way: it is the safety net for an
 		// `inject` project and the number the refusal quotes; an uninitiated folder is not touched at all
+		if (shellCmd && !noDf && isToolCallEventType("bash", event) && selfKillPattern(shellCmd)) {
+			patternKills.add(event.toolCallId);
+			if (patternKills.size > 500) patternKills.delete(patternKills.values().next().value as string);
+		}
 		if (shellCmd && shellInput && !noDf) {
 			// the e2e test shortens only the silent default — an explicit timeout is never touched
 			const cls = explicitTimeout === undefined && testSeams.bashTimeout.cap !== undefined ? { ...timeoutClass(shellCmd), s: testSeams.bashTimeout.cap } : timeoutClass(shellCmd);
@@ -984,7 +997,9 @@ export default function devFlow(pi: ExtensionAPI) {
 			}
 			// only an unbound session's main-checkout write ever reads it — ask git just then (gh#175)
 			const ignored = !bound && (await sh(`git check-ignore -q -- ${sq(abs)}`, guardRoot)).ok; // outside the repo: git exits 128, not ignored
-			const reason = writeGuard({ abs, dfDir: dfDir(guardRoot), features: feats, boundSlug: bound?.slug ?? null, repoRoot: ctx.cwd, ignored });
+			// a flow_stage worker never binds: it writes as the feature whose worktree it was spawned in
+			const boundSlug = bound?.slug ?? (isWorkerSession(ctx) ? workerHomeSlug(ctx.cwd, feats) : null);
+			const reason = writeGuard({ abs, dfDir: dfDir(guardRoot), features: feats, boundSlug, repoRoot: ctx.cwd, ignored });
 			// a stale green is caught where it matters: verify and release fingerprint the worktree (freshenChecks)
 			return reason ? { block: true, reason } : undefined;
 		}

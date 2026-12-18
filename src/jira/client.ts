@@ -116,11 +116,13 @@ function arr(v: unknown, ...keys: string[]): unknown[] {
 	return [];
 }
 
-/** The request in a phase-1 `uploadCommand` (a curl line) — read, never run: only an https POST to Atlassian
- *  Media with the headers it names. Null for anything else. */
+/** The request in a phase-1 `uploadCommand` (a curl line) — read, never run. Two shapes are taken, nothing else:
+ *  an https POST to Atlassian Media (`*.media.atlassian.com`) carrying its Authorization header, and — the server's
+ *  shape since 2026-12-15 — a single-use, two-minute link on the MCP host itself (`mcp.atlassian.com/v2/upload/<id>`)
+ *  that needs no header: the link is the credential. Null for anything else. */
 export function parseUploadCommand(cmd: string): { url: string; headers: Record<string, string> } | null {
 	const q = (re: RegExp) => [...cmd.matchAll(re)].map((m) => m[1] ?? m[2]);
-	const url = q(/--location\s+(?:'([^']+)'|"([^"]+)")/g)[0] ?? q(/curl\s+(?:-\S+\s+)*(?:'(https:[^']+)'|"(https:[^"]+)")/g)[0];
+	const url = q(/--location\s+(?:'([^']+)'|"([^"]+)")/g)[0] ?? q(/curl\s+(?:-\S+\s+)*(?:'(https:[^']+)'|"(https:[^"]+)")/g)[0] ?? (/^\s*curl\s/.test(cmd) ? q(/(?:^|\s)(?:'(https:[^']+)'|"(https:[^"]+)")/g).at(-1) : undefined);
 	if (!url) return null;
 	let u: URL;
 	try {
@@ -128,13 +130,16 @@ export function parseUploadCommand(cmd: string): { url: string; headers: Record<
 	} catch {
 		return null;
 	}
-	if (u.protocol !== "https:" || !/(^|\.)media\.atlassian\.com$/.test(u.hostname)) return null;
+	if (u.protocol !== "https:") return null;
+	const media = /(^|\.)media\.atlassian\.com$/.test(u.hostname);
+	const uploadLink = u.hostname === "mcp.atlassian.com" && /^\/v\d+\/upload\/[\w-]+$/.test(u.pathname);
+	if (!media && !uploadLink) return null;
 	const headers: Record<string, string> = {};
 	for (const h of q(/(?:--header|-H)\s+(?:'([^']+)'|"([^"]+)")/g)) {
 		const i = h.indexOf(":");
 		if (i > 0) headers[h.slice(0, i).trim().toLowerCase()] = h.slice(i + 1).trim();
 	}
-	if (!headers.authorization) return null;
+	if (media && !headers.authorization) return null;
 	return { url: u.toString(), headers };
 }
 
@@ -395,8 +400,15 @@ export class JiraClient {
 		}
 		const p1 = await this.call("upload", { issue: key, filePath: path.resolve(file) });
 		if (!p1.ok) return fail(p1.error);
-		const req = parseUploadCommand(str(rec(p1.value).uploadCommand));
-		if (!req) return fail("the upload step returned no Atlassian Media request dev-flow can send");
+		const v1 = rec(p1.value);
+		const req = parseUploadCommand(str(v1.uploadCommand));
+		// the next shape change must be readable from the message alone: name the reply's fields and the command's
+		// host, never its link or token (the link is a credential)
+		if (!req) {
+			const cmd = str(v1.uploadCommand);
+			const host = /https?:\/\/([^/'"\s]+)/.exec(cmd)?.[1];
+			return fail(`the upload step returned no Atlassian Media request dev-flow can send (reply fields: ${Object.keys(v1).join(", ") || "none"}${cmd ? `; uploadCommand ${host ? `posts to ${host}` : "names no https URL"}` : "; no uploadCommand"})`);
+		}
 		try {
 			let res: Awaited<ReturnType<FetchLike>> | undefined;
 			for (let attempt = 0; attempt < 3; attempt++) {
@@ -409,7 +421,7 @@ export class JiraClient {
 			const j = rec(JSON.parse(text)); // rec() already unwraps { data: … }
 			const fileId = str(j.id ?? rec(j.data).id);
 			if (!fileId) return fail(`Atlassian Media upload: no file id in ${text.slice(0, 200)}`);
-			const collection = new URL(req.url).searchParams.get("collection") || str(j.collection ?? j.collectionName);
+			const collection = new URL(req.url).searchParams.get("collection") || str(v1.collection) || str(j.collection ?? j.collectionName);
 			return { ok: true, value: { fileId, collection, name } };
 		} catch (e) {
 			return fail(`Atlassian Media upload: ${(e as Error).message}`);

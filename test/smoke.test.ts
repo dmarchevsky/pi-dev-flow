@@ -22,6 +22,9 @@ import { readState } from "../src/runtime/base.ts";
 import { loadProject } from "../src/projectmd.ts";
 import { verificationSection } from "../src/runtime/publish.ts";
 
+// a finish in these tests never files a public issue from the operator's own ~/.pi/agent/dev-flow/settings.json
+process.env.DEV_FLOW_PLUGIN_FEEDBACK = "ask";
+
 type Handler = (event: { toolName?: string; input?: Record<string, unknown> }, ctx: unknown) => Promise<{ block?: boolean; reason?: string } | undefined>;
 
 interface Stub {
@@ -1735,6 +1738,51 @@ test("finish files the reviewer's recommendations: a dup row counts a recurrence
 	assert.match(text, /\[r1\] the seed skips admins[^\n]*seen again/, "the recurrence lands on its row");
 	assert.ok(!/finish asked twice|dead script/.test(text), "neither the plugin note nor the filed one became a row");
 	assert.match(text, /- \[ \] \[r2\]/, "a fixed row stays open until the operator says so");
+});
+
+test("pluginFeedback = file: a plugin finding is filed upstream after a duplicate check; a dup or a gh failure is said", async () => {
+	const { applyReflectFindings, pluginFeedbackMode } = await import("../src/runtime/reflect.ts");
+	const { parseReflectReport } = await import("../src/core.ts");
+	const repo = makeRepo();
+	const report = parseReflectReport(["F1 | fold | plugin | worker brief tells workers to tick tasks.md but the write guard refuses it | dup: none | why: brief and guard contradict | evidence: w.jsonl:76"].join("\n"));
+	const sess = { slug: "fx", key: "k" } as never;
+	const calls: string[] = [];
+	let bodyText = "";
+	const gh = (list: string, create: { ok: boolean; out: string }) => async (cmd: string) => {
+		calls.push(cmd);
+		if (cmd.startsWith("gh issue list")) return { ok: true, out: list };
+		const file = /--body-file "([^"]+)"/.exec(cmd)?.[1];
+		if (file) bodyText = readFileSync(file, "utf8");
+		return create;
+	};
+	const filed = (await applyReflectFindings(repo, sess, report, { mode: "file", run: gh("[]", { ok: true, out: "https://github.com/dmarchevsky/pi-dev-flow/issues/400\n" }) })).join("\n");
+	assert.match(filed, /1\. filed upstream as gh#400 https:\/\/github\.com\/dmarchevsky\/pi-dev-flow\/issues\/400: worker brief tells workers/, filed);
+	assert.match(calls[0], /^gh issue list --repo dmarchevsky\/pi-dev-flow --state all --search "worker brief tells workers tick tasks/);
+	assert.match(calls[1], /^gh issue create --repo dmarchevsky\/pi-dev-flow --title "worker brief tells workers to tick tasks\.md but the write guard refuses it"/);
+	assert.match(bodyText, /\*\*Why it matters:\*\* brief and guard contradict[\s\S]*\*\*Evidence:\*\* w\.jsonl:76[\s\S]*— reflection from fx \d{4}-\d{2}-\d{2}$/);
+	assert.ok(!/dev-flow feedback to file upstream/.test(filed), "nothing is left for the operator to file");
+	calls.length = 0;
+	const dup = (await applyReflectFindings(repo, sess, report, { mode: "file", run: gh(JSON.stringify([{ number: 391, title: "Worker brief tells workers to tick tasks.md, but the write guard refuses it", state: "CLOSED" }]), { ok: false, out: "" }) })).join("\n");
+	assert.match(dup, /already filed upstream as gh#391 \(closed\)/);
+	assert.equal(calls.length, 1, "a duplicate is never re-filed");
+	const down = (await applyReflectFindings(repo, sess, report, { mode: "file", run: async () => ({ ok: false, out: "gh: not logged in" }) })).join("\n");
+	assert.match(down, /dev-flow feedback to file upstream on the operator's word[\s\S]*not filed: gh issue list: gh: not logged in/);
+	// the setting: the operator's file, overridden by the env; a test run is pinned to ask
+	const dir = mkdtempSync(path.join(tmpdir(), "df-settings-"));
+	const f = path.join(dir, "settings.json");
+	writeFileSync(f, JSON.stringify({ pluginFeedback: "file" }));
+	const prev = process.env.DEV_FLOW_PLUGIN_FEEDBACK;
+	try {
+		delete process.env.DEV_FLOW_PLUGIN_FEEDBACK;
+		assert.equal(pluginFeedbackMode(f), process.env.NODE_TEST_CONTEXT ? "ask" : "file", "under node --test the real setting never posts");
+		process.env.DEV_FLOW_PLUGIN_FEEDBACK = "file";
+		assert.equal(pluginFeedbackMode(path.join(dir, "missing.json")), "file");
+		process.env.DEV_FLOW_PLUGIN_FEEDBACK = "ask";
+		assert.equal(pluginFeedbackMode(f), "ask");
+	} finally {
+		process.env.DEV_FLOW_PLUGIN_FEEDBACK = prev;
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test("finish reflection: a failed worker removes nothing, yolo never skips it, only --no-reflect --confirmed does", async () => {
@@ -3678,7 +3726,8 @@ test("a feature worktree takes its own feature's commits only, and none once the
 	await walkToImplement(flow, repo, "after");
 	const wt = path.join(repo, ".dev-flow", "after", "worktree");
 	const bash = (command: string) => pi.handlers.tool_call[0]({ toolName: "bash", input: { command, timeout: 60 } }, ctx) as Promise<{ block?: boolean; reason?: string } | undefined>;
-	assert.match((await bash(`cd ${wt} && git branch redesign`))?.reason ?? "", /stays on its own branch — not creating redesign[\s\S]*flow start <new-slug>/, "git branch <name> is a side branch too");
+	assert.equal(await bash(`cd ${wt} && git branch backup/pre-rebase`), undefined, "a ref only (a backup before a risky merge): the worktree stays on its branch");
+	assert.match((await bash(`cd ${wt} && git switch -c redesign`))?.reason ?? "", /stays on its own branch/, "switching to a new side branch is still refused");
 	assert.equal(await bash(`cd ${wt} && git branch --list`), undefined, "listing branches reads");
 	assert.equal(await bash(`cd ${wt} && git commit -qm more`), undefined, "the feature's own commits pass");
 	// the agent got off the branch somehow (a cut the guard could not see): what lands there is refused
@@ -5060,6 +5109,48 @@ test("finish that records the release stops once on open release-stage items bef
 	assert.ok(!/NEEDS-OPERATOR/.test(stop.content[0].text), "the items are work, not a question");
 	assert.ok(existsSync(path.join(repo, ".dev-flow", "tailx", "worktree")), "the worktree still stands");
 	assert.match((await flow(["finish", "--confirmed"])).content[0].text, /feature tailx done/, "the second call closes out");
+});
+
+test("the next hint after a release names the open release-stage items, and finish --note reporting them goes straight on", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	await flow(["init", "--write", "# dev-flow\n\n## release\n\n```flow\nmerge = merge\n```\n\n- [ ] post-merge: bun run build && bun run deploy-check from main\n"]);
+	trackPlaybook(repo);
+	await flow(["start", "tailn", "--patch", "--confirmed"]);
+	await flow(["approve", "--confirmed"]);
+	await flow(["check"]);
+	commitWt(repo, "tailn");
+	await flow(["verify", "--confirmed"]);
+	const rel = await flow(["release", "--confirmed"]);
+	assert.ok(!/close these with the operator/.test(rel.content[0].text), "the items are work, not a question to the operator");
+	markReflected(repo, "tailn");
+	const { nextHint } = await import("../src/core.ts");
+	const { loadProject } = await import("../src/projectmd.ts");
+	const st = JSON.parse(readFileSync(path.join(repo, ".dev-flow", "tailn", "state.json"), "utf8"));
+	st.approvals = { ...st.approvals, release: st.approvals?.release ?? new Date().toISOString() };
+	const hint = nextHint(st, loadProject(path.join(repo, ".dev-flow")).cfg);
+	assert.match(hint, /release-stage checklist is work to do now, from main .*"post-merge: bun run build && bun run deploy-check from main".* flow finish --note=/, hint);
+	assert.ok(!/run flow finish right away/.test(hint), hint);
+	const done = await flow(["finish", "--confirmed", "--note=post-merge: bun run build ok, deploy-check green from main"]);
+	assert.match(done.content[0].text, /feature tailn done/, done.content[0].text);
+});
+
+test("a bash call that pattern-killed its own shell (exit 143) says so in its result", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	await pi.tools.flow.execute("id", { args: ["init", "--write", "# dev-flow\n"] }, undefined, undefined, ctx);
+	const guard = pi.handlers.tool_call[0] as unknown as (e: unknown, c: unknown) => Promise<unknown>;
+	const result = pi.handlers.tool_result[0] as unknown as (e: unknown) => Promise<unknown>;
+	const died = { content: [{ type: "text", text: "(no output)\n\nCommand exited with code 143" }], isError: true };
+	await guard({ toolName: "bash", toolCallId: "k1", input: { command: `pkill -f "port 8081"; sleep 1; ./serve --port 8081 &`, timeout: 60 } }, ctx);
+	const r = (await result({ ...died, toolCallId: "k1" })) as { content: { text: string }[] } | undefined;
+	assert.match(r?.content.at(-1)?.text ?? "", /exit 143: this shell killed itself — pkill -f/);
+	// any other bash call that exits 143 is left alone
+	await guard({ toolName: "bash", toolCallId: "k2", input: { command: "kill 4242; ./serve", timeout: 60 } }, ctx);
+	assert.equal(await result({ ...died, toolCallId: "k2" }), undefined);
 });
 
 /** A gh stand-in for the publish path, backed by files under GH_STATE: PRs it "opened", a script of check

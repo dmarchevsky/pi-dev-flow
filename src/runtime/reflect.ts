@@ -1,8 +1,9 @@
 /** dev-flow runtime — Reflections and the upstream issue fold. Moved out of extensions/dev-flow.ts as is (exports added). */
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { ensureReflectIds as ensureReflectIdsFor, appendReflection, doneItemCount, githubSlug, pluginVersion, guessReflectSections, reflectItems, reflectMove, reflectDone, reflectRow, reflectLegacyPluginCount, reflectionNudges, pluginIssueRecipe, reflectionLine, reflectionsTidy, openChecklistItems, parseRowIds, reflectSame, reflectReopen, closedRowsBySection, archiveAppend, archiveTake, reflectFixPlan, rowId, shortFindingNote, type ReflectFinding, type ReflectOpenCheck, type ReflectTarget, type ReflectItem, type ReflectSection, type FlowState } from "../core.ts";
-import { dedupeReflections, linkedTag, parseGhIssues, similarNote, type FoldResult, type GhIssue } from "../fold.ts";
+import { ensureReflectIds as ensureReflectIdsFor, appendReflection, doneItemCount, githubSlug, pluginVersion, guessReflectSections, reflectItems, reflectMove, reflectDone, reflectRow, reflectLegacyPluginCount, reflectionNudges, pluginIssueRecipe, pluginIssueTitle, pluginIssueTail, reflectionLine, reflectionsTidy, openChecklistItems, parseRowIds, reflectSame, reflectReopen, closedRowsBySection, archiveAppend, archiveTake, reflectFixPlan, rowId, shortFindingNote, type ReflectFinding, type ReflectOpenCheck, type ReflectTarget, type ReflectItem, type ReflectSection, type FlowState } from "../core.ts";
+import { dedupeReflections, linkedTag, parseGhIssues, sameIssue, similarNote, type FoldResult, type GhIssue } from "../fold.ts";
 import { dfDir, now, originUrl, readState, writeState, readReflectArchive, readReflections, readReflectionsText, reflectArchiveFile, sh } from "./base.ts";
 import { type RunResult, type Session } from "./checks.ts";
 import { isSelfRepo } from "./setup.ts";
@@ -12,6 +13,56 @@ import { AGENT_MARK } from "../present.ts";
  *  checkout itself falls back to its origin. */
 export async function pluginUpstream(root: string): Promise<string> {
 	return pluginVersion(import.meta.dirname).repo || (isSelfRepo(root) ? githubSlug((await originUrl(root)) ?? "") : "");
+}
+
+/** The operator's own dev-flow settings (all projects): `~/.pi/agent/dev-flow/settings.json`, beside jira.json. */
+export const userSettingsPath = (home = os.homedir()) => path.join(process.env.PI_CODING_AGENT_DIR ?? path.join(home, ".pi", "agent"), "dev-flow", "settings.json");
+
+/** What the closing reflection does with a plugin finding: "ask" (the default) names it for the operator with the
+ *  recipe; "file" files it upstream itself, after a duplicate check. An operator's opt-in, never a project's: an
+ *  issue is public and goes out under their GitHub account. Seven plugin findings (Dec 15–18) waited on a word
+ *  nobody gave and were lost with the transcript. */
+export function pluginFeedbackMode(file = userSettingsPath()): "file" | "ask" {
+	const env = process.env.DEV_FLOW_PLUGIN_FEEDBACK;
+	if (env) return env === "file" ? "file" : "ask";
+	// a test run never posts a public issue from the operator's real settings: tests that file pass the mode in
+	if (process.env.NODE_TEST_CONTEXT) return "ask";
+	try {
+		return (JSON.parse(readFileSync(file, "utf8")) as { pluginFeedback?: unknown }).pluginFeedback === "file" ? "file" : "ask";
+	} catch {
+		return "ask";
+	}
+}
+
+type ShRun = (cmd: string, cwd: string, timeoutMs?: number) => Promise<{ ok: boolean; out: string }>;
+
+/** File one plugin finding on the dev-flow repo: search its issues (all states) for the same title first, then
+ *  create. The body carries the whole finding — what, why, evidence — and the usual tail. */
+export async function fileUpstreamFinding(root: string, upstream: string, f: Pick<ReflectFinding, "note" | "why" | "evidence">, slug: string | null, date: string, run: ShRun = sh): Promise<{ filed: { number: number; url: string } } | { dup: { number: number; state: string } } | { failed: string }> {
+	const title = pluginIssueTitle(f.note);
+	const words = [...new Set(title.toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter((w) => w.length > 3))].slice(0, 6).join(" ");
+	const found = await run(`gh issue list --repo ${upstream} --state all --search ${JSON.stringify(words)} --json number,title,state --limit 20`, root, 15_000);
+	if (!found.ok) return { failed: `gh issue list: ${found.out.split("\n").find(Boolean)?.slice(0, 140) || "failed"}` };
+	let hits: { number: number; title: string; state: string }[] = [];
+	try {
+		hits = JSON.parse(found.out.trim() || "[]");
+	} catch {
+		return { failed: "gh issue list: unparseable output" };
+	}
+	const dup = hits.find((h) => sameIssue(title, h.title));
+	if (dup) return { dup: { number: dup.number, state: String(dup.state).toLowerCase() } };
+	const body = [f.note.trim(), "", f.why.trim() ? `**Why it matters:** ${f.why.trim()}` : "", f.evidence.trim() ? `**Evidence:** ${f.evidence.trim()}` : "", "", "_Filed by dev-flow's closing reflection (pluginFeedback = file)._", "", pluginIssueTail(slug, date)].filter((l, i, a) => l || a[i - 1]).join("\n");
+	const dir = mkdtempSync(path.join(os.tmpdir(), "df-issue-"));
+	try {
+		const bodyFile = path.join(dir, "body.md");
+		writeFileSync(bodyFile, body);
+		const made = await run(`gh issue create --repo ${upstream} --title ${JSON.stringify(title)} --body-file ${JSON.stringify(bodyFile)}`, root, 30_000);
+		const url = made.out.split("\n").map((l) => l.trim()).find((l) => /\/issues\/\d+$/.test(l));
+		if (!made.ok || !url) return { failed: `gh issue create: ${made.out.split("\n").find(Boolean)?.slice(0, 140) || "failed"}` };
+		return { filed: { number: Number(/\/issues\/(\d+)$/.exec(url)![1]), url } };
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 }
 
 /** `flow reflect <note>` — this project's queue, operator decides. `--playbook` / `--code` states the
@@ -110,11 +161,14 @@ export function reflectDeferNote(root: string, sess: Session, args: string[]): R
 /** finish's closing reflection, settled without a question: the reviewer's own fold/drop recommendation is
  *  applied — a fold is recorded (a recurrence on the row its dup names), a drop records nothing — and the lines
  *  say what happened and how to undo it. A plugin fold outside the dev-flow repo is an upstream issue, which is
- *  public: it is named for the operator, never filed from here. */
-export async function applyReflectFindings(root: string, sess: Session, report: { findings: ReflectFinding[]; open: ReflectOpenCheck[] }): Promise<string[]> {
+ *  public: it is named for the operator, and filed from here only on the operator's own opt-in
+ *  (pluginFeedback = file in ~/.pi/agent/dev-flow/settings.json). */
+export async function applyReflectFindings(root: string, sess: Session, report: { findings: ReflectFinding[]; open: ReflectOpenCheck[] }, o: { mode?: "file" | "ask"; run?: ShRun } = {}): Promise<string[]> {
 	const self = isSelfRepo(root);
 	const out: string[] = [];
 	const upstream: string[] = [];
+	const mode = o.mode ?? pluginFeedbackMode();
+	const repo = mode === "file" && !self ? await pluginUpstream(root) : "";
 	for (const f of report.findings) {
 		const short = shortFindingNote(f.note);
 		if (f.rec === "drop") {
@@ -134,6 +188,19 @@ export async function applyReflectFindings(root: string, sess: Session, report: 
 			continue;
 		}
 		if (f.kind === "plugin" && !self) {
+			if (repo) {
+				const r = await fileUpstreamFinding(root, repo, f, sess.slug, now().slice(0, 10), o.run);
+				if ("filed" in r) {
+					out.push(`  ${f.n}. filed upstream as gh#${r.filed.number} ${r.filed.url}: ${short}`);
+					continue;
+				}
+				if ("dup" in r) {
+					out.push(`  ${f.n}. already filed upstream as gh#${r.dup.number} (${r.dup.state}): ${short}`);
+					continue;
+				}
+				upstream.push(`  ${f.n}. ${short} (not filed: ${r.failed})`);
+				continue;
+			}
 			upstream.push(`  ${f.n}. ${short}`);
 			continue;
 		}
