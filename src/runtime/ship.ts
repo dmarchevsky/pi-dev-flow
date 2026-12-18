@@ -93,6 +93,39 @@ async function planlessSpecNote(root: string, state: FlowState, cfg: Config): Pr
 
 /** The default branch's baseline moved under the fold (a rebase onto another flow's fold): the fold was made over
  *  the old one, so it is made again. null when it stands, or when nothing was folded. */
+/** gh#298: commits of `range` whose patch matches one in `from` — what a rebase replayed under new ids, the same
+ *  content. `exclude` paths are left out of the patch (release-prep files, where a rebase conflict usually lands). */
+export async function rebaseReplays(cwd: string, from: string, range: string, exclude: string[] = []): Promise<Set<string>> {
+	const notThese = exclude.map((f) => sq(`:(exclude)${f}`)).join(" ");
+	const pids = async (r: string) => {
+		const out = await sh(`git log -p --no-merges --format='commit %H' ${r} -- . ${notThese} | git patch-id --stable`, cwd);
+		return out.ok ? out.out.split("\n").map((l) => l.trim().split(/\s+/)).filter((x) => x.length === 2) : [];
+	};
+	const seen = new Set((await pids(from)).map(([pid]) => pid));
+	const out = new Set<string>();
+	for (const [pid, sha] of await pids(range)) if (seen.has(pid)) out.add(sha);
+	return out;
+}
+
+/** The review's head carried across a rebase (Dec 17, two flows): flow verify rebases the branch onto a moved main
+ *  itself, which gives the reviewed commits new ids — the review record kept the old head, its diff to HEAD then
+ *  counted main's own changes to the branch's files as unreviewed, and a fresh review worker re-read identical
+ *  patches. The new head is the last commit of the branch's leading run of replayed commits (the merge base when
+ *  the first one is new), so only commits with new content stay unreviewed. Null when nothing was replayed. */
+export async function reviewHeadAcrossRebase(cwd: string, reviewed: string, mb: string, defaultBranch: string): Promise<string | null> {
+	if (!mb || (await sh(`git merge-base --is-ancestor ${sq(reviewed)} HEAD`, cwd)).ok) return null;
+	if (!(await sh(`git cat-file -e ${sq(`${reviewed}^{commit}`)}`, cwd)).ok) return null;
+	const upstream = (await sh(`git rev-parse --verify -q ${sq(`refs/remotes/origin/${defaultBranch}`)}`, cwd)).ok ? `origin/${defaultBranch}` : defaultBranch;
+	const replayed = await rebaseReplays(cwd, `${sq(reviewed)} --not ${sq(upstream)}`, `${sq(mb)}..HEAD`);
+	if (!replayed.size) return null;
+	const list = await sh(`git rev-list --reverse --no-merges ${sq(mb)}..HEAD`, cwd);
+	if (!list.ok) return null;
+	const shas = list.out.split("\n").map((l) => l.trim()).filter(Boolean);
+	let i = 0;
+	while (i < shas.length && replayed.has(shas[i])) i++;
+	return i ? shas[i - 1] : mb;
+}
+
 export async function baselineMoved(root: string, state: FlowState, cfg: Config): Promise<string | null> {
 	if (!state.specSynced || !state.specSyncedBase) return null;
 	const wt = gateCwd(root, state);
@@ -320,10 +353,17 @@ async function verifyRun(o: GateCtx, hold: DevHold): Promise<RunResult> {
 	if (state!.stage === "implement" && cfg.release.review && rv && rv.by !== "skipped" && rv.head && !state!.docs) {
 		const mb = await mergeBase(cwd, cfg.defaultBranch);
 		const own = mb ? await changedPaths(cwd, mb, false) : null;
-		const since = own ? await changedPaths(cwd, rv.head, false) : null;
+		// a rebase (verify's own, onto a moved main) replayed the reviewed commits: carry the review over to them
+		const carried = own ? await reviewHeadAcrossRebase(cwd, rv.head, mb, cfg.defaultBranch) : null;
+		if (carried) {
+			state!.review = { ...rv, head: carried };
+			writeState(root, state!);
+		}
+		const reviewedAt = carried ?? rv.head;
+		const since = own ? await changedPaths(cwd, reviewedAt, false) : null;
 		const behaviour = own && since ? since.filter((f) => own.includes(f) && !noDeployPath(cfg, f)) : [];
 		if (behaviour.length)
-			return { text: `verify gate FAILED:\n- commits since the review (${rv.head.slice(0, 7)}) change ${behaviour.slice(0, 5).join(", ")}${behaviour.length > 5 ? ` +${behaviour.length - 5}` : ""} — the review covers the tree it read: run the review step (${cfg.release.review}) over what changed since, fix what it finds and record it again (flow review done "<verdict>"); to go on without one, ask the operator and on their word: flow review --skip --confirmed\n${branchLine}`, isError: true };
+			return { text: `verify gate FAILED:\n- commits since the review (${reviewedAt.slice(0, 7)}${carried ? `, where a rebase carried the review from ${rv.head.slice(0, 7)}` : ""}) change ${behaviour.slice(0, 5).join(", ")}${behaviour.length > 5 ? ` +${behaviour.length - 5}` : ""} — the review covers the tree it read: run the review step (${cfg.release.review}) over what changed since, fix what it finds and record it again (flow review done "<verdict>"); to go on without one, ask the operator and on their word: flow review --skip --confirmed\n${branchLine}`, isError: true };
 	}
 	// How much this verify deploys, from what changed: since the Verified? word on a re-verify, else the branch.
 	// A docs or test change is not put up again (lettuce redeployed the whole stack for a host-script change, and a
@@ -834,15 +874,7 @@ export async function gateRelease(o: GateCtx): Promise<RunResult> {
 		// lands) matches one the operator verified rides under the word; changed content still asks.
 		const rewritten = upstream && !(await sh(`git merge-base --is-ancestor ${sq(state!.verifiedHead)} HEAD`, wtCwd)).ok;
 		const replayed = new Set<string>();
-		if (rewritten) {
-			const notPrep = [...prepSet].map((f) => sq(`:(exclude)${f}`)).join(" ");
-			const pids = async (r: string) => {
-				const out = await sh(`git log -p --no-merges --format='commit %H' ${r} -- . ${notPrep} | git patch-id --stable`, wtCwd);
-				return out.ok ? out.out.split("\n").map((l) => l.trim().split(/\s+/)).filter((x) => x.length === 2) : [];
-			};
-			const seen = new Set((await pids(`${sq(state!.verifiedHead)} --not ${sq(upstream)}`)).map(([pid]) => pid));
-			for (const [pid, sha] of await pids(range)) if (seen.has(pid)) replayed.add(sha);
-		}
+		if (rewritten) for (const sha of await rebaseReplays(wtCwd, `${sq(state!.verifiedHead)} --not ${sq(upstream)}`, range, [...prepSet])) replayed.add(sha);
 		const commits = listed.filter((c) => !replayed.has(c.full));
 		const replayNote = replayed.size ? `${replayed.size} commit(s) a rebase replayed with the patch the operator verified ride under it` : "";
 		const isPrep = (c: { files: string[] }) => (!!cfg.versioning.file && c.files.includes(cfg.versioning.file)) || (c.files.length > 0 && c.files.every((f) => isPrepFile(prepSet, f)));
