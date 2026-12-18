@@ -4,6 +4,47 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.120.0] - 2026-12-18
+
+### Added
+- **Finish can file dev-flow issues for you.** When the closing review finds a problem in dev-flow itself, it
+  only named it for you to file. Nobody did, and seven findings were lost in three days. Opt in once with
+  `{ "pluginFeedback": "file" }` in `~/.pi/agent/dev-flow/settings.json`. Finish then searches the dev-flow
+  issues (open and closed) for the same problem. If none covers it, finish files a new issue with the finding,
+  why it matters and its evidence, and gives you the link. The default is still to ask you. If gh is not
+  available, finish names the finding as before.
+
+### Fixed
+- **The agent cannot approve a plan you never saw.** An agent wrote a whole plan, never asked **Approve?**, and
+  recorded your approval with a note that said you had answered in Jira. You had not. The gate accepted it
+  because no gate had asked yet. Now `flow approve --confirmed` is refused when the plan was written after
+  your last message. An answer you give in chat or in Jira after the plan still counts. A plan the agent fixes
+  after your answer (because the gate refused it) keeps your answer.
+- **Mockups reach Jira again.** On Dec 15 the Atlassian server changed how uploads work, and every mockup and
+  final plan document failed to attach. dev-flow now uses the new upload link. If the server changes the
+  format again, the error names what it sent.
+- **After a release, the agent does the release-stage items first.** The hint said "run flow finish right
+  away" even when release-stage items were open, so finish stopped once on every release. The hint now
+  lists the items. When the agent reports them with `flow finish --note="…"`, finish continues.
+- **A rebase does not cancel the review.** `flow verify` rebases the branch when main moves. The review then
+  counted the rebased commits as new and asked for a second review of the same changes. Now the review
+  follows its commits through the rebase. Only commits with new changes need a review.
+- **Workers can use their own scratch folder and tick their tasks.** A `flow_stage` worker was told to put
+  scratch files in `.dev-flow/<slug>/tmp/` and to tick `plan/tasks.md`, and the guard refused both. A worker
+  now writes as the feature it works for.
+- **The closing review no longer reports the finish that runs it.** It saw the last `flow finish` without a
+  result and reported "released but never finished". It now knows that this call is still running.
+- **A shell that kills itself says so.** `pkill -f <pattern>` also matches the shell command that contains
+  the pattern. The shell stops with exit code 143 and nothing after the kill runs. The result now says this
+  and tells the agent to stop the process by its port or a saved pid instead.
+- **`git branch <name>` is allowed in a feature worktree.** A safety branch before a risky merge was refused
+  as a side branch. A new branch name does not move the worktree, and commits on any other branch are still
+  refused.
+- **Spec check says each problem once.** A duplicated requirement made the same line appear up to six times,
+  with a fix that did not apply. Spec check now names the duplicated block once, with its file.
+- **Reflection notes stop growing forever.** Each new occurrence added its evidence to the note, and some
+  notes grew to 8 KB. A note now keeps the two newest occurrences in full and counts the older ones.
+
 ## [0.119.2] - 2026-12-13
 
 ### Fixed
