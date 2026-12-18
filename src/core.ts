@@ -2050,8 +2050,10 @@ export function branchCreateInvocation(command: string): string | null {
 export function worktreeWorkGuard(o: { subs: string[]; command: string; branch: string; home: { slug: string; branch: string; released: boolean; wt: string } }): string | null {
 	const { subs, home } = o;
 	const newFlow = `follow-up work is its own flow: flow start <new-slug> (--patch for a small fix) — it gets a worktree, plan, checks, review and Verified? of its own`;
-	const created = subs.includes("branch") ? branchCreateInvocation(o.command) : null;
-	if (created) return `a feature worktree stays on its own branch — not creating ${created} in ${home.wt}; ${newFlow}`;
+	// `git branch <name>` only makes a ref: the worktree stays on its feature branch, and a commit or merge on any
+	// other branch is refused below. A safety ref before a risky merge (`git branch backup/pre-rebase`) was refused
+	// as a side branch, and the merge then ran with no backup. A branch the worktree switches to is still refused
+	// where the checkout is judged (`checkout -b` / `switch -c`).
 	const writes = subs.includes("commit") || subs.includes("merge") || subs.includes("cherry-pick") || subs.includes("revert");
 	if (!writes) return null;
 	if (o.branch && home.branch && o.branch !== home.branch)

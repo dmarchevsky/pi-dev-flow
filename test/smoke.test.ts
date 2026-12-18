@@ -3678,7 +3678,8 @@ test("a feature worktree takes its own feature's commits only, and none once the
 	await walkToImplement(flow, repo, "after");
 	const wt = path.join(repo, ".dev-flow", "after", "worktree");
 	const bash = (command: string) => pi.handlers.tool_call[0]({ toolName: "bash", input: { command, timeout: 60 } }, ctx) as Promise<{ block?: boolean; reason?: string } | undefined>;
-	assert.match((await bash(`cd ${wt} && git branch redesign`))?.reason ?? "", /stays on its own branch — not creating redesign[\s\S]*flow start <new-slug>/, "git branch <name> is a side branch too");
+	assert.equal(await bash(`cd ${wt} && git branch backup/pre-rebase`), undefined, "a ref only (a backup before a risky merge): the worktree stays on its branch");
+	assert.match((await bash(`cd ${wt} && git switch -c redesign`))?.reason ?? "", /stays on its own branch/, "switching to a new side branch is still refused");
 	assert.equal(await bash(`cd ${wt} && git branch --list`), undefined, "listing branches reads");
 	assert.equal(await bash(`cd ${wt} && git commit -qm more`), undefined, "the feature's own commits pass");
 	// the agent got off the branch somehow (a cut the guard could not see): what lands there is refused
@@ -5093,8 +5094,8 @@ test("a bash call that pattern-killed its own shell (exit 143) says so in its re
 	const repo = makeRepo();
 	const ctx = makeCtx(repo);
 	await pi.tools.flow.execute("id", { args: ["init", "--write", "# dev-flow\n"] }, undefined, undefined, ctx);
-	const guard = pi.handlers.tool_call[0];
-	const result = pi.handlers.tool_result[0];
+	const guard = pi.handlers.tool_call[0] as unknown as (e: unknown, c: unknown) => Promise<unknown>;
+	const result = pi.handlers.tool_result[0] as unknown as (e: unknown) => Promise<unknown>;
 	const died = { content: [{ type: "text", text: "(no output)\n\nCommand exited with code 143" }], isError: true };
 	await guard({ toolName: "bash", toolCallId: "k1", input: { command: `pkill -f "port 8081"; sleep 1; ./serve --port 8081 &`, timeout: 60 } }, ctx);
 	const r = (await result({ ...died, toolCallId: "k1" })) as { content: { text: string }[] } | undefined;
