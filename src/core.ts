@@ -2359,6 +2359,15 @@ export function inScratchDir(abs: string, repoRoot?: string | null): boolean {
 	return real === tmp || real.startsWith(tmp + path.sep);
 }
 
+/** The feature a flow_stage worker works for: the one whose worktree holds the worker's cwd (a worker is spawned
+ *  there, and never binds). Its writes are then judged as that feature's: the brief names `.dev-flow/<slug>/tmp/`
+ *  as scratch and the skill says to tick `plan/tasks.md`, and twelve worker writes (Dec 15–18) were refused there
+ *  as an unbound session's. Null when the cwd is in no feature's worktree. */
+export function workerHomeSlug(cwd: string, features: FeatureRef[]): string | null {
+	const at = realAbs(cwd);
+	return features.find((f) => within(at, f.worktreeAbs ? realAbs(f.worktreeAbs) : null))?.state.slug ?? null;
+}
+
 /**
  * Write guard with per-path attribution: writes inside a worktree are judged by that
  * worktree's own feature; main-checkout writes are judged by the session's bound feature

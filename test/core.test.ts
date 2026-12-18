@@ -8,7 +8,7 @@ import { buildConfig } from "./util/config.ts";
 import { mdToConfig, parseProjectMd } from "../src/projectmd.ts";
 import { commandish, splitLine } from "../src/present.ts";
 import { MIN_PLAN, spec } from "./helpers/spec.ts";
-import {
+import { workerHomeSlug,
 	applyAnswer,
 	deployScope,
 	parsePlanVerify,
@@ -562,6 +562,22 @@ test("reflectionRoutes route from the section an item is filed under, not from i
 	const foreign = investigationBrief("the gate prompt asks twice", false).join(" ");
 	assert.match(foreign, /dev-flow feedback \("gate" names dev-flow itself\) — an upstream issue, not a local row/);
 	assert.match(foreign, /flow reflect --plugin/);
+});
+
+test("a flow_stage worker writes as the feature whose worktree it runs in: its tmp scratch and plan/tasks.md", () => {
+	const df = "/repo/.dev-flow";
+	const impl = { ...newState("b", false), stage: "implement" as const, worktree: ".dev-flow/b/worktree" };
+	const other = { ...newState("c", false), stage: "implement" as const, worktree: ".dev-flow/c/worktree" };
+	const feats = [{ state: impl, worktreeAbs: "/repo/.dev-flow/b/worktree" }, { state: other, worktreeAbs: "/repo/.dev-flow/c/worktree" }];
+	assert.equal(workerHomeSlug("/repo/.dev-flow/b/worktree/src", feats), "b");
+	assert.equal(workerHomeSlug("/repo", feats), null);
+	// unbound, the Dec 15–18 refusals
+	assert.match(writeGuard({ abs: "/repo/.dev-flow/b/tmp/rename.py", dfDir: df, features: feats, boundSlug: null }) ?? "", /unbound session may write only/);
+	const slug = workerHomeSlug("/repo/.dev-flow/b/worktree", feats);
+	assert.equal(writeGuard({ abs: "/repo/.dev-flow/b/tmp/rename.py", dfDir: df, features: feats, boundSlug: slug }), null);
+	assert.equal(writeGuard({ abs: "/repo/.dev-flow/b/plan/tasks.md", dfDir: df, features: feats, boundSlug: slug }), null);
+	assert.ok(writeGuard({ abs: "/repo/.dev-flow/c/plan/tasks.md", dfDir: df, features: feats, boundSlug: slug }), "another feature's plan stays refused");
+	assert.ok(writeGuard({ abs: "/repo/.dev-flow/b/state.json", dfDir: df, features: feats, boundSlug: slug }), "state.json stays dev-flow's");
 });
 
 test("writeGuard: path attribution + session binding rules", () => {
