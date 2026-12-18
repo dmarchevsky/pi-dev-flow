@@ -5479,12 +5479,14 @@ test("a repo with a PR template gets an authored PR body: release refuses withou
 		assert.ok(refused.isError);
 		assert.match(refused.content[0].text, /pull-request template \(\.github\/pull_request_template\.md\) and no PR body is written[\s\S]*Write \.dev-flow\/pubtpl\/pr-body\.md/, refused.content[0].text);
 		assert.doesNotMatch(p.calls(), /pr create/, "nothing reached the forge");
-		writeFileSync(path.join(p.repo, ".dev-flow", "pubtpl", "pr-body.md"), "## What changed\npubtpl ships\n\n## Verified over\nabc1234\n");
+		writeFileSync(path.join(p.repo, ".dev-flow", "pubtpl", "pr-body.md"), "# Pubtpl ships the whole feature\n\n## What changed\npubtpl ships\n\n## Verified over\nabc1234\n");
 		const r = await p.flow(["release"]);
 		assert.ok(!r.isError, r.content[0].text);
 		assert.match(r.content[0].text, /PR #7 opened \(body: your pr-body\.md\)/);
 		const pr = JSON.parse(readFileSync(path.join(p.ghState, "prs.json"), "utf8"))[0];
 		assert.match(pr.body, /## Verified over\nabc1234/, "the authored body is the PR body");
+		assert.equal(pr.title, "Pubtpl ships the whole feature", "the authored body's # heading titles the PR, not the newest commit");
+		assert.doesNotMatch(pr.body, /# Pubtpl ships/, "and the body does not repeat it");
 	} finally {
 		p.done();
 	}

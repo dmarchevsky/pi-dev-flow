@@ -4,6 +4,16 @@ Format: newest first. `Unreleased` collects what's merged but not yet tagged.
 
 ## [Unreleased]
 
+## [0.120.1] - 2026-12-18
+
+### Fixed
+- **A feature PR is titled after the feature, not its last commit.** `flow release` titled the PR with the
+  newest commit subject. On a 42-commit feature branch that was a small docs cleanup, so the PR for a whole
+  scheduler was called "docs(scheduler): the fair path is unchanged…". The title now comes from the `# heading`
+  on the first line of `pr-body.md` (the body no longer repeats it). Without one, it comes from the bold lead
+  of the changelog entry's first bullet. Only when neither exists does the newest commit subject title the PR,
+  as before.
+
 ## [0.120.0] - 2026-12-18
 
 ### Added
