@@ -73,7 +73,9 @@ and settle the scheme with the operator; never invent one.
 4. **PR body**: if the repo has a pull-request template, write
    `.dev-flow/<slug>/pr-body.md` from it (every section; the changelog entry; the
    commit Verified? was given over). `flow release` opens the PR with it, and
-   refuses without it.
+   refuses without it. Start it with a `# <title>` line naming the whole change:
+   that line becomes the PR title (without one, the title is the changelog
+   entry's first bold lead, or else the newest commit subject).
 5. No `flow check` is owed after the prep commit: the gate keeps green checks across a commit that
    holds only the bump and changelog, and runs any stale check itself.
 6. **Run `flow release` before asking anything.** Never ask Release? in

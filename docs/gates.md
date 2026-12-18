@@ -296,7 +296,9 @@ On GitHub, the same `flow release` call then publishes. Your Release? answer is 
 1. Pushes the branch and opens the PR. The body is `.dev-flow/<slug>/pr-body.md` when the agent
    wrote one, else the changelog entry. If the repo has a pull-request template
    (`.github/pull_request_template.md`), the gate refuses until `pr-body.md` exists, before
-   Release? is asked, so the template's sections are filled before the merge.
+   Release? is asked, so the template's sections are filled before the merge. The PR title is the
+   `# heading` on the first line of `pr-body.md` (left out of the body), else the bold lead of the
+   changelog entry's first bullet, else the newest commit subject that is more than release prep.
 2. Checks the branch merges cleanly into the default branch, and checks the version again against the
    newest tag. If another release landed since the prep was cut, the gate **re-cuts the prep itself**. It
    merges the default branch in, then sets the version file (and `package-lock.json`), every `versionSites`

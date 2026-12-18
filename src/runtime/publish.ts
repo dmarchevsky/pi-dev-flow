@@ -215,8 +215,27 @@ async function prsFor(branch: string, cwd: string): Promise<Pr[] | null> {
 	return r.ok ? jsonArray<Pr>(r.out) ?? (r.out.trim() ? null : []) : null;
 }
 
-/** Title for the PR: the newest commit on the branch that is more than release prep. */
-async function prTitle(cwd: string, cfg: Config, slug: string): Promise<string> {
+/** A `# heading` on the first line of an authored PR body: the PR's title, and the body without it. */
+export function bodyTitle(text: string): { title: string; rest: string } | null {
+	const m = /^\s*#[ \t]+(.+?)[ \t#]*(?:\n|$)/.exec(text);
+	return m ? { title: m[1].trim(), rest: text.slice(m[0].length).trim() } : null;
+}
+
+/** The bold lead of a changelog entry's first bullet (`- **Lead.** detail`), without its closing period. */
+export function changelogLead(entry: string): string | null {
+	const m = /^[ \t]*[-*][ \t]+\*\*(.+?)\*\*/m.exec(entry);
+	return m ? m[1].trim().replace(/[.:]$/, "") || null : null;
+}
+
+/** Title for the PR. The newest commit subject names one small step of a many-commit branch, so it comes last:
+ *  the authored body's `# heading`, else the lead of the changelog entry being released, else the newest commit
+ *  on the branch that is more than release prep, else the slug. */
+async function prTitle(root: string, cwd: string, cfg: Config, state: FlowState): Promise<string> {
+	const authored = prBodyFile(root, state.slug);
+	const heading = existsSync(authored) ? bodyTitle(readFileSync(authored, "utf8")) : null;
+	if (heading) return heading.title;
+	const lead = changelogLead((await changelogEntry(cwd, cfg, state)) ?? "");
+	if (lead) return lead;
 	const base = await mergeBase(cwd, cfg.defaultBranch);
 	const log = await sh(`git log -n 30 --format=%H%x09%s ${base ? `${sq(base)}..HEAD` : "HEAD"}`, cwd);
 	const rows = log.ok ? log.out.split("\n").filter(Boolean).map((l) => l.split("\t")) : [];
@@ -224,7 +243,7 @@ async function prTitle(cwd: string, cfg: Config, slug: string): Promise<string> 
 		const files = (await sh(`git diff-tree --no-commit-id --name-only -r ${sq(sha)}`, cwd)).out.split("\n").filter(Boolean);
 		if (!prepOnlyChange(cfg, files)) return subject;
 	}
-	return rows[0]?.[1] ?? slug;
+	return rows[0]?.[1] ?? state.slug;
 }
 
 /** Body for the PR: the authored .dev-flow/<slug>/pr-body.md (gh#240), else the changelog entry of the version
@@ -246,13 +265,22 @@ export function verificationSection(state: FlowState): string {
 
 async function prBodyText(root: string, cwd: string, cfg: Config, state: FlowState): Promise<string> {
 	const authored = prBodyFile(root, state.slug);
-	if (existsSync(authored)) return readFileSync(authored, "utf8").trim();
-	const file = cfg.release.changelog ? path.join(cwd, cfg.release.changelog) : "";
-	const entry = pickReleaseNotes({ changelog: file && existsSync(file) ? readFileSync(file, "utf8") : null, version: state.releaseVersion ?? (cfg.versioning.file ? await versionAt("HEAD", cfg.versioning.file, cwd) : null), annotation: "" }).notes;
+	if (existsSync(authored)) {
+		// its `# heading` became the PR title (prTitle); the body does not repeat it
+		const text = readFileSync(authored, "utf8");
+		return (bodyTitle(text)?.rest ?? text).trim();
+	}
+	const entry = await changelogEntry(cwd, cfg, state);
 	if (entry) return entry;
 	const base = await mergeBase(cwd, cfg.defaultBranch);
 	const log = await sh(`git log -n 30 --format='- %s' ${base ? `${sq(base)}..HEAD` : "HEAD"}`, cwd);
 	return log.ok ? log.out.trim() : "";
+}
+
+/** The changelog entry of the version being released, or null. */
+async function changelogEntry(cwd: string, cfg: Config, state: FlowState): Promise<string | null> {
+	const file = cfg.release.changelog ? path.join(cwd, cfg.release.changelog) : "";
+	return pickReleaseNotes({ changelog: file && existsSync(file) ? readFileSync(file, "utf8") : null, version: state.releaseVersion ?? (cfg.versioning.file ? await versionAt("HEAD", cfg.versioning.file, cwd) : null), annotation: "" }).notes || null;
 }
 
 /** The version `file` says at `ref`, or null when it is not there. */
@@ -469,7 +497,7 @@ export async function publishRelease(root: string, state: FlowState, cfg: Config
 			if (owed) return stop(owed, `write .dev-flow/${state.slug}/pr-body.md`);
 			const authored = existsSync(prBodyFile(root, state.slug));
 			const body = await prBody(root, wt, cfg, state);
-			const create = await sh(`gh pr create --head ${sq(br)} --base ${sq(cfg.defaultBranch)} --title ${sq(await prTitle(wt, cfg, state.slug))} --body ${sq(body || state.slug)}`, wt);
+			const create = await sh(`gh pr create --head ${sq(br)} --base ${sq(cfg.defaultBranch)} --title ${sq(await prTitle(root, wt, cfg, state))} --body ${sq(body || state.slug)}`, wt);
 			if (!create.ok) return stop(`opening the PR failed:\n${tail(create.out, 8)}`, "open the PR yourself");
 			found = await find();
 			pr = found?.open;
