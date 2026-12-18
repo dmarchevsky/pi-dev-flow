@@ -1133,7 +1133,7 @@ export async function gateReleaseDone(o: GateCtx): Promise<RunResult> {
 	const openRelease = checklistPending(cfg, state!, "release");
 	// release-stage items have no gate of their own: the operator's Finish? answer is what closes them, so
 	// name them at the last objective gate — on the way out too, or the refusal hides half the story
-	const openNote = openRelease ? `release-stage checklist still open (${openRelease}): ${applicableItems(cfg, state!, "release").map((i) => i.text).join(" | ")} — close these with the operator before finishing.` : "";
+	const openNote = openRelease ? `release-stage checklist still open (${openRelease}): ${applicableItems(cfg, state!, "release").map((i) => i.text).join(" | ")} — do these from the main checkout now, then flow finish --note="<what each showed>" (no question to ask).` : "";
 	// #85: ask the forge whether the release exists instead of trusting the attempt. #51, #60 and #63
 	// were three ways of recording a release nothing published, and the artifact probe saw none of them
 	if (releasesWanted && expectedTag && forgeName !== "self") {
@@ -1336,6 +1336,13 @@ async function finishCoreRun(o: GateCtx): Promise<RunResult> {
 	// gh#205: release-stage items are work done after the merge, from the main checkout — stop once so it is done
 	// while the worktree still stands. It is work, not a question: the next finish goes on (finish = always asks).
 	const relItems = applicableItems(cfg, state!, "release");
+	// a --note is the report of that work (the release result and the next hint ask for it): the items were named
+	// before this call, so stopping once more only spends a call and says nothing new
+	const relReport = (flagValue(o.rest, "note") ?? "").trim();
+	if (checklistPending(cfg, state!, "release") && cfg.release.finish !== "always" && relReport) {
+		state!.confirmations = { ...state!.confirmations, release: { hash: checklistHash(relItems), at: now(), note: relReport.slice(0, 500) } };
+		writeState(root, state!);
+	}
 	if (checklistPending(cfg, state!, "release") && cfg.release.finish !== "always") {
 		state!.confirmations = { ...state!.confirmations, release: { hash: checklistHash(relItems), at: now() } };
 		writeState(root, state!);

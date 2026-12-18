@@ -5062,6 +5062,32 @@ test("finish that records the release stops once on open release-stage items bef
 	assert.match((await flow(["finish", "--confirmed"])).content[0].text, /feature tailx done/, "the second call closes out");
 });
 
+test("the next hint after a release names the open release-stage items, and finish --note reporting them goes straight on", async () => {
+	const pi = makePi();
+	const repo = makeRepo();
+	const ctx = makeCtx(repo);
+	const flow = (args: string[]) => pi.tools.flow.execute("id", { args }, undefined, undefined, ctx) as Promise<{ content: [{ text: string }]; isError?: boolean }>;
+	await flow(["init", "--write", "# dev-flow\n\n## release\n\n```flow\nmerge = merge\n```\n\n- [ ] post-merge: bun run build && bun run deploy-check from main\n"]);
+	trackPlaybook(repo);
+	await flow(["start", "tailn", "--patch", "--confirmed"]);
+	await flow(["approve", "--confirmed"]);
+	await flow(["check"]);
+	commitWt(repo, "tailn");
+	await flow(["verify", "--confirmed"]);
+	const rel = await flow(["release", "--confirmed"]);
+	assert.ok(!/close these with the operator/.test(rel.content[0].text), "the items are work, not a question to the operator");
+	markReflected(repo, "tailn");
+	const { nextHint } = await import("../src/core.ts");
+	const { loadProject } = await import("../src/projectmd.ts");
+	const st = JSON.parse(readFileSync(path.join(repo, ".dev-flow", "tailn", "state.json"), "utf8"));
+	st.approvals = { ...st.approvals, release: st.approvals?.release ?? new Date().toISOString() };
+	const hint = nextHint(st, loadProject(path.join(repo, ".dev-flow")).cfg);
+	assert.match(hint, /release-stage checklist is work to do now, from main .*"post-merge: bun run build && bun run deploy-check from main".* flow finish --note=/, hint);
+	assert.ok(!/run flow finish right away/.test(hint), hint);
+	const done = await flow(["finish", "--confirmed", "--note=post-merge: bun run build ok, deploy-check green from main"]);
+	assert.match(done.content[0].text, /feature tailn done/, done.content[0].text);
+});
+
 /** A gh stand-in for the publish path, backed by files under GH_STATE: PRs it "opened", a script of check
  *  results (one row set per poll, the last repeats), and a real merge into the bare origin. Anything it was
  *  not written for exits 97 — no test reaches the real gh. */

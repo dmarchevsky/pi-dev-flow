@@ -41,7 +41,7 @@ export interface FlowState {
 	createdAt: string;
 	approvals: Record<string, string>;
 	checks: Record<string, Check>;
-	confirmations?: Record<string, { hash: string; at: string }>;
+	confirmations?: Record<string, { hash: string; at: string; note?: string }>;
 	patch?: boolean; // chore release: no plan document, all gates intact
 	docs?: boolean; // docs-only release: no plan document, no tier-1 checks; worktree discipline and the full release stay
 	flowVersion?: string; // dev-flow build that started the feature (stamped at start, shown by status)
@@ -3376,6 +3376,10 @@ function stageHint(state: FlowState, cfg: Config): string {
 		}
 		case "release":
 			if (state.approvals.release && state.finishStopped) return `release recorded, finish stopped (${state.finishStopped.reason}) — fix that, then run flow finish again; it picks up where it stopped`;
+			// twelve of twelve releases (Dec 15–18) ran finish "right away" over open release-stage items and were stopped
+			// once for them: name the items here, and the --note that reports them lets finish go straight on
+			if (state.approvals.release && checklistPending(cfg, state, "release") && cfg.release.finish !== "always")
+				return `release recorded — the release-stage checklist is work to do now, from ${cfg.defaultBranch} (the main checkout, not the worktree): ${applicableItems(cfg, state, "release").map((i) => `"${i.text}"`).join(" | ")}. Do each item (commit and push any release chores with DEV_FLOW_ALLOW_MAIN=1 for the pre-commit hook), then run flow finish --note="<what each item showed>" — no question to ask: it runs the closing reflection, files its suggestions and closes out`;
 			if (state.approvals.release) return `release recorded — commit and push any release chores in the main checkout (DEV_FLOW_ALLOW_MAIN=1 for the pre-commit hook), then run flow finish right away — do not ask Finish? first: it runs the closing reflection, files its suggestions and closes out, and asks only when something is left open`;
 			if (state.publish) return `flow release publishes (push, PR, CI wait, merge${state.noVersion ? "" : ", tag"}) and records the release — re-run it after a "publish stopped" or "publish waiting" result; then flow finish`;
 			return `publish: push the branch, open the PR, merge once CI is green (gh pr checks <n> --watch)${mergeHintFor(cfg)}${state.noVersion ? " — unversioned: no bump, no tag" : ", push the annotated tag"}; then flow finish records the release and closes out`;
