@@ -3931,6 +3931,8 @@ export function buildReflectBrief(o: ReflectBriefInput): string {
 		...(digests
 			? [`- **Start here — digests already built for you** (operator messages, flow calls and answers, tool errors, guard refusals, repeated commands; each row tagged L<n> = its line in the raw JSONL). Read these in full; open a raw entry only when a row needs context (sed -n '<n>p' <file> | jq .). Do not re-dump the raw transcripts:\n${digests}`]
 			: ["- Transcripts are pi JSONL, one entry per line (type session / message / custom …; messages carry role, content, tool calls and tool results). Skim with jq or grep — e.g. jq -c 'select(.type==\"message\")' <file> — for tool errors, guard or gate refusals, NEEDS-OPERATOR, retries, repeated commands, operator corrections; then read the surrounding entries."]),
+		// six closing reviews (Dec 15–18) filed "released but never finished" over the very finish call running them
+		"- The driver's last flow call (flow finish, or flow_stage) is the one running you: its result is not in the transcript yet, by design. Never report that call as unanswered, unprocessed or the flow as \"released but never finished\" — the call finishes after your REPORT.",
 		`- This project's playbook: ${o.projectMd}`,
 		`- This project's reflection queue: ${o.reflectionsFile} — open items:\n${open}`,
 		`- dev-flow ${o.version ?? "(version unknown)"}; upstream repo: ${up}${o.selfRepo ? " — this checkout IS dev-flow, so plugin findings are this project's code findings" : ""}`,

@@ -1164,6 +1164,7 @@ test("buildReflectBrief: transcripts, queue, upstream dedupe and the row contrac
 	assert.match(brief, /no gh issue create/);
 	assert.match(brief, /F<n> \| fold\|drop \| docs\|code\|plugin/);
 	assert.match(brief, /O<id> \| still-open\|fixed\|recurred/);
+	assert.match(brief, /last flow call \(flow finish, or flow_stage\) is the one running you: its result is not in the transcript yet/, "the review never reports its own finish call as missing");
 	const self = buildReflectBrief({ slug: "s", root: "/r", today: "d", driverFile: null, children: [], reflectionsFile: "f", items: [], projectMd: "p", version: null, upstream: "", selfRepo: true, note: "" });
 	assert.match(self, /not file-backed/);
 	assert.match(self, /no flow_stage worker ran/);
